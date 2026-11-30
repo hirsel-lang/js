@@ -10,7 +10,7 @@ pkg_v1.Package(
         "cell_wire.hirsel", "vm"), ("repeat.hirsel", "vm"), ("string_finish.hirsel", "vm"), ("callbacks.hirsel", "vm"), ("generator_work.hirsel", "vm"), ("settle_work.hirsel", "vm"), ("entries_work.hirsel", "vm"),
         ("coercion.hirsel", "vm"), ("arguments.hirsel", "vm"), ("regex_work.hirsel", "vm"), ("structured_clone.hirsel", "vm"),
         ("array_join.hirsel", "vm"), ("array_flat.hirsel", "vm"),
-        ("collection_callbacks.hirsel", "vm"), ("collection_scan.hirsel", "vm"), ("sort.hirsel", "vm"), ("replace.hirsel", "vm"),
+        ("collection_callbacks.hirsel", "vm"), ("collection_scan.hirsel", "vm"), ("collection.hirsel", "vm"), ("sort.hirsel", "vm"), ("replace.hirsel", "vm"),
         ("array_resize.hirsel", "vm"), ("array_edit.hirsel", "vm"), ("array_bulk.hirsel", "vm"), ("object_iteration.hirsel", "vm"),
         ("array_from.hirsel", "vm"), ("json_reviver.hirsel", "vm"), ("json_stringify.hirsel", "vm"), ("vm.hirsel", "vm"), ("stdlib.hirsel",
         "vm"), ("js.hirsel", "js")],

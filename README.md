@@ -96,6 +96,28 @@ per point; Set entries cost 0.46 steps each, Map entries 0.59. A full unit of
 the dearest work therefore costs 26.3 steps against its 32-step charge, a
 margin of 22%.
 
+Map and Set keep their entries in insertion order behind an open-addressing
+index (`collection.hirsel`), so an insert, lookup or delete costs amortised
+constant work. The index doubles, from 8 slots, on the insert that would fill
+more than half of it. The old index stays readable, and each later insert
+moves two of the entries that predate the growth, so a migration ends within
+half as many inserts as it moves and no insert does more than a bounded
+amount of rehashing. An operation counts points before it changes anything:
+16 for the operation, one for each index slot it reads, one for each entry
+migration moves, one per 16 slots of a new index, one per 32 code units of a
+string key compared after the hashes match, and one per BigInt limb. It is
+charged two steps a point, and a probe stops counting once it passes what
+the poll can still admit. The constants come from timing 2,000,000 inserts and
+then 2,000,000 lookups in scattered order on numeric keys, against the same
+loops on an empty Map and against `Math.abs` calls, on the release build (a
+spin-loop step costs 21.4 ns on the measuring host). An operation on an empty
+Map costs 11.4 steps more than a `Math.abs` call and is charged 31.4 more; the
+dearest work, an
+insert into a large Map with its share of migration, costs 35.8 steps against
+49.1, a margin of 37%, and a scattered lookup costs 21.5 against 34.3. Before
+this index, an insert scanned every entry: 50,000 inserts ran 4.8 s in a
+30-million-step poll.
+
 ## Wasm compute export
 
 Build the TypeScript bindings and wasm32 module with

@@ -2468,81 +2468,25 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- JSON ----
         }
     }
-    if bid == B_MAP_CLEAR {
-        return {
-            let mid: u64 = int.widen(val.unbox_handle(recv))
-            vm.h.maps[mid].entries = list.new()
-            vm.h.maps[mid].size = 0u32
-            Ok(val.UNDEFINED)
-        }
+    if bid == B_MAP_GET || bid == B_MAP_SET || bid == B_MAP_HAS || bid == B_MAP_DELETE || bid ==
+        B_SET_ADD || bid == B_SET_HAS || bid == B_SET_DELETE {
+        return collection_keyed(mut vm, bid, recv, args)
     }
-    if bid == B_SET_CTOR {
+    if bid == B_MAP_CLEAR || bid == B_SET_CLEAR {
         return {
-            let items: List[u64] = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED &&
-                args[0u64] != val.NULL {
-                collect_iterable(mut vm, args[0u64])?
+            let is_map = bid == B_MAP_CLEAR
+            if !val.is_kind(recv, if is_map {
+                val.KIND_MAP
             } else {
-                list.new()
+                val.KIND_SET
+            }) {
+                return Err_type(mut vm, string.from("clear called on incompatible receiver"))
             }
-            // Each add scans the entries before it.
-            admit_bulk(mut vm, pair_work(list.len(items), list.len(items)))?
-            let sid = match heap.alloc_set(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            for it in items {
-                set_add_impl(mut vm, sid, it)?
-            }
-            Ok(val.box_obj(val.KIND_SET, sid))
-        }
-    }
-    if bid == B_SET_CLEAR {
-        return {
-            let sid: u64 = int.widen(val.unbox_handle(recv))
-            vm.h.sets[sid].entries = list.new()
-            vm.h.sets[sid].size = 0u32
+            coll_clear(mut vm, is_map, int.widen(val.unbox_handle(recv)))
             Ok(val.UNDEFINED)
         }
     }
-    if bid == B_SET_UNION || bid == B_SET_INTERSECT || bid == B_SET_DIFF {
-        return {
-            let other = arg_or(args, 0u64)
-            if !val.is_kind(other, val.KIND_SET) {
-                return Err_type(mut vm, string.from("Set operation requires a Set"))
-            }
-            let oid = val.unbox_handle(other)
-            let a_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
-                recv))].entries)
-            let b_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(oid)].entries)
-            // Each `a` entry scans `b`; each add scans the result built so far.
-            let total = list.len(a_entries) + list.len(b_entries)
-            admit_bulk(mut vm, pair_work(list.len(a_entries), list.len(b_entries)) + pair_work(
-                total, total))?
-            let nsid = match heap.alloc_set(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            for e in a_entries {
-                if !e.present {
-                    continue
-                }
-                let in_b = set_has_impl(vm, oid, e.key)
-                if bid == B_SET_UNION || (bid == B_SET_INTERSECT && in_b) || (bid == B_SET_DIFF &&
-                    !in_b) {
-                    set_add_impl(mut vm, nsid, e.key)?
-                }
-            }
-            if bid == B_SET_UNION {
-                for e in b_entries {
-                    if e.present {
-                        set_add_impl(mut vm, nsid, e.key)?
-                    }
-                }
-            }
-            Ok(val.box_obj(val.KIND_SET, nsid))
-            // ---- Promise ----
-        }
-    }
+    // ---- Promise ----
     if bid == B_PROM_RESOLVE {
         return {
             let v = arg_or(args, 0u64)
@@ -3139,69 +3083,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
 }
 
 // ---- Helper implementations ----
-/// The work of `a` scans over `b` entries each, plus the `a + b` visits themselves; inputs are capped
-/// so the product cannot overflow, which still exceeds any quantum.
-fn pair_work(a: u64, b: u64) -> u64 {
-    let cap: u64 = 1u64 << 31
-    let x = if a > cap {
-        cap
-    } else {
-        a
-    }
-    let y = if b > cap {
-        cap
-    } else {
-        b
-    }
-    x * y + x + y
-}
-
-/// Callers admit the scan (one unit per existing entry) before calling.
-fn map_set_impl(mut vm: Vm, mid: u32, k: u64, v: u64) -> Result[(), u64] {
-    let idx: u64 = int.widen(mid)
-    let mut i: u64 = 0u64
-    while i < list.len(vm.h.maps[idx].entries) {
-        let e = vm.h.maps[idx].entries[i]
-        if e.present && same_value_zero(vm, e.key, k) {
-            heap.gc_shade(mut vm.h, v)
-            vm.h.maps[idx].entries[i].value = v
-            return Ok(())
-        }
-        i += 1u64
-    }
-    if let Error(take e) = heap.charge(mut vm.h, 24u64) {
-        return Err_range(mut vm, take e)
-    }
-    heap.gc_shade(mut vm.h, k)
-    heap.gc_shade(mut vm.h, v)
-    list.push(mut vm.h.maps[idx].entries, heap.MapEntry(present: true, key: k, value: v))
-    vm.h.maps[idx].size += 1u32
-    Ok(())
-}
-
-fn set_has_impl(vm: Vm, sid: u32, k: u64) -> bool {
-    for e in vm.h.sets[int.widen(sid)].entries {
-        if e.present && same_value_zero(vm, e.key, k) {
-            return true
-        }
-    }
-    false
-}
-
-fn set_add_impl(mut vm: Vm, sid: u32, k: u64) -> Result[(), u64] {
-    if set_has_impl(vm, sid, k) {
-        return Ok(())
-    }
-    if let Error(take e) = heap.charge(mut vm.h, 24u64) {
-        return Err_range(mut vm, take e)
-    }
-    let idx: u64 = int.widen(sid)
-    heap.gc_shade(mut vm.h, k)
-    list.push(mut vm.h.sets[idx].entries, heap.MapEntry(present: true, key: k, value: val.TRUE))
-    vm.h.sets[idx].size += 1u32
-    Ok(())
-}
-
 fn format_en_us_number(s: String) -> String {
     let raw = string.as_bytes(s)
     let n = list.len(raw)

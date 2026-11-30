@@ -266,7 +266,7 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         return Ok(Clone(start_clone_work(args)))
     }
     if uses_entries_work(bid) {
-        return Ok(Entries(start_entries_work(mut vm, bid, args)?))
+        return Ok(Entries(start_entries_work(mut vm, bid, recv, args)?))
     }
     if bid == B_PROM_CTOR {
         return Ok(Settle(start_promise_executor(mut vm, args)?))
@@ -291,7 +291,7 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         return Ok(Flat(start_flat_work(recv, args)))
     }
     if uses_collection_scan(bid) {
-        return Ok(Scan(start_collection_scan(mut vm, bid, recv, args)?))
+        return Ok(Scan(start_collection_scan(mut vm, bid, recv)?))
     }
     if bid == B_ARR_CTOR {
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
@@ -581,8 +581,6 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         Scan(w) => {
             heap.root(mut roots, w.recv)
-            heap.root(mut roots, w.key)
-            heap.root(mut roots, w.value)
             heap.root_list(mut roots, w.out)
         },
     }

@@ -78,6 +78,17 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
     let top = depth - 1
     let target = work.stack[top].target
     let id: u64 = int.widen(val.unbox_handle(target))
+    // A Set or Map store admits its work before the walk state changes, so a deferred store runs
+    // again from here.
+    let mut plan: Option[CollPut] = match work.stack[top].edge {
+        Element => if val.is_kind(target, val.KIND_SET) {
+            Some(coll_plan_put(mut vm, false, id, value)?)
+        } else {
+            None
+        },
+        MapValue(key) => Some(coll_plan_put(mut vm, true, id, key)?),
+        _ => None,
+    }
     work.stage = Walk
     match replace(mut work.stack[top].edge, NoEdge) {
         Element => {
@@ -88,13 +99,8 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
                 heap.gc_shade(mut vm.h, value)
                 list.push(mut vm.h.arrs[id].elems, value)
             } else {
-                if let Error(_) = heap.charge(mut vm.h, bytes[heap.MapEntry]) {
-                    return Error(val.UNDEFINED)
-                }
-                heap.gc_shade(mut vm.h, value)
-                list.push(mut vm.h.sets[id].entries, heap.MapEntry(present: true, key: value,
-                    value: val.TRUE))
-                vm.h.sets[id].size += 1
+                coll_commit_put(mut vm, false, id, option.unwrap(replace(mut plan, None)), value,
+                    val.TRUE)?
             }
         },
         Property(key) => {
@@ -111,14 +117,7 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
             work.stage = Visit(original_value)
         },
         MapValue(key) => {
-            if let Error(_) = heap.charge(mut vm.h, bytes[heap.MapEntry]) {
-                return Error(val.UNDEFINED)
-            }
-            heap.gc_shade(mut vm.h, key)
-            heap.gc_shade(mut vm.h, value)
-            list.push(mut vm.h.maps[id].entries, heap.MapEntry(present: true, key: key,
-                value: value))
-            vm.h.maps[id].size += 1
+            coll_commit_put(mut vm, true, id, option.unwrap(replace(mut plan, None)), key, value)?
         },
         NoEdge => fail("structured clone has no destination edge"),
     }

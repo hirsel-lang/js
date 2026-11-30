@@ -148,23 +148,32 @@ pkg type JsPromise: send {
     rejection: List[FrameSite]
 }
 
-// ---- Map & Set (ordered insertion, SameValueZero keys) ----
+// ---- Map & Set (ordered insertion, SameValueZero keys, hashed index) ----
+// `entries` keeps insertion order and is the only record of membership; a deleted entry stays as
+// `present: false`. `slots` is an open-addressing index over `entries` (entry index + 1, 0 is
+// empty, linear probing, capacity a power of two). While `migrated < split`, entries below
+// `split` are also reachable through `old`, the index before the last growth; collection.hirsel
+// moves them into `slots` a few per insert.
 pkg type MapEntry: send {
     present: bool,
     key: u64,
-    value: u64
+    value: u64,
+    hash: u64
 }
 
-pkg type JsMap: send {
+pkg type JsCollection: send {
     alive: bool,
     entries: List[MapEntry],
-    size: u32
+    size: u32,
+    slots: List[u32],
+    old: List[u32],
+    migrated: u64,
+    split: u64
 }
 
-pkg type JsSet: send {
-    alive: bool,
-    entries: List[MapEntry],
-    size: u32
+pkg fn new_collection() -> JsCollection {
+    JsCollection(alive: true, entries: list.new(), size: 0u32, slots: list.new(), old: list.new(),
+        migrated: 0, split: 0)
 }
 
 pkg type JsRegex: send {
@@ -236,8 +245,8 @@ pkg type JsHeap: send {
     natives: List[JsNative],
     bounds: List[JsBound],
     promises: List[JsPromise],
-    maps: List[JsMap],
-    sets: List[JsSet],
+    maps: List[JsCollection],
+    sets: List[JsCollection],
     regexes: List[JsRegex],
     bigints: List[JsBigInt],
     symbols: List[JsSymbol],
@@ -421,14 +430,14 @@ pkg fn alloc_promise(mut h: JsHeap) -> Result[u32, String] {
 pkg fn alloc_map(mut h: JsHeap) -> Result[u32, String] {
     charge(mut h, 64u64)?
     let id: u32 = int.narrow(list.len(h.maps))
-    list.push(mut h.maps, JsMap(alive: true, entries: list.new(), size: 0u32))
+    list.push(mut h.maps, new_collection())
     Ok(id)
 }
 
 pkg fn alloc_set(mut h: JsHeap) -> Result[u32, String] {
     charge(mut h, 64u64)?
     let id: u32 = int.narrow(list.len(h.sets))
-    list.push(mut h.sets, JsSet(alive: true, entries: list.new(), size: 0u32))
+    list.push(mut h.sets, new_collection())
     Ok(id)
 }
 

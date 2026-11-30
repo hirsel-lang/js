@@ -706,6 +706,28 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
             fail(clone(snippet))
         }
     }
+    // Map and Set inserts cost amortised constant work, and all of it is charged (ECMA-262
+    // §24.1, §24.2 ask for sublinear access). The README cost model, derived by hand for 3072
+    // fresh string keys: the index doubles at 4, 8, ..., 2048 entries and migration moves each
+    // of those 4 + 8 + ... + 2048 = 4092 entries once, all before the last insert. Each insert
+    // counts at least COLL_OP_POINTS (16) plus one slot read, and each move one move point plus
+    // one slot read, at two steps a point: 3072 * 34 + 4092 * 4 = 120,816 steps per collection,
+    // 241,632 for the Map and the Set. The cell must finish within 2,000,000 steps: a scan per
+    // insert would cost about 3072^2 / 2 entry reads per collection.
+    limits = cell_limits()
+    limits.steps = 2000000
+    let mut keyed = start_cell(string.from(
+        "const ks = []; for (let i = 0; i < 3072; i++) ks.push('k' + i); const m = new Map(); for (const k of ks) m.set(k, 1); const s = new Set(); for (const k of ks) s.add(k); return [m.size, s.size, m.get('k3071'), s.has('k0')];"),
+        list.new(), limits)
+    let built = check_slices(mut keyed, 4096)
+    if built.value_json != Some(clone(b"[3072,3072,1,true]")) {
+        fail("building a 3072-key Map and Set did not finish within its step limit")
+    }
+    if built.usage.steps < 241632 {
+        let mut detail = string.from("Map and Set inserts were charged under the cost model: ")
+        string.push_u64(mut detail, built.usage.steps)
+        fail(take detail)
+    }
     Ok(())
 }
 

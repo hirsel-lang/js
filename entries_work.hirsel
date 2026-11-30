@@ -1,5 +1,6 @@
-// Builders that read entry pairs or call a key function per item run on the continuation
-// driver: Object.fromEntries, the Map constructor, Object.groupBy and Map.groupBy.
+// Builders that read entry pairs, call a key function, or put one item per step run on the
+// continuation driver: Object.fromEntries, the Map and Set constructors, Object.groupBy,
+// Map.groupBy, and Set union, intersection and difference.
 pkg type EntryPhase: send = EntryKey | EntryKeyGot | EntryValueGot | EntryKeyConvert | GroupKeyGot
     | GroupKeyConvert
 
@@ -12,26 +13,61 @@ pkg type EntriesWork: send {
     // The conversion of an object key to a property key, which can run guest code.
     convert: CoerceWork,
     callback: u64,
+    // The Set a Set operation tests membership in, or UNDEFINED.
+    other: u64,
     out: u64,
     phase: EntryPhase,
     reserved: u64
 }
 
 pkg fn uses_entries_work(bid: u32) -> bool {
-    bid == B_OBJ_FROM_ENTRIES || bid == B_MAP_CTOR || bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
+    bid == B_OBJ_FROM_ENTRIES || bid == B_MAP_CTOR || bid == B_OBJ_GROUP_BY || bid ==
+        B_MAP_GROUP_BY || puts_set_items(bid)
+}
+
+fn puts_set_items(bid: u32) -> bool {
+    bid == B_SET_CTOR || bid == B_SET_UNION || bid == B_SET_INTERSECT || bid == B_SET_DIFF
+}
+
+fn set_keys(vm: Vm, sid: u64, mut out: List[u64]) {
+    for e in vm.h.sets[sid].entries {
+        if e.present {
+            list.push(mut out, e.key)
+        }
+    }
 }
 
 fn groups(bid: u32) -> bool {
     bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
 }
 
-pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[EntriesWork, u64] {
+pkg fn start_entries_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[EntriesWork,
+    u64] {
     let source = arg_or(args, 0)
     let callback = arg_or(args, 1)
     if groups(bid) && !is_callable(callback) {
         return Err_type(mut vm, string.from("groupBy callback is not a function"))
     }
-    let items: List[u64] = if bid == B_MAP_CTOR && (source == val.UNDEFINED || source == val.NULL) {
+    let set_op = bid == B_SET_UNION || bid == B_SET_INTERSECT || bid == B_SET_DIFF
+    if set_op && (!val.is_kind(recv, val.KIND_SET) || !val.is_kind(source, val.KIND_SET)) {
+        return Err_type(mut vm, string.from("Set operation requires a Set"))
+    }
+    let items: List[u64] = if set_op {
+        let a: u64 = int.widen(val.unbox_handle(recv))
+        let b: u64 = int.widen(val.unbox_handle(source))
+        admit_bulk(mut vm, list.len(vm.h.sets[a].entries) + if bid == B_SET_UNION {
+            list.len(vm.h.sets[b].entries)
+        } else {
+            0
+        })?
+        let mut keys: List[u64] = list.new()
+        set_keys(vm, a, mut keys)
+        if bid == B_SET_UNION {
+            set_keys(vm, b, mut keys)
+        }
+        take keys
+    } else if (bid == B_MAP_CTOR || bid == B_SET_CTOR) && (source == val.UNDEFINED || source ==
+        val.NULL) {
         list.new()
     } else {
         collect_iterable(mut vm, source)?
@@ -45,6 +81,11 @@ pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[Entri
             Ok(mid) => val.box_obj(val.KIND_MAP, mid),
             Error(take e) => return Err_range(mut vm, take e),
         }
+    } else if puts_set_items(bid) {
+        match heap.alloc_set(mut vm.h) {
+            Ok(sid) => val.box_obj(val.KIND_SET, sid),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
     } else {
         match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
             Ok(oid) => val.box_obj(val.KIND_OBJ, oid),
@@ -52,8 +93,11 @@ pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[Entri
         }
     }
     Ok(EntriesWork(bid: bid, items: take items, index: 0, key: val.UNDEFINED, value: val.UNDEFINED,
-        convert: coerce_start(val.UNDEFINED, true), callback: callback, out: out, phase: EntryKey,
-        reserved: reserved))
+        convert: coerce_start(val.UNDEFINED, true), callback: callback, other: if set_op {
+        source
+    } else {
+        val.UNDEFINED
+    }, out: out, phase: EntryKey, reserved: reserved))
 }
 
 fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> Result[CallbackNext,
@@ -71,7 +115,7 @@ fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> 
 fn entry_store(mut vm: Vm, mut work: EntriesWork, key: u64, value: u64) -> Result[CallbackNext,
     u64] {
     if val.is_kind(work.out, val.KIND_MAP) {
-        map_set_impl(mut vm, val.unbox_handle(work.out), key, value)?
+        coll_put(mut vm, true, int.widen(val.unbox_handle(work.out)), coll_key(key), value)?
     } else {
         let pk = to_prop_key(mut vm, key)?
         if let Error(take e) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.out), pk, value,
@@ -87,19 +131,15 @@ fn entry_store(mut vm: Vm, mut work: EntriesWork, key: u64, value: u64) -> Resul
 fn group_store(mut vm: Vm, mut work: EntriesWork, key: u64) -> Result[CallbackNext, u64] {
     let item = work.items[work.index]
     let bucket = if val.is_kind(work.out, val.KIND_MAP) {
-        let mid = val.unbox_handle(work.out)
-        let mut found = val.UNDEFINED
-        for e in vm.h.maps[int.widen(mid)].entries {
-            if e.present && same_value_zero(vm, e.key, key) {
-                found = e.value
-                break
-            }
+        let mid: u64 = int.widen(val.unbox_handle(work.out))
+        let plan = coll_plan_put(mut vm, true, mid, key)?
+        if let Some(at) = plan.found {
+            vm.h.maps[mid].entries[at].value
+        } else {
+            let fresh = alloc_bucket(mut vm)?
+            coll_commit_put(mut vm, true, mid, take plan, coll_key(key), fresh)?
+            fresh
         }
-        if found == val.UNDEFINED {
-            found = alloc_bucket(mut vm)?
-            map_set_impl(mut vm, mid, key, found)?
-        }
-        found
     } else {
         let oid = val.unbox_handle(work.out)
         let pk = to_prop_key(mut vm, key)?
@@ -133,12 +173,6 @@ fn alloc_bucket(mut vm: Vm) -> Result[u64, u64] {
 
 pkg fn entries_next(mut vm: Vm, mut work: EntriesWork, reply: Option[u64]) -> Result[CallbackNext,
     u64] {
-    // A store into a Map scans its entries (twice for a group: the lookup and the insert), so the
-    // step admits that bound before it changes any state.
-    if val.is_kind(work.out, val.KIND_MAP) {
-        admit_bulk(mut vm, 2 * list.len(vm.h.maps[int.widen(val.unbox_handle(work.out))].entries) +
-            2)?
-    }
     let phase = work.phase
     entries_step(mut vm, mut work, reply, phase)
 }
@@ -182,6 +216,23 @@ fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: En
     if work.index >= list.len(work.items) {
         return Ok(Complete(work.out))
     }
+    if puts_set_items(work.bid) {
+        let item = work.items[work.index]
+        if work.bid == B_SET_INTERSECT || work.bid == B_SET_DIFF {
+            let held = match coll_find(mut vm, false, int.widen(val.unbox_handle(work.other)),
+                item)? {
+                Some(_) => true,
+                None => false,
+            }
+            if (work.bid == B_SET_INTERSECT) != held {
+                work.index += 1
+                return Ok(Continue)
+            }
+        }
+        coll_put(mut vm, false, int.widen(val.unbox_handle(work.out)), coll_key(item), val.TRUE)?
+        work.index += 1
+        return Ok(Continue)
+    }
     if groups(work.bid) {
         let mut args: List[u64] = list.with_capacity(2)
         list.push(mut args, work.items[work.index])
@@ -198,6 +249,7 @@ pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.value)
     heap.root(mut roots, work.convert.value)
     heap.root(mut roots, work.callback)
+    heap.root(mut roots, work.other)
     heap.root(mut roots, work.out)
 }
 

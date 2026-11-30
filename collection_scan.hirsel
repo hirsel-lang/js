@@ -1,57 +1,24 @@
 pkg type CollectionScan: send {
     bid: u32,
     recv: u64,
-    key: u64,
-    value: u64,
     index: u64,
     out: List[u64],
     reserved: u64
 }
 
 fn uses_collection_scan(bid: u32) -> bool {
-    bid == B_MAP_GET || bid == B_MAP_SET || bid == B_MAP_HAS || bid == B_MAP_DELETE || bid ==
-        B_MAP_KEYS || bid == B_MAP_VALUES || bid == B_MAP_ENTRIES || bid == B_SET_ADD || bid ==
-        B_SET_HAS || bid == B_SET_DELETE || bid == B_SET_VALUES || bid == B_SET_ENTRIES
+    bid == B_MAP_KEYS || bid == B_MAP_VALUES || bid == B_MAP_ENTRIES || bid == B_SET_VALUES ||
+        bid == B_SET_ENTRIES
 }
 
-fn start_collection_scan(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[CollectionScan,
-    u64] {
+fn start_collection_scan(mut vm: Vm, bid: u32, recv: u64) -> Result[CollectionScan, u64] {
     if !val.is_kind(recv, val.KIND_MAP) && !val.is_kind(recv, val.KIND_SET) {
         return Err_type(mut vm, string.from("collection method called on incompatible receiver"))
     }
-    Ok(CollectionScan(bid: bid, recv: recv, key: arg_or(args, 0), value: arg_or(args, 1), index: 0,
-        out: list.new(), reserved: 0))
+    Ok(CollectionScan(bid: bid, recv: recv, index: 0, out: list.new(), reserved: 0))
 }
 
-fn collection_scan_end(mut vm: Vm, mut work: CollectionScan, is_map: bool, id: u64) -> Result[
-    CallbackNext, u64] {
-    let bid = work.bid
-    if bid == B_MAP_GET {
-        return Ok(Complete(val.UNDEFINED))
-    }
-    if bid == B_MAP_HAS || bid == B_SET_HAS || bid == B_MAP_DELETE || bid == B_SET_DELETE {
-        return Ok(Complete(val.FALSE))
-    }
-    if bid == B_MAP_SET || bid == B_SET_ADD {
-        if let Error(take e) = heap.charge(mut vm.h, bytes[heap.MapEntry]) {
-            return Err_range(mut vm, take e)
-        }
-        let entry = heap.MapEntry(present: true, key: work.key, value: if is_map {
-            work.value
-        } else {
-            val.TRUE
-        })
-        heap.gc_shade(mut vm.h, work.key)
-        heap.gc_shade(mut vm.h, work.value)
-        if is_map {
-            list.push(mut vm.h.maps[id].entries, entry)
-            vm.h.maps[id].size += 1
-        } else {
-            list.push(mut vm.h.sets[id].entries, entry)
-            vm.h.sets[id].size += 1
-        }
-        return Ok(Complete(work.recv))
-    }
+fn collection_scan_end(mut vm: Vm, mut work: CollectionScan) -> Result[CallbackNext, u64] {
     let out = replace(mut work.out, list.new())
     vm.h.heap_bytes -= work.reserved
     work.reserved = 0
@@ -79,55 +46,30 @@ fn collection_scan_step(mut vm: Vm, mut work: CollectionScan) -> Result[Callback
         }
     }
     let Some(item) = entry else {
-        return collection_scan_end(mut vm, mut work, is_map, id)
+        return collection_scan_end(mut vm, mut work)
     }
     work.index += 1
     if !item.present {
         return Ok(Continue)
     }
-    if bid == B_MAP_KEYS || bid == B_MAP_VALUES || bid == B_MAP_ENTRIES || bid == B_SET_VALUES ||
-        bid == B_SET_ENTRIES {
-        let value = if bid == B_MAP_VALUES {
+    let value = if bid == B_MAP_VALUES {
+        item.value
+    } else {
+        item.key
+    }
+    let out = if bid == B_MAP_ENTRIES || bid == B_SET_ENTRIES {
+        from_pair(mut vm, item.key, if is_map {
             item.value
         } else {
             item.key
-        }
-        let out = if bid == B_MAP_ENTRIES || bid == B_SET_ENTRIES {
-            from_pair(mut vm, item.key, if is_map {
-                item.value
-            } else {
-                item.key
-            })?
-        } else {
-            value
-        }
-        if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-            return Error(val.UNDEFINED)
-        }
-        work.reserved += bytes[u64]
-        list.push(mut work.out, out)
-        return Ok(Continue)
+        })?
+    } else {
+        value
     }
-    if !same_value_zero(vm, item.key, work.key) {
-        return Ok(Continue)
+    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+        return Error(val.UNDEFINED)
     }
-    if bid == B_MAP_GET {
-        return Ok(Complete(item.value))
-    }
-    if bid == B_MAP_SET {
-        heap.gc_shade(mut vm.h, work.value)
-        vm.h.maps[id].entries[at].value = work.value
-        return Ok(Complete(work.recv))
-    }
-    if bid == B_SET_ADD {
-        return Ok(Complete(work.recv))
-    }
-    if bid == B_MAP_DELETE {
-        vm.h.maps[id].entries[at].present = false
-        vm.h.maps[id].size -= 1
-    } else if bid == B_SET_DELETE {
-        vm.h.sets[id].entries[at].present = false
-        vm.h.sets[id].size -= 1
-    }
-    Ok(Complete(val.TRUE))
+    work.reserved += bytes[u64]
+    list.push(mut work.out, out)
+    Ok(Continue)
 }

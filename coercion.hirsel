@@ -167,43 +167,6 @@ fn error_text_step(mut vm: Vm, mut work: ErrorTextWork, reply: Option[u64]) -> R
     Ok(Complete(alloc_str_val(mut vm, take text)?))
 }
 
-// An object rest pattern whose excluded keys include a value that converts on the driver. The
-// keys convert in pattern order, then the copy runs once with the primitives.
-pkg type RestWork: send {
-    source: u64,
-    keys: List[u64],
-    index: u64,
-    converting: bool,
-    convert: CoerceWork,
-    reserved: u64
-}
-
-fn rest_step(mut vm: Vm, mut work: RestWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
-    if work.converting {
-        match coerce_step(mut vm, mut work.convert, reply)? {
-            Complete(primitive) => {
-                work.keys[work.index] = primitive
-            },
-            take pending => return Ok(take pending),
-        }
-        work.index += 1
-        work.converting = false
-        return Ok(Continue)
-    }
-    if work.index < list.len(work.keys) {
-        let key = work.keys[work.index]
-        if converts_on_driver(vm, key) {
-            work.convert = coerce_start(key, true)
-            work.converting = true
-        } else {
-            work.index += 1
-        }
-        return Ok(Continue)
-    }
-    admit_bulk(mut vm, list.len(work.keys) + rest_width(vm, work.source))?
-    Ok(Complete(object_rest(mut vm, work.source, work.keys)?))
-}
-
 fn coerce_primitive(value: u64) -> bool {
     !val.is_obj(value) || val.is_kind(value, val.KIND_BIGINT) || val.is_kind(value, val.KIND_SYMBOL)
 }

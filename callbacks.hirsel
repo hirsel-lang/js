@@ -20,7 +20,7 @@ pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(Colle
     JoinWork) | Flat(FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(
     StringFinishWork) | Clone(CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(
     SettleWork) | Finally(FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork) | ErrorText(
-    ErrorTextWork) | Rest(RestWork)
+    ErrorTextWork) | ToKey(CoerceWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
@@ -360,7 +360,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Entries(mut work) => entries_next(mut vm, mut work, reply),
         Spread(mut work) => spread_step(mut vm, mut work, reply),
         ErrorText(mut work) => error_text_step(mut vm, mut work, reply),
-        Rest(mut work) => rest_step(mut vm, mut work, reply),
+        ToKey(mut work) => coerce_step(mut vm, mut work, reply),
     }
 }
 
@@ -394,7 +394,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Entries(w) => w.reserved,
         Spread(_) => 0,
         ErrorText(_) => 0,
-        Rest(w) => w.reserved,
+        ToKey(_) => 0,
     }
 }
 
@@ -574,11 +574,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.message)
             heap.root(mut roots, w.convert.value)
         },
-        Rest(w) => {
-            heap.root(mut roots, w.source)
-            heap.root(mut roots, w.convert.value)
-            heap.root_list(mut roots, w.keys)
-        },
+        ToKey(w) => heap.root(mut roots, w.value),
         Finally(w) => {
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.outcome)

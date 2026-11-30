@@ -172,6 +172,8 @@ pkg const OP_LOAD_SUPER_PROTO: u32 = 79u32 // ABC: r[a] = super prototype of cur
 
 pkg const OP_GET_ARGS_REST: u32 = 80u32 // ABC:  r[a] = rest array from arg index b
 
+pkg const OP_TO_KEY: u32 = 81u32 // ABC:  r[a] = ToPrimitive(r[b], string), once for a computed key
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

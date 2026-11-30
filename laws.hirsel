@@ -695,6 +695,11 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     list.push(mut builtin_cases, (string.from(
         "let calls = 0; const order = []; const list = []; const a = {toString() { calls++; order.push('a'); list.push('late'); return 'A'; }}; const b = {toString() { order.push('b'); return 'B'; }}; list.push(a, b); let n = 0; const src = []; const h = {valueOf() { n++; src.unshift(0); return 1; }}; src.push(h, 2); return [String(list), calls, order.join(''), list.length, Array.from(new Uint8Array(src)), n];"),
         clone(b"[\"A,B\",1,\"ab\",3,[1,2],1]")))
+    // A computed key in an object pattern takes ToPropertyKey once (ECMA-262 §14.3.3.1): the
+    // rest exclusion reuses the key the read used, so `k.toString` runs once and `a` leaves.
+    list.push(mut builtin_cases, (string.from(
+        "let calls = 0; const k = {toString() { calls++; return 'a'; }}; const {[k]: a, ...rest} = {a: 1, b: 2}; return [a, rest, calls];"),
+        clone(b"[1,{\"b\":2},1]")))
     for (snippet, expected) in builtin_cases {
         let mut sample = start_cell(clone(snippet), list.new(), cell_limits())
         if check_slices(mut sample, 1).value_json != Some(clone(expected)) {

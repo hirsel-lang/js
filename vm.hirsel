@@ -749,8 +749,8 @@ fn rest_width(vm: Vm, src: u64) -> u64 {
     }
 }
 
-/// A new object with the own enumerable properties of `src` whose keys are not in `keys`; the
-/// caller admits the work.
+/// A new object with the own enumerable properties of `src` whose keys are not in `keys`, which
+/// are primitives (`OP_TO_KEY` converts a computed key); the caller admits the work.
 fn object_rest(mut vm: Vm, src: u64, keys: List[u64]) -> Result[u64, u64] {
     let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
         Ok(x) => x,
@@ -2092,6 +2092,15 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         64u32 => exec_call_op(mut vm, op, base, a, ins),
         65u32 => exec_call_spread_op(mut vm, false, base, a, ins),
         66u32 => exec_call_spread_op(mut vm, true, base, a, ins),
+        81u32 => {
+            let value = vm.regs[base + bc.dec_b(ins)]
+            if converts_on_driver(vm, value) {
+                queue_callback_op(mut vm, ToKey(coerce_start(value, true)), base + a)?
+                return Ok(None)
+            }
+            vm.regs[base + a] = value
+            Ok(None)
+        },
         80u32 => {
             let from = bc.dec_b(ins)
             let count = list.len(vm.frames[fidx].args)
@@ -2288,21 +2297,6 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 clone(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
             } else {
                 list.new()
-            }
-            for key in keys {
-                if converts_on_driver(vm, key) {
-                    let reserved = excluded * bytes[u64]
-                    if let Error(_) = heap.charge(mut vm.h, reserved) {
-                        return Error(val.UNDEFINED)
-                    }
-                    let work = RestWork(source: src, keys: clone(keys), index: 0, converting: false,
-                        convert: coerce_start(val.UNDEFINED, true), reserved: reserved)
-                    if let Error(exc) = queue_callback_op(mut vm, Rest(work), base + a) {
-                        vm.h.heap_bytes -= reserved
-                        return Error(exc)
-                    }
-                    return Ok(None)
-                }
             }
             let rest = object_rest(mut vm, src, keys)?
             vm.regs[base + a] = rest

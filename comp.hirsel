@@ -1172,7 +1172,16 @@ fn bind_pattern(mut c: Compiler, pid: u32, src_reg: u32, is_const: bool, is_decl
                 match pr {
                     PatKey(key, sub, def_opt) => {
                         let r = alloc_reg(mut c, sp)?
+                        let computed = match key {
+                            KComputed(_) => true,
+                            _ => false,
+                        }
                         let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        if computed {
+                            // ToPropertyKey runs once (ECMA-262 §14.3.3.1); the read and the rest
+                            // exclusion both use its primitive.
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0u32), sp)
+                        }
                         list.push(mut seen_keys, kr)
                         let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, r, src_reg, kr), sp)
                         if let Some(def_e) = def_opt {

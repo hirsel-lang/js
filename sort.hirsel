@@ -73,6 +73,7 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         vm.h.heap_bytes -= previous
         work.reserved -= work.size * bytes[u64]
         vm.h.arrs[aid].elems = take sorted
+        heap.gc_rescan(mut vm.h, work.recv)
         return Ok(Complete(work.recv))
     }
     if let Some(right) = work.right_text {

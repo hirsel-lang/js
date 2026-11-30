@@ -132,6 +132,7 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         val.UNDEFINED
     }
     if bid == B_ARR_FILL {
+        heap.gc_shade(mut vm.h, work.value)
         if !present {
             let size = list.len(vm.h.arrs[aid].elems)
             if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
@@ -150,6 +151,9 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
     }
     if bid == B_ARR_REVERSE {
         let opposite = work.size - 1 - at
+        // Both values cross the collector's scan cursor.
+        heap.gc_shade(mut vm.h, value)
+        heap.gc_shade(mut vm.h, vm.h.arrs[aid].elems[opposite])
         vm.h.arrs[aid].elems[at] = vm.h.arrs[aid].elems[opposite]
         vm.h.arrs[aid].elems[opposite] = value
         return Ok(Continue)

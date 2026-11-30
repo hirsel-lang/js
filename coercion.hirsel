@@ -278,9 +278,9 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
     }
 }
 
-fn keyed_roots(work: KeyedWork, mut roots: List[u64]) {
-    list.push(mut roots, work.target)
-    list.push(mut roots, work.key)
-    list.push(mut roots, work.value)
-    list.push(mut roots, work.convert.value)
+fn keyed_roots(work: KeyedWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, work.target)
+    heap.root(mut roots, work.key)
+    heap.root(mut roots, work.value)
+    heap.root(mut roots, work.convert.value)
 }

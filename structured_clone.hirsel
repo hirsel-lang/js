@@ -18,30 +18,37 @@ pkg type CloneFrame: send {
 pkg type CloneWork: send {
     stage: CloneStage,
     seen: Map[u64, u64],
+    // Every source and its clone, in the order seen, for the collector to read by position.
+    pairs: List[u64],
     stack: List[CloneFrame],
     reserved: u64
 }
 
 fn start_clone_work(args: List[u64]) -> CloneWork {
-    CloneWork(stage: Visit(arg_or(args, 0)), seen: map.new(), stack: list.new(), reserved: 0)
+    CloneWork(stage: Visit(arg_or(args, 0)), seen: map.new(), pairs: list.new(), stack: list.new(),
+        reserved: 0)
 }
 
-fn clone_roots(work: CloneWork, mut roots: List[u64]) {
+// A clone under construction is reachable from its pair entry; a frame's members hold only
+// clones and primitives, and a map-entry edge holds a value of the source map or a clone.
+fn clone_roots(work: CloneWork, mut roots: heap.RootWindow) {
     if let Visit(value) = work.stage {
-        list.push(mut roots, value)
+        heap.root(mut roots, value)
+    } else {
+        heap.root(mut roots, val.UNDEFINED)
     }
-    for (source, target) in work.seen {
-        list.push(mut roots, source)
-        list.push(mut roots, target)
-    }
-    for frame in work.stack {
-        list.append(mut roots, frame.members.slots)
-        match frame.edge {
-            MapKey(value) => list.push(mut roots, value),
-            MapValue(key) => list.push(mut roots, key),
-            _ => (),
+    heap.root_list(mut roots, work.pairs)
+    let (from, end) = heap.root_span(mut roots, list.len(work.stack), 1)
+    let mut at = from
+    while at < end {
+        match work.stack[at].edge {
+            MapKey(value) => heap.root(mut roots, value),
+            MapValue(key) => heap.root(mut roots, key),
+            _ => heap.root(mut roots, val.UNDEFINED),
         }
+        at += 1
     }
+    heap.root_rest(mut roots, list.len(work.stack) - end, 1)
 }
 
 fn reserve_clone(mut vm: Vm, mut work: CloneWork, amount: u64) -> Result[(), u64] {
@@ -56,8 +63,10 @@ fn remember_clone(mut vm: Vm, mut work: CloneWork, source: u64, target: u64) -> 
     let count = map.len(work.seen)
     let previous = option.unwrap(charge.map(bytes[u64], bytes[u64], count))
     let next = option.unwrap(charge.map(bytes[u64], bytes[u64], count + 1))
-    reserve_clone(mut vm, mut work, next - previous)?
+    reserve_clone(mut vm, mut work, next - previous + 2 * bytes[u64])?
     map.insert(mut work.seen, source, target)
+    list.push(mut work.pairs, source)
+    list.push(mut work.pairs, target)
     Ok(())
 }
 
@@ -76,11 +85,13 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
                 if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
                     return Error(val.UNDEFINED)
                 }
+                heap.gc_shade(mut vm.h, value)
                 list.push(mut vm.h.arrs[id].elems, value)
             } else {
                 if let Error(_) = heap.charge(mut vm.h, bytes[heap.MapEntry]) {
                     return Error(val.UNDEFINED)
                 }
+                heap.gc_shade(mut vm.h, value)
                 list.push(mut vm.h.sets[id].entries, heap.MapEntry(present: true, key: value,
                     value: val.TRUE))
                 vm.h.sets[id].size += 1
@@ -103,6 +114,8 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
             if let Error(_) = heap.charge(mut vm.h, bytes[heap.MapEntry]) {
                 return Error(val.UNDEFINED)
             }
+            heap.gc_shade(mut vm.h, key)
+            heap.gc_shade(mut vm.h, value)
             list.push(mut vm.h.maps[id].entries, heap.MapEntry(present: true, key: key,
                 value: value))
             vm.h.maps[id].size += 1

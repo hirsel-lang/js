@@ -146,6 +146,7 @@ pkg fn collect_step(mut vm: Vm, mut work: CollectWork, reply: Option[u64]) -> Re
             if let Error(take e) = heap.charge(mut vm.h, list.len(items) * bytes[u64]) {
                 return Err_range(mut vm, take e)
             }
+            heap.gc_shade_all(mut vm.h, items)
             for item in items {
                 list.push(mut vm.h.arrs[aid].elems, item)
             }
@@ -166,19 +167,19 @@ pkg fn collect_step(mut vm: Vm, mut work: CollectWork, reply: Option[u64]) -> Re
     }
 }
 
-fn collect_roots(work: CollectWork, mut roots: List[u64]) {
-    list.push(mut roots, val.box_obj(val.KIND_GEN, work.gid))
-    list.append(mut roots, work.items)
+fn collect_roots(work: CollectWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, val.box_obj(val.KIND_GEN, work.gid))
+    heap.root_list(mut roots, work.items)
     if let CollectSpread(fn_v, this_v, _) = view work.then {
-        list.push(mut roots, fn_v)
-        list.push(mut roots, this_v)
+        heap.root(mut roots, fn_v)
+        heap.root(mut roots, this_v)
     }
     if let CollectAppend(target) = view work.then {
-        list.push(mut roots, target)
+        heap.root(mut roots, target)
     }
     if let CollectCall(fn_v, this_v, args, _, _) = view work.then {
-        list.push(mut roots, fn_v)
-        list.push(mut roots, this_v)
-        list.append(mut roots, args)
+        heap.root(mut roots, fn_v)
+        heap.root(mut roots, this_v)
+        heap.root_list(mut roots, args)
     }
 }

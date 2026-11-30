@@ -68,6 +68,7 @@ pkg const SUB_ITER: u8 = 5u8
 
 pkg type JsObj: send {
     alive: bool,
+    mark: bool, // marked when equal to the heap's `gc_bit`
     shape: u32,
     proto: u32, // NO_HANDLE or object handle
     slots: List[u64],
@@ -81,6 +82,7 @@ pkg type JsObj: send {
 
 pkg type JsArr: send {
     alive: bool,
+    mark: bool,
     elems: List[u64]
 }
 
@@ -254,6 +256,16 @@ pkg type JsHeap: send {
     limit_exhausted: bool,
     next_gc_at: u64,
     gc_runs: u64,
+    // Collector state; see the invariant beside `gc_begin`.
+    gc_phase: u8,
+    gc_bit: bool,
+    gc_hold: bool, // the program is held for the last pass over its working set
+    gc_gray: List[u64],
+    gc_scan: u64, // the gray container being read, or UNDEFINED
+    gc_scan_at: u64,
+    gc_table: u8,
+    gc_outer: u64,
+    gc_inner: u64,
     // Deterministic PRNG
     rng: std.rand.Pcg
 }
@@ -295,6 +307,15 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         limit_exhausted: false,
         next_gc_at: order.min(heap_limit / 2u64, 524288u64),
         gc_runs: 0u64,
+        gc_phase: GC_IDLE,
+        gc_bit: false,
+        gc_hold: false,
+        gc_gray: list.new(),
+        gc_scan: val.UNDEFINED,
+        gc_scan_at: 0,
+        gc_table: 0u8,
+        gc_outer: 0,
+        gc_inner: 0,
         rng: std.rand.new(seed ^ 0x9e3779b97f4a7c15u64, (seed ^ 0x517cc1b727220a95u64) | 1u64),
     )
     let po = alloc_obj_raw(mut h, NO_HANDLE, SUB_PLAIN)
@@ -315,14 +336,21 @@ pkg fn charge(mut h: JsHeap, delta: u64) -> Result[(), String] {
 }
 
 pkg fn alloc_obj_raw(mut h: JsHeap, proto: u32, sub_kind: u8) -> u32 {
-    if let Some(id) = list.pop(mut h.free_objs) {
-        h.objs[int.widen(id)] = JsObj(alive: true, shape: 0u32, proto: proto, slots: list.new(),
-            frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new(), aux_charge: 0)
-        return id
+    let mark = gc_new_mark(h)
+    let obj = JsObj(alive: true, mark: mark, shape: 0u32, proto: proto, slots: list.new(),
+        frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new(), aux_charge: 0)
+    let id: u32 = if let Some(free) = list.pop(mut h.free_objs) {
+        h.objs[int.widen(free)] = take obj
+        free
+    } else {
+        let next: u32 = int.narrow(list.len(h.objs))
+        list.push(mut h.objs, take obj)
+        next
     }
-    let id: u32 = int.narrow(list.len(h.objs))
-    list.push(mut h.objs, JsObj(alive: true, shape: 0u32, proto: proto, slots: list.new(),
-        frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new(), aux_charge: 0))
+    if h.gc_hold {
+        // Allocated marked with its prototype and slots unread, so it is queued.
+        list.push(mut h.gc_gray, val.box_obj(val.KIND_OBJ, id))
+    }
     id
 }
 
@@ -333,17 +361,28 @@ pkg fn alloc_obj(mut h: JsHeap, proto: u32) -> Result[u32, String] {
 
 pkg fn alloc_arr(mut h: JsHeap, take elems: List[u64]) -> Result[u32, String] {
     charge(mut h, bytes[JsArr] + list.len(elems) * bytes[u64])?
-    if let Some(id) = list.pop(mut h.free_arrs) {
-        h.arrs[int.widen(id)] = JsArr(alive: true, elems: take elems)
-        return Ok(id)
+    let mark = gc_new_mark(h)
+    let id: u32 = if let Some(free) = list.pop(mut h.free_arrs) {
+        h.arrs[int.widen(free)] = JsArr(alive: true, mark: mark, elems: take elems)
+        free
+    } else {
+        let next: u32 = int.narrow(list.len(h.arrs))
+        list.push(mut h.arrs, JsArr(alive: true, mark: mark, elems: take elems))
+        next
     }
-    let id: u32 = int.narrow(list.len(h.arrs))
-    list.push(mut h.arrs, JsArr(alive: true, elems: take elems))
+    if h.gc_hold {
+        // Allocated marked with its elements unread, so it is queued.
+        list.push(mut h.gc_gray, val.box_obj(val.KIND_ARR, id))
+    }
     Ok(id)
 }
 
 pkg fn alloc_closure(mut h: JsHeap, take c: JsClosure) -> Result[u32, String] {
     charge(mut h, 64u64 + list.len(c.upvals) * 4u64)?
+    gc_shade(mut h, c.bound_this)
+    gc_shade_obj(mut h, c.super_proto)
+    gc_shade_obj(mut h, c.class_proto)
+    gc_shade_obj(mut h, c.static_obj)
     let id: u32 = int.narrow(list.len(h.closures))
     list.push(mut h.closures, take c)
     Ok(id)
@@ -352,6 +391,7 @@ pkg fn alloc_closure(mut h: JsHeap, take c: JsClosure) -> Result[u32, String] {
 pkg fn alloc_native(mut h: JsHeap, take id_kind: NativeId, take name: String, receiver: u64) ->
     Result[u32, String] {
     charge(mut h, 48u64)?
+    gc_shade(mut h, receiver)
     let id: u32 = int.narrow(list.len(h.natives))
     list.push(mut h.natives, JsNative(alive: true, id: take id_kind, name: take name,
         bound_receiver: receiver))
@@ -361,6 +401,9 @@ pkg fn alloc_native(mut h: JsHeap, take id_kind: NativeId, take name: String, re
 pkg fn alloc_bound(mut h: JsHeap, target: u64, bound_this: u64, take args: List[u64]) -> Result[u32,
     String] {
     charge(mut h, 48u64 + list.len(args) * 8u64)?
+    gc_shade(mut h, target)
+    gc_shade(mut h, bound_this)
+    gc_shade_all(mut h, args)
     let id: u32 = int.narrow(list.len(h.bounds))
     list.push(mut h.bounds, JsBound(alive: true, target: target, bound_this: bound_this,
         bound_args: take args))
@@ -429,6 +472,7 @@ pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
 
 pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Result[u32, String] {
     charge(mut h, 128u64 + list.len(frame.regs) * 8u64)?
+    gc_shade_frame(mut h, frame)
     let id: u32 = int.narrow(list.len(h.gens))
     list.push(mut h.gens, JsGen(alive: true, state: GEN_SUSPENDED_START, is_async: is_async,
         frame: take frame))
@@ -549,6 +593,7 @@ pkg fn object_members_finish(mut h: JsHeap, oid: u32, take obj: ObjectMembers) {
             slot_count: count))
         h.objs[int.widen(oid)].shape = shape
         h.objs[int.widen(oid)].slots = take slots
+        gc_rescan(mut h, val.box_obj(val.KIND_OBJ, oid))
     }
 }
 
@@ -560,6 +605,7 @@ pkg fn obj_set_data(mut h: JsHeap, obj_id: u32, key: u32, value: u64, enumerable
     let sh_id = h.objs[int.widen(obj_id)].shape
     if let Some(sp) = shape_lookup(h, sh_id, key) {
         if sp.kind == PROP_DATA {
+            gc_shade(mut h, value)
             h.objs[int.widen(obj_id)].slots[int.widen(sp.slot)] = value
             return Ok(true)
         }
@@ -568,6 +614,7 @@ pkg fn obj_set_data(mut h: JsHeap, obj_id: u32, key: u32, value: u64, enumerable
     charge(mut h, bytes[u64])?
     let next_sh = shape_add_data(mut h, sh_id, key, enumerable)?
     h.objs[int.widen(obj_id)].shape = next_sh
+    gc_shade(mut h, value)
     list.push(mut h.objs[int.widen(obj_id)].slots, value)
     Ok(true)
 }
@@ -577,6 +624,7 @@ pkg fn obj_def_accessor(mut h: JsHeap, obj_id: u32, key: u32, is_setter: bool, f
     if h.objs[int.widen(obj_id)].frozen {
         return Ok(())
     }
+    gc_shade(mut h, fn_val)
     let sh_id = h.objs[int.widen(obj_id)].shape
     if let Some(sp) = shape_lookup(h, sh_id, key) {
         if sp.kind == PROP_ACCESSOR {
@@ -661,6 +709,7 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
         transitions: map.new(), slot_count: sc))
     h.objs[int.widen(obj_id)].shape = next_id
     h.objs[int.widen(obj_id)].slots = take new_slots
+    gc_rescan(mut h, val.box_obj(val.KIND_OBJ, obj_id))
     h.heap_bytes -= local_copy + slot_count * bytes[u64]
     true
 }
@@ -680,147 +729,494 @@ pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
     None
 }
 
-// ---- Mark & Sweep GC over Obj and Arr arenas (reclaims logical heap_bytes + slots!) ----
-pkg fn gc_collect(mut h: JsHeap, roots: List[u64]) {
-    let n_obj = list.len(h.objs)
-    let n_arr = list.len(h.arrs)
-    let mut mark_obj: List[bool] = list.with_capacity(n_obj)
-    list.fill(mut mark_obj, n_obj, false)
-    let mut mark_arr: List[bool] = list.with_capacity(n_arr)
-    list.fill(mut mark_arr, n_arr, false)
-    let mut work: List[u64] = list.with_capacity(list.len(roots) + 64u64)
-    for r in roots {
-        list.push(mut work, r)
+// ---- Incremental mark and sweep over the object and array arenas ----
+//
+// A collection runs as charged chunks between the VM's units, and the program keeps running
+// between chunks while the heap is marked and swept. Only objects and arrays are freed; every
+// other heap table is a root that the mark phase walks with a cursor.
+//
+// An object or array is marked when its `mark` equals `gc_bit`. `gc_begin` flips the bit, so
+// every survivor of the previous cycle starts unmarked without a clearing pass. A marked object
+// is gray while it waits in `gc_gray` (or is the container in `gc_scan`), and black once its
+// slots have been read.
+//
+// Invariant while `gc_phase` is `GC_MARK`: no black object, and no root-table entry behind its
+// cursor, refers to an unmarked object. Three rules keep it:
+//   1. Every store of a value into an object slot, an array element, a prototype link or a root
+//      table calls `gc_shade` on the stored value, which marks it and queues it gray.
+//   2. A store that replaces or reorders a whole slot or element list calls `gc_rescan`, which
+//      queues the container again, because the scan cursor no longer describes it.
+//   3. Objects allocated during the mark phase start unmarked. A new object is reachable only
+//      from the registers, frames and continuations, or through a store that rule 1 shades.
+// Registers, frames and continuations take no barrier. The VM reads them last, in chunks, while
+// the program is held (`gc_hold`), and marking ends only when that pass and the gray list are
+// both finished. Work that runs outside the program during the hold (a settled host call, a
+// promise reaction) reaches only marked objects, and what it allocates starts marked. At the end
+// every reachable object is marked, so the sweep frees only unreachable ones.
+//
+// During `GC_SWEEP` new objects are allocated marked, so the sweep cursor never frees them, and
+// stores need no barrier: an unmarked object is unreachable and cannot be stored.
+pkg const GC_IDLE: u8 = 0u8
+
+pkg const GC_MARK: u8 = 1u8
+
+pkg const GC_SWEEP: u8 = 2u8
+
+/// Collector work is counted in points; two points are one step. A gray object costs one point
+/// to visit and one per slot or element read, a root-table value costs one, and the sweep costs
+/// three per handle.
+pkg const GC_POINTS_PER_STEP: u64 = 2
+
+const GC_SWEEP_POINTS: u64 = 3
+
+fn gc_new_mark(h: JsHeap) -> bool {
+    if h.gc_phase == GC_MARK && !h.gc_hold {
+        !h.gc_bit
+    } else {
+        h.gc_bit
     }
-    // Always keep builtin prototypes alive
-    if h.proto_object != NO_HANDLE {
-        list.push(mut work, val.box_obj(val.KIND_OBJ, h.proto_object))
+}
+
+/// The write barrier: marks `v` and queues it gray when a mark phase is active.
+pkg fn gc_shade(mut h: JsHeap, v: u64) {
+    if h.gc_phase != GC_MARK || !val.is_obj(v) {
+        return
     }
-    if h.proto_error != NO_HANDLE {
-        list.push(mut work, val.box_obj(val.KIND_OBJ, h.proto_error))
-    }
-    // Keep all closures/upvals/promises/maps/sets/bounds/gens children live (rooting them conservatively)
-    for u in h.upvals {
-        if !u.is_open {
-            list.push(mut work, u.closed_val)
+    let kind = val.obj_kind(v)
+    let id: u64 = int.widen(val.unbox_handle(v))
+    if kind == val.KIND_OBJ {
+        if id < list.len(h.objs) && h.objs[id].mark != h.gc_bit {
+            h.objs[id].mark = h.gc_bit
+            list.push(mut h.gc_gray, v)
+        }
+    } else if kind == val.KIND_ARR {
+        if id < list.len(h.arrs) && h.arrs[id].mark != h.gc_bit {
+            h.arrs[id].mark = h.gc_bit
+            list.push(mut h.gc_gray, v)
         }
     }
-    for c in h.closures {
-        if c.alive {
-            list.push(mut work, c.bound_this)
-            if c.super_proto != NO_HANDLE {
-                list.push(mut work, val.box_obj(val.KIND_OBJ, c.super_proto))
-            }
-            if c.class_proto != NO_HANDLE {
-                list.push(mut work, val.box_obj(val.KIND_OBJ, c.class_proto))
-            }
-            if c.static_obj != NO_HANDLE {
-                list.push(mut work, val.box_obj(val.KIND_OBJ, c.static_obj))
-            }
-        }
+}
+
+pkg fn gc_shade_obj(mut h: JsHeap, id: u32) {
+    if h.gc_phase == GC_MARK && id != NO_HANDLE {
+        gc_shade(mut h, val.box_obj(val.KIND_OBJ, id))
     }
-    for b in h.bounds {
-        if b.alive {
-            list.push(mut work, b.target)
-            list.push(mut work, b.bound_this)
-            for a in b.bound_args {
-                list.push(mut work, a)
-            }
-        }
+}
+
+pkg fn gc_shade_all(mut h: JsHeap, values: List[u64]) {
+    if h.gc_phase != GC_MARK {
+        return
     }
-    for p in h.promises {
-        if p.alive {
-            list.push(mut work, p.result)
-            for rx in p.reactions {
-                list.push(mut work, rx.on_fulfill)
-                list.push(mut work, rx.on_reject)
-            }
-        }
+    for v in values {
+        gc_shade(mut h, v)
     }
-    for m in h.maps {
-        if m.alive {
-            for e in m.entries {
-                if e.present {
-                    list.push(mut work, e.key)
-                    list.push(mut work, e.value)
-                }
-            }
-        }
+}
+
+pkg fn gc_shade_frame(mut h: JsHeap, frame: SavedFrame) {
+    if h.gc_phase != GC_MARK {
+        return
     }
-    for s in h.sets {
-        if s.alive {
-            for e in s.entries {
-                if e.present {
-                    list.push(mut work, e.key)
-                }
-            }
-        }
+    gc_shade(mut h, frame.this_val)
+    gc_shade(mut h, frame.ctor_obj)
+    for v in frame.regs {
+        gc_shade(mut h, v)
     }
-    for g in h.gens {
-        if g.alive {
-            list.push(mut work, g.frame.this_val)
-            list.push(mut work, g.frame.ctor_obj)
-            for rv in g.frame.regs {
-                list.push(mut work, rv)
-            }
-        }
+}
+
+/// Queues a marked container again after its slot or element list was replaced or reordered.
+pkg fn gc_rescan(mut h: JsHeap, v: u64) {
+    if h.gc_phase != GC_MARK {
+        return
     }
-    // Trace worklist
-    while let Some(v) = list.pop(mut work) {
-        if !val.is_obj(v) {
+    let id: u64 = int.widen(val.unbox_handle(v))
+    let marked = if val.obj_kind(v) == val.KIND_OBJ {
+        h.objs[id].mark == h.gc_bit
+    } else {
+        h.arrs[id].mark == h.gc_bit
+    }
+    if !marked {
+        return
+    }
+    if h.gc_scan == v {
+        h.gc_scan_at = 0
+        return
+    }
+    // A loop that reorders one container queues it once, not once per turn.
+    let queued = list.len(h.gc_gray)
+    if queued == 0 || h.gc_gray[queued - 1] != v {
+        list.push(mut h.gc_gray, v)
+    }
+}
+
+/// Starts a cycle: every object becomes unmarked and the builtin prototypes are queued.
+pkg fn gc_begin(mut h: JsHeap) {
+    h.gc_bit = !h.gc_bit
+    h.gc_phase = GC_MARK
+    h.gc_hold = false
+    h.gc_gray = list.new()
+    h.gc_scan = val.UNDEFINED
+    h.gc_scan_at = 0
+    h.gc_table = 0u8
+    h.gc_outer = 0
+    h.gc_inner = 0
+    gc_shade_obj(mut h, h.proto_object)
+    gc_shade_obj(mut h, h.proto_error)
+}
+
+pkg fn gc_has_gray(h: JsHeap) -> bool {
+    h.gc_scan != val.UNDEFINED || list.len(h.gc_gray) != 0
+}
+
+/// Reads gray objects until the gray list is empty or `room` points are spent. Returns the
+/// points spent, at most `room` plus one visit.
+pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
+    let mut used: u64 = 0
+    while used < room {
+        if h.gc_scan == val.UNDEFINED {
+            let Some(next) = list.pop(mut h.gc_gray) else {
+                break
+            }
+            h.gc_scan = next
+            h.gc_scan_at = 0
+            used += 1
+            if val.obj_kind(next) == val.KIND_OBJ {
+                let proto = h.objs[int.widen(val.unbox_handle(next))].proto
+                gc_shade_obj(mut h, proto)
+            }
             continue
         }
-        let kind = val.obj_kind(v)
-        let id: u64 = int.widen(val.unbox_handle(v))
-        if kind == val.KIND_OBJ && id < n_obj && !mark_obj[id] {
-            mark_obj[id] = true
-            let o = view h.objs[id]
-            if o.proto != NO_HANDLE {
-                list.push(mut work, val.box_obj(val.KIND_OBJ, o.proto))
+        let container = h.gc_scan
+        let id: u64 = int.widen(val.unbox_handle(container))
+        let is_object = val.obj_kind(container) == val.KIND_OBJ
+        let count = if is_object {
+            list.len(h.objs[id].slots)
+        } else {
+            list.len(h.arrs[id].elems)
+        }
+        let from = order.min(h.gc_scan_at, count)
+        let end = order.min(count, from + (room - used))
+        let mut at = from
+        while at < end {
+            let child = if is_object {
+                h.objs[id].slots[at]
+            } else {
+                h.arrs[id].elems[at]
             }
-            for sv in o.slots {
-                list.push(mut work, sv)
-            }
-        } else if kind == val.KIND_ARR && id < n_arr && !mark_arr[id] {
-            mark_arr[id] = true
-            for ev in h.arrs[id].elems {
-                list.push(mut work, ev)
-            }
+            gc_shade(mut h, child)
+            at += 1
+        }
+        used += end - from
+        if end >= count {
+            h.gc_scan = val.UNDEFINED
+        } else {
+            h.gc_scan_at = end
         }
     }
-    // Sweep dead objs & arrs, refunding logical heap_bytes!
-    let mut freed: u64 = 0u64
-    let mut i: u64 = 0u64
-    while i < n_obj {
-        if h.objs[i].alive && !mark_obj[i] {
-            freed += bytes[JsObj] + list.len(h.objs[i].slots) * bytes[u64] + h.objs[i].aux_charge
-            h.objs[i].alive = false
-            h.objs[i].slots = list.new()
-            h.objs[i].aux_pairs = list.new()
-            h.objs[i].aux_charge = 0
-            list.push(mut h.free_objs, int.narrow(i))
+    used
+}
+
+fn gc_next_table(mut h: JsHeap) {
+    h.gc_table += 1u8
+    h.gc_outer = 0
+    h.gc_inner = 0
+}
+
+/// Reads the next entries of the root tables (closed upvalues, closures, natives, bound
+/// functions, promises, maps, sets and generators). Returns the points spent, at most `room`
+/// plus four, and whether every table has been read.
+pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
+    let at = h.gc_outer
+    let table = h.gc_table
+    if table == 0u8 {
+        if at >= list.len(h.upvals) {
+            gc_next_table(mut h)
+            return (0, false)
         }
-        i += 1u64
+        let entry = h.upvals[at]
+        if !entry.is_open {
+            gc_shade(mut h, entry.closed_val)
+        }
+        h.gc_outer = at + 1
+        return (1, false)
     }
-    let mut j: u64 = 0u64
-    while j < n_arr {
-        if h.arrs[j].alive && !mark_arr[j] {
-            freed += bytes[JsArr] + list.len(h.arrs[j].elems) * bytes[u64]
-            h.arrs[j].alive = false
-            h.arrs[j].elems = list.new()
-            list.push(mut h.free_arrs, int.narrow(j))
+    if table == 1u8 {
+        if at >= list.len(h.closures) {
+            gc_next_table(mut h)
+            return (0, false)
         }
-        j += 1u64
+        let bound_this = h.closures[at].bound_this
+        let super_proto = h.closures[at].super_proto
+        let class_proto = h.closures[at].class_proto
+        let static_obj = h.closures[at].static_obj
+        gc_shade(mut h, bound_this)
+        gc_shade_obj(mut h, super_proto)
+        gc_shade_obj(mut h, class_proto)
+        gc_shade_obj(mut h, static_obj)
+        h.gc_outer = at + 1
+        return (4, false)
+    }
+    if table == 2u8 {
+        if at >= list.len(h.natives) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let receiver = h.natives[at].bound_receiver
+        gc_shade(mut h, receiver)
+        h.gc_outer = at + 1
+        return (1, false)
+    }
+    if table == 3u8 {
+        if at >= list.len(h.bounds) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let mut used: u64 = 0
+        if h.gc_inner == 0 {
+            let target = h.bounds[at].target
+            let bound_this = h.bounds[at].bound_this
+            gc_shade(mut h, target)
+            gc_shade(mut h, bound_this)
+            used = 2
+        }
+        let count = list.len(h.bounds[at].bound_args)
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room)
+        let mut i = from
+        while i < end {
+            let value = h.bounds[at].bound_args[i]
+            gc_shade(mut h, value)
+            i += 1
+        }
+        used += end - from
+        gc_table_advance(mut h, end, count)
+        return (used, false)
+    }
+    if table == 4u8 {
+        if at >= list.len(h.promises) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let mut used: u64 = 0
+        if h.gc_inner == 0 {
+            let result = h.promises[at].result
+            gc_shade(mut h, result)
+            used = 1
+        }
+        // A settled promise drops its reactions, so the cursor may be past the end.
+        let count = list.len(h.promises[at].reactions)
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room / 2 + 1)
+        let mut i = from
+        while i < end {
+            let on_fulfill = h.promises[at].reactions[i].on_fulfill
+            let on_reject = h.promises[at].reactions[i].on_reject
+            gc_shade(mut h, on_fulfill)
+            gc_shade(mut h, on_reject)
+            i += 1
+        }
+        used += (end - from) * 2
+        gc_table_advance(mut h, end, count)
+        return (used, false)
+    }
+    if table == 5u8 {
+        if at >= list.len(h.maps) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let count = list.len(h.maps[at].entries)
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room / 2 + 1)
+        let mut i = from
+        while i < end {
+            let entry = h.maps[at].entries[i]
+            if entry.present {
+                gc_shade(mut h, entry.key)
+                gc_shade(mut h, entry.value)
+            }
+            i += 1
+        }
+        let used = (end - from) * 2 + 1
+        gc_table_advance(mut h, end, count)
+        return (used, false)
+    }
+    if table == 6u8 {
+        if at >= list.len(h.sets) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let count = list.len(h.sets[at].entries)
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room)
+        let mut i = from
+        while i < end {
+            let entry = h.sets[at].entries[i]
+            if entry.present {
+                gc_shade(mut h, entry.key)
+            }
+            i += 1
+        }
+        let used = end - from + 1
+        gc_table_advance(mut h, end, count)
+        return (used, false)
+    }
+    if table == 7u8 {
+        if at >= list.len(h.gens) {
+            gc_next_table(mut h)
+            return (0, false)
+        }
+        let mut used: u64 = 0
+        if h.gc_inner == 0 {
+            let this_val = h.gens[at].frame.this_val
+            let ctor_obj = h.gens[at].frame.ctor_obj
+            gc_shade(mut h, this_val)
+            gc_shade(mut h, ctor_obj)
+            used = 2
+        }
+        let count = list.len(h.gens[at].frame.regs)
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room)
+        let mut i = from
+        while i < end {
+            let value = h.gens[at].frame.regs[i]
+            gc_shade(mut h, value)
+            i += 1
+        }
+        used += end - from
+        gc_table_advance(mut h, end, count)
+        return (used, false)
+    }
+    (0, true)
+}
+
+// Moves the cursor past the inner list of entry `gc_outer` once it has been read to its end.
+fn gc_table_advance(mut h: JsHeap, end: u64, count: u64) {
+    if end >= count {
+        h.gc_outer += 1
+        h.gc_inner = 0
+    } else {
+        h.gc_inner = end
+    }
+}
+
+/// Ends the mark phase. The caller has read every root and the gray list is empty.
+pkg fn gc_begin_sweep(mut h: JsHeap) {
+    h.gc_phase = GC_SWEEP
+    h.gc_hold = false
+    h.gc_table = 0u8
+    h.gc_outer = 0
+}
+
+/// Frees the next unmarked objects and arrays and refunds their bytes. Returns the points
+/// spent, at most `room` plus three, and whether the sweep and with it the cycle is finished.
+pkg fn gc_sweep_step(mut h: JsHeap, room: u64) -> (u64, bool) {
+    let mut used: u64 = 0
+    let mut freed: u64 = 0
+    if h.gc_table == 0u8 {
+        let count = list.len(h.objs)
+        let mut i = h.gc_outer
+        while i < count && used < room {
+            if h.objs[i].alive && h.objs[i].mark != h.gc_bit {
+                // Auxiliary string pairs are dropped one point each, so an object with many
+                // of them is freed over several chunks.
+                while used < room && list.len(h.objs[i].aux_pairs) != 0 {
+                    let _ = list.pop(mut h.objs[i].aux_pairs)
+                    used += 1
+                }
+                if list.len(h.objs[i].aux_pairs) != 0 {
+                    break
+                }
+                freed += bytes[JsObj] + list.len(h.objs[i].slots) * bytes[u64] +
+                    h.objs[i].aux_charge
+                h.objs[i].alive = false
+                h.objs[i].slots = list.new()
+                h.objs[i].aux_charge = 0
+                list.push(mut h.free_objs, int.narrow(i))
+            }
+            used += GC_SWEEP_POINTS
+            i += 1
+        }
+        h.gc_outer = i
+        if i >= count {
+            h.gc_table = 1u8
+            h.gc_outer = 0
+        }
+    } else {
+        let count = list.len(h.arrs)
+        let mut j = h.gc_outer
+        while j < count && used < room {
+            if h.arrs[j].alive && h.arrs[j].mark != h.gc_bit {
+                freed += bytes[JsArr] + list.len(h.arrs[j].elems) * bytes[u64]
+                h.arrs[j].alive = false
+                h.arrs[j].elems = list.new()
+                list.push(mut h.free_arrs, int.narrow(j))
+            }
+            used += GC_SWEEP_POINTS
+            j += 1
+        }
+        h.gc_outer = j
     }
     h.heap_bytes = if h.heap_bytes > freed {
         h.heap_bytes - freed
     } else {
         0u64
     }
+    if h.gc_table == 0u8 || h.gc_outer < list.len(h.arrs) {
+        return (used, false)
+    }
+    h.gc_phase = GC_IDLE
     h.gc_runs += 1u64
     let next = h.heap_bytes + order.max(h.heap_bytes / 2u64, 32768u64)
     let cap = h.heap_limit - h.heap_limit / 4u64
     // Past the cap the next collection still waits for 32 KiB of new allocation, so a nearly full
     // heap is not collected on every instruction.
     h.next_gc_at = order.max(order.min(next, cap), h.heap_bytes + 32768u64)
+    (used, true)
+}
+
+/// A window over the values a continuation holds. A root function reports every value in a
+/// fixed order; the window keeps those whose position falls in `[skip, skip + room)`, so a large
+/// continuation is read over several chunks, each bounded by `room`.
+pkg type RootWindow: send {
+    skip: u64,
+    room: u64,
+    seen: u64,
+    out: List[u64]
+}
+
+pkg fn root_window(skip: u64, room: u64) -> RootWindow {
+    RootWindow(skip: skip, room: room, seen: 0, out: list.new())
+}
+
+pkg fn root(mut w: RootWindow, v: u64) {
+    if w.seen >= w.skip && w.seen < w.skip + w.room {
+        list.push(mut w.out, v)
+    }
+    w.seen += 1
+}
+
+pkg fn root_list(mut w: RootWindow, values: List[u64]) {
+    let count = list.len(values)
+    let from = order.max(w.skip, w.seen)
+    let end = order.min(w.skip + w.room, w.seen + count)
+    let mut at = from
+    while at < end {
+        list.push(mut w.out, values[at - w.seen])
+        at += 1
+    }
+    w.seen += count
+}
+
+/// For a list of `count` records that each hold `width` values: skips the records wholly before
+/// the window and returns the range of records to report with `root`. The caller then passes
+/// the count of records after the range to `root_rest`.
+pkg fn root_span(mut w: RootWindow, count: u64, width: u64) -> (u64, u64) {
+    let from = order.min(count, int.saturating_sub(w.skip, w.seen) / width)
+    let reach = int.saturating_sub(w.skip + w.room, w.seen)
+    let end = order.max(from, order.min(count, (reach + width - 1) / width))
+    w.seen += from * width
+    (from, end)
+}
+
+pkg fn root_rest(mut w: RootWindow, records: u64, width: u64) {
+    w.seen += records * width
 }

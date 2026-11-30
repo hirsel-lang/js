@@ -117,6 +117,7 @@ fn group_store(mut vm: Vm, mut work: EntriesWork, key: u64) -> Result[CallbackNe
     if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
         return Error(val.UNDEFINED)
     }
+    heap.gc_shade(mut vm.h, item)
     list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket))].elems, item)
     work.index += 1
     work.phase = EntryKey
@@ -191,13 +192,13 @@ fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: En
     entry_read(mut vm, mut work, 0i32, EntryKeyGot)
 }
 
-pkg fn entries_roots(work: EntriesWork, mut roots: List[u64]) {
-    list.append(mut roots, work.items)
-    list.push(mut roots, work.key)
-    list.push(mut roots, work.value)
-    list.push(mut roots, work.convert.value)
-    list.push(mut roots, work.callback)
-    list.push(mut roots, work.out)
+pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
+    heap.root_list(mut roots, work.items)
+    heap.root(mut roots, work.key)
+    heap.root(mut roots, work.value)
+    heap.root(mut roots, work.convert.value)
+    heap.root(mut roots, work.callback)
+    heap.root(mut roots, work.out)
 }
 
 // Object spread copies own enumerable properties one at a time, so a getter runs as a frame.

@@ -445,7 +445,7 @@ fn mk_bound_native(mut vm: Vm, bid: u32, name: String, receiver: u64) -> Result[
 fn def_global(mut vm: Vm, name: String, v: u64) -> Result[(), String] {
     let sid = heap.intern_str(mut vm.h, name)?
     heap.charge(mut vm.h, 16)?
-    map.insert(mut vm.globals, sid, v)
+    global_set(mut vm, sid, v)
     Ok(())
 }
 
@@ -2627,6 +2627,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let arr_v = get_prop_by_str(mut vm, state_v, string.from("a"))?
             let arr_id: u64 = int.widen(val.unbox_handle(arr_v))
             if idx < list.len(vm.h.arrs[arr_id].elems) {
+                heap.gc_shade(mut vm.h, v)
                 vm.h.arrs[arr_id].elems[idx] = v
             }
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
@@ -2661,6 +2662,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 def_data_prop(mut vm, entry_id, string.from("reason"), v)
             }
             if idx < list.len(vm.h.arrs[arr_id].elems) {
+                heap.gc_shade_obj(mut vm.h, entry_id)
                 vm.h.arrs[arr_id].elems[idx] = val.box_obj(val.KIND_OBJ, entry_id)
             }
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
@@ -2682,6 +2684,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let arr_v = get_prop_by_str(mut vm, state_v, string.from("a"))?
             let arr_id: u64 = int.widen(val.unbox_handle(arr_v))
             if idx < list.len(vm.h.arrs[arr_id].elems) {
+                heap.gc_shade(mut vm.h, v)
                 vm.h.arrs[arr_id].elems[idx] = v
             }
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
@@ -3160,6 +3163,7 @@ fn map_set_impl(mut vm: Vm, mid: u32, k: u64, v: u64) -> Result[(), u64] {
     while i < list.len(vm.h.maps[idx].entries) {
         let e = vm.h.maps[idx].entries[i]
         if e.present && same_value_zero(vm, e.key, k) {
+            heap.gc_shade(mut vm.h, v)
             vm.h.maps[idx].entries[i].value = v
             return Ok(())
         }
@@ -3168,6 +3172,8 @@ fn map_set_impl(mut vm: Vm, mid: u32, k: u64, v: u64) -> Result[(), u64] {
     if let Error(take e) = heap.charge(mut vm.h, 24u64) {
         return Err_range(mut vm, take e)
     }
+    heap.gc_shade(mut vm.h, k)
+    heap.gc_shade(mut vm.h, v)
     list.push(mut vm.h.maps[idx].entries, heap.MapEntry(present: true, key: k, value: v))
     vm.h.maps[idx].size += 1u32
     Ok(())
@@ -3190,6 +3196,7 @@ fn set_add_impl(mut vm: Vm, sid: u32, k: u64) -> Result[(), u64] {
         return Err_range(mut vm, take e)
     }
     let idx: u64 = int.widen(sid)
+    heap.gc_shade(mut vm.h, k)
     list.push(mut vm.h.sets[idx].entries, heap.MapEntry(present: true, key: k, value: val.TRUE))
     vm.h.sets[idx].size += 1u32
     Ok(())

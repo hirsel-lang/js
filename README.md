@@ -63,12 +63,30 @@ accumulator, each hook runs as a frame, and the builtin or instruction then
 runs once with the primitives. No step runs twice.
 
 Every unit the driver runs (an instruction, a continuation step, a call a
-step issues, a microtask, or a heap collection) charges its linear bound
-before it changes any state. A collection's bound is one step per 256 heap
-bytes plus one per 16 object and array handles. A unit whose bound does not fit
-the rest of the poll waits for the next poll; a unit whose bound exceeds a
-fresh poll stops Code Mode with a `Steps` limit. A poll at quantum `q`
-therefore runs at most `q + SLICE_OVERRUN` (64) steps, or returns that limit.
+step issues, a microtask, or a collector unit) charges its linear bound
+before it changes any state. A unit whose bound does not fit the rest of the
+poll waits for the next poll; a unit whose bound exceeds a fresh poll stops
+Code Mode with a `Steps` limit. A poll at quantum `q` therefore runs at most
+`q + SLICE_OVERRUN` (64) steps, or returns that limit.
+
+Heap collection is incremental, and its bound does not depend on heap size.
+A collection marks and then sweeps in units of 32 steps that run between
+instructions. The program keeps running between units; a write barrier marks
+every reference it stores while marking is under way, so a collection never
+frees a reachable object. The program is held, and only collector units run,
+in three cases: for the last marking pass over its registers, frames and
+continuations; once it has filled half of the heap that was free when the
+collection began; and when a new object or array has no room, where a whole
+collection runs before the allocation can fail.
+
+A collector unit does 64 points of work, two points to a step: one point to
+visit a live object or array, one for each slot, element or root value read,
+and three for each handle swept. The constants come from timing collections
+on this VM against a spin loop, at 22.5 ns per step: build a heap of one
+shape, force K collections, and divide the time between the first and the
+Kth by K - 1. The dearest shapes cost 0.41 steps per array element and 1.18
+steps per freed handle; the charges are 0.5 and 1.5, a margin of 22% and 27%.
+A live empty object costs 1.16 steps and is charged 2.5.
 
 ## Wasm compute export
 

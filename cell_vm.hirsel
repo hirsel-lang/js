@@ -399,6 +399,8 @@ pkg fn deliver(mut vm: Vm, id: u64, take reply: js.CellReply, now_ms: u64) -> Re
                 }
                 if let Ok(rejected) = make_tool_error(mut vm, child, status) {
                     let oid = val.unbox_handle(rejected)
+                    heap.gc_shade_obj(mut vm.h, oid)
+                    list.push(mut vm.child_error_ids, oid)
                     map.insert(mut vm.child_errors, oid, (take child, span))
                     reject_promise(mut vm, pid, rejected)
                 }

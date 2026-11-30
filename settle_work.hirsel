@@ -119,9 +119,9 @@ fn catches(op: CallbackOp) -> bool {
     }
 }
 
-pkg fn settle_roots(work: SettleWork, mut roots: List[u64]) {
-    list.push(mut roots, work.callee)
-    list.push(mut roots, work.this_arg)
-    list.push(mut roots, work.result)
-    list.append(mut roots, work.args)
+pkg fn settle_roots(work: SettleWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, work.callee)
+    heap.root(mut roots, work.this_arg)
+    heap.root(mut roots, work.result)
+    heap.root_list(mut roots, work.args)
 }

@@ -123,6 +123,7 @@ pkg fn revive_step(mut vm: Vm, mut work: ReviveWork, reply: Option[u64]) -> Resu
             let index = work.stack[parent_at].cursor - 1
             let aid: u64 = int.widen(holder)
             if index < list.len(vm.h.arrs[aid].elems) {
+                heap.gc_shade(mut vm.h, rv)
                 vm.h.arrs[aid].elems[index] = rv
             } else if rv != val.UNDEFINED {
                 set_elem(mut vm, child.holder, array_index(index), rv)?

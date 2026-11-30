@@ -397,6 +397,25 @@ fn law_depth_and_gc() -> Result[(), ()] {
         limits.charged_bytes {
         fail("GC did not preserve the live object within its byte budget")
     }
+    // A heap of empty objects that fills the memory limit is collected in bounded units: the
+    // cell completes at the default quantum and no poll runs past it.
+    let mut full = start_cell(string.from(
+        "const xs = []; for (let i = 0; i < 31400; i++) xs.push({}); return xs.length"), list.new(),
+        cell_limits())
+    let filled = check_poll_bound(mut full, 2048u32, vm.SLICE_OVERRUN)
+    if filled.value_json != Some(clone(b"31400")) {
+        fail("a full heap of empty objects did not complete")
+    }
+    // Objects stored into an already marked holder while a collection runs, and then held
+    // nowhere else, survive it: 0 + 1 + ... + 5999 = 17997000, plus the last value 5999.
+    let mut roomy = cell_limits()
+    roomy.charged_bytes = 2097152
+    let mut stored = start_cell(string.from(
+        "const m = new Map(); const big = []; const h = {list: [], last: null}; for (let i = 0; i < 4000; i++) big.push({}); m.set('big', big); m.set('h', h); for (let i = 0; i < 6000; i++) { h.list.push({v: i}); h.last = {v: i}; } let s = 0; for (let i = 0; i < h.list.length; i++) s += h.list[i].v; return s + h.last.v"),
+        list.new(), roomy)
+    if finish_cell(mut stored).value_json != Some(clone(b"18002999")) {
+        fail("an object stored during a collection was freed")
+    }
     let recurse = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
     let Some(error) = view recurse.error else {
         fail("recursion exceeded the frame budget")

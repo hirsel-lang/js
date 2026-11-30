@@ -29,10 +29,13 @@ pkg opaque type Vm: send {
     h: heap.JsHeap,
     regs: List[u64],
     frames: List[CallFrame],
-    saved_frames: Map[u32, heap.SavedFrame],
-    next_saved_frame: u32,
+    // Suspended async frames by slot; the collector reads the slots by index.
+    saved_frames: List[Option[heap.SavedFrame]],
+    free_saved_frames: List[u32],
     ics: List[List[heap.IcSlot]],
-    globals: Map[u32, u64],
+    // Name to index in `global_values`.
+    globals: Map[u32, u32],
+    global_values: List[u64],
     open_upvals: List[u32],
     fuel: u64,
     work_exhausted: bool,
@@ -49,6 +52,18 @@ pkg opaque type Vm: send {
     stop: Option[js.CellError],
     throw_trace: Option[(u64, List[heap.FrameSite])],
     child_errors: Map[u32, (js.ChildError, val.Span)],
+    child_error_ids: List[u32],
+    // Collector position in the roots; see `gc_roots_step`.
+    gc_stage: u8,
+    gc_at: u64,
+    gc_inner: u64,
+    // Heap size past which the program is held until the running cycle ends.
+    gc_rush_at: u64,
+    // An allocation found the heap full: the program is held until a cycle that started after
+    // the request has ended. `gc_settled` is the heap size such a cycle left behind.
+    gc_urgent: bool,
+    gc_fresh: bool,
+    gc_settled: u64,
     logs_encoded_bytes: u64,
     logs_text_bytes: u64,
     truncation: js.CellTruncation,
@@ -173,10 +188,11 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         h: take heap_state,
         regs: take regs,
         frames: list.new(),
-        saved_frames: map.new(),
-        next_saved_frame: 0,
+        saved_frames: list.new(),
+        free_saved_frames: list.new(),
         ics: take ics,
         globals: map.new(),
+        global_values: list.new(),
         open_upvals: list.new(),
         fuel: limits.steps - compile_steps,
         work_exhausted: false,
@@ -191,6 +207,14 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         stop: None,
         throw_trace: None,
         child_errors: map.new(),
+        child_error_ids: list.new(),
+        gc_stage: 0u8,
+        gc_at: 0,
+        gc_inner: 0,
+        gc_rush_at: 0,
+        gc_urgent: false,
+        gc_fresh: false,
+        gc_settled: 0xffffffffffffffffu64,
         logs_encoded_bytes: 2,
         logs_text_bytes: 0,
         truncation: js.empty_truncation(),
@@ -364,6 +388,7 @@ fn close_upvals_from(mut vm: Vm, from_idx: u64) {
     for uid in vm.open_upvals {
         let u = vm.h.upvals[int.widen(uid)]
         if u.is_open && u.stack_idx >= from_idx {
+            heap.gc_shade(mut vm.h, vm.regs[u.stack_idx])
             vm.h.upvals[int.widen(uid)] = heap.Upval(is_open: false, stack_idx: 0u64,
                 closed_val: vm.regs[u.stack_idx])
         } else if u.is_open {
@@ -412,6 +437,7 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
         return
     }
     vm.h.promises[idx].state = heap.PROM_FULFILLED
+    heap.gc_shade(mut vm.h, value)
     vm.h.promises[idx].result = value
     let reactions = replace(mut vm.h.promises[idx].reactions, list.new())
     for rx in reactions {
@@ -442,6 +468,7 @@ pkg fn reject_promise(mut vm: Vm, pid: u32, reason: u64) {
     }
     vm.h.promises[idx].rejection = take trace
     vm.h.promises[idx].state = heap.PROM_REJECTED
+    heap.gc_shade(mut vm.h, reason)
     vm.h.promises[idx].result = reason
     let reactions = replace(mut vm.h.promises[idx].reactions, list.new())
     if list.len(reactions) > 0u64 {
@@ -466,6 +493,8 @@ pkg fn attach_promise_then(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64
     vm.h.promises[idx].handled = true
     let st = vm.h.promises[idx].state
     if st == heap.PROM_PENDING {
+        heap.gc_shade(mut vm.h, on_fulfill)
+        heap.gc_shade(mut vm.h, on_reject)
         list.push(mut vm.h.promises[idx].reactions, heap.PromReaction(on_fulfill: on_fulfill,
             on_reject: on_reject, target_prom: target, resume_frame: heap.NO_HANDLE))
     } else if st == heap.PROM_FULFILLED {
@@ -631,6 +660,7 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
         let cid = val.unbox_handle(target)
         if !heap.key_is_sym(key) && str_js.to_utf8_string(vm.h.strs, key) == "prototype" &&
             val.is_kind(value, val.KIND_OBJ) {
+            heap.gc_shade(mut vm.h, value)
             vm.h.closures[int.widen(cid)].class_proto = val.unbox_handle(value)
             return Ok(())
         }
@@ -640,6 +670,7 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e),
             }
+            heap.gc_shade_obj(mut vm.h, st_obj)
             vm.h.closures[int.widen(cid)].static_obj = st_obj
         }
         match heap.obj_set_data(mut vm.h, st_obj, key, value, true) {
@@ -975,106 +1006,231 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
     Error(exc)
 }
 
-// ---- GC root collection ----
-/// A collection is one bulk unit: it marks the live heap and sweeps the object and array handle
-/// tables, so it admits one step per 256 heap bytes plus one per 16 handles before it starts.
-fn maybe_gc(mut vm: Vm, force: bool) -> Result[(), u64] {
-    if !force && vm.h.heap_bytes < vm.h.next_gc_at {
-        return Ok(())
+// ---- Collector driver ----
+/// A collection runs as units of this many steps between instructions. A unit does at most
+/// `GC_CHUNK_POINTS` points of work plus `GC_WORK_POINTS` of overshoot, which is the 64 points
+/// that 32 steps pay for (`heap.GC_POINTS_PER_STEP`).
+const GC_CHUNK_STEPS: u64 = 32
+
+const GC_CHUNK_POINTS: u64 = 58
+
+/// Charged for each window read of a continuation, on top of one point per value.
+const GC_WORK_POINTS: u64 = 6
+
+// Roots in the order they are read. The heap's own tables, the globals, the suspended async
+// frames and the host-call errors are read while the program runs; stores into them are
+// barriered. From `GC_ROOT_REGS` on the program is held.
+const GC_ROOT_TABLES: u8 = 0u8
+
+const GC_ROOT_GLOBALS: u8 = 1u8
+
+const GC_ROOT_SAVED: u8 = 2u8
+
+const GC_ROOT_CHILD_ERRORS: u8 = 3u8
+
+const GC_ROOT_REGS: u8 = 4u8
+
+const GC_ROOT_FRAMES: u8 = 5u8
+
+const GC_ROOT_PENDING: u8 = 6u8
+
+const GC_ROOT_WORK: u8 = 7u8
+
+const GC_ROOT_DONE: u8 = 8u8
+
+fn gc_start(mut vm: Vm) {
+    heap.gc_begin(mut vm.h)
+    vm.gc_stage = GC_ROOT_TABLES
+    vm.gc_at = 0
+    vm.gc_inner = 0
+    vm.gc_fresh = vm.gc_urgent
+    // The program may fill half of the free heap while the cycle runs beside it.
+    vm.gc_rush_at = vm.h.heap_bytes + int.saturating_sub(vm.h.heap_limit, vm.h.heap_bytes) / 2
+}
+
+/// Runs one admitted collector unit. Returns whether the program is held, so the driver runs
+/// another unit before the next instruction.
+fn gc_unit(mut vm: Vm) -> bool {
+    if vm.h.gc_phase == heap.GC_IDLE {
+        gc_start(mut vm)
     }
-    admit_bulk(mut vm, vm.h.heap_bytes / 256u64 + (list.len(vm.h.objs) + list.len(vm.h.arrs)) /
-        16u64 + 1u64)?
-    let mut roots: List[u64] = list.with_capacity(list.len(vm.regs) + 128u64)
-    for (_, gv) in vm.globals {
-        list.push(mut roots, gv)
+    let mut used: u64 = 0
+    while used < GC_CHUNK_POINTS && vm.h.gc_phase != heap.GC_IDLE {
+        let room = GC_CHUNK_POINTS - used
+        if vm.h.gc_phase == heap.GC_SWEEP {
+            let (spent, _) = heap.gc_sweep_step(mut vm.h, room)
+            used += spent
+        } else if heap.gc_has_gray(vm.h) {
+            used += heap.gc_trace(mut vm.h, room)
+        } else if vm.gc_stage == GC_ROOT_DONE {
+            heap.gc_begin_sweep(mut vm.h)
+        } else {
+            used += gc_roots_step(mut vm, room)
+        }
     }
-    let top_reg = if list.len(vm.frames) == 0u64 {
-        0u64
+    if vm.h.gc_phase != heap.GC_IDLE {
+        return vm.gc_urgent || vm.h.gc_hold || vm.h.heap_bytes >= vm.gc_rush_at
+    }
+    if !vm.gc_urgent {
+        return false
+    }
+    if vm.gc_fresh {
+        vm.gc_urgent = false
+        vm.gc_settled = vm.h.heap_bytes
+        return false
+    }
+    gc_start(mut vm)
+    true
+}
+
+fn gc_next_root(mut vm: Vm) {
+    vm.gc_stage += 1u8
+    vm.gc_at = 0
+    vm.gc_inner = 0
+    if vm.gc_stage == GC_ROOT_REGS {
+        vm.h.gc_hold = true
+    }
+}
+
+fn gc_live_regs(vm: Vm) -> u64 {
+    if list.len(vm.frames) == 0u64 {
+        return 0
+    }
+    let tf = view vm.frames[list.len(vm.frames) - 1u64]
+    order.min(tf.base + int.widen(vm.prog.protos[int.widen(tf.proto_idx)].max_regs) + 4u64,
+        list.len(vm.regs))
+}
+
+/// Reads the next roots, at most `room` points plus `GC_WORK_POINTS`, and returns the points
+/// spent. `gc_at` is the entry and `gc_inner` the position inside it.
+fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
+    let stage = vm.gc_stage
+    let at = vm.gc_at
+    if stage == GC_ROOT_TABLES {
+        let (used, done) = heap.gc_tables_step(mut vm.h, room)
+        if done {
+            gc_next_root(mut vm)
+        }
+        return used
+    }
+    if stage == GC_ROOT_GLOBALS || stage == GC_ROOT_CHILD_ERRORS || stage == GC_ROOT_REGS {
+        let count = if stage == GC_ROOT_GLOBALS {
+            list.len(vm.global_values)
+        } else if stage == GC_ROOT_CHILD_ERRORS {
+            list.len(vm.child_error_ids)
+        } else {
+            gc_live_regs(vm)
+        }
+        let end = order.min(count, at + room)
+        let mut i = at
+        while i < end {
+            let value = if stage == GC_ROOT_GLOBALS {
+                vm.global_values[i]
+            } else if stage == GC_ROOT_CHILD_ERRORS {
+                val.box_obj(val.KIND_OBJ, vm.child_error_ids[i])
+            } else {
+                vm.regs[i]
+            }
+            heap.gc_shade(mut vm.h, value)
+            i += 1
+        }
+        vm.gc_at = end
+        if end >= count {
+            gc_next_root(mut vm)
+        }
+        return end - at
+    }
+    if stage == GC_ROOT_SAVED {
+        if at >= list.len(vm.saved_frames) {
+            gc_next_root(mut vm)
+            return 0
+        }
+        let header = match view vm.saved_frames[at] {
+            Some(frame) => Some((frame.this_val, frame.ctor_obj, list.len(frame.regs))),
+            None => None,
+        }
+        let Some((this_val, ctor_obj, count)) = header else {
+            vm.gc_at = at + 1
+            return 1
+        }
+        let mut used: u64 = 0
+        if vm.gc_inner == 0 {
+            heap.gc_shade(mut vm.h, this_val)
+            heap.gc_shade(mut vm.h, ctor_obj)
+            used = 2
+        }
+        let from = order.min(vm.gc_inner, count)
+        let end = order.min(count, from + room)
+        let mut i = from
+        while i < end {
+            let value = match view vm.saved_frames[at] {
+                Some(frame) => frame.regs[i],
+                None => val.UNDEFINED,
+            }
+            heap.gc_shade(mut vm.h, value)
+            i += 1
+        }
+        gc_entry_advance(mut vm, end, count)
+        return used + end - from
+    }
+    if stage == GC_ROOT_FRAMES {
+        if at >= list.len(vm.frames) {
+            gc_next_root(mut vm)
+            return 0
+        }
+        let mut used: u64 = 0
+        if vm.gc_inner == 0 {
+            heap.gc_shade(mut vm.h, vm.frames[at].this_val)
+            heap.gc_shade(mut vm.h, vm.frames[at].ctor_obj)
+            used = 2
+        }
+        let count = list.len(vm.frames[at].args)
+        let from = vm.gc_inner
+        let end = order.min(count, from + room)
+        let mut i = from
+        while i < end {
+            heap.gc_shade(mut vm.h, vm.frames[at].args[i])
+            i += 1
+        }
+        gc_entry_advance(mut vm, end, count)
+        return used + end - from
+    }
+    if stage == GC_ROOT_PENDING {
+        if let Some(exc) = vm.pending_exc {
+            heap.gc_shade(mut vm.h, exc)
+        }
+        let thrown = match view vm.throw_trace {
+            Some((value, _)) => value,
+            None => val.UNDEFINED,
+        }
+        heap.gc_shade(mut vm.h, thrown)
+        gc_next_root(mut vm)
+        return 2
+    }
+    if at >= list.len(vm.callback_work) {
+        gc_next_root(mut vm)
+        return 0
+    }
+    let mut window = heap.root_window(vm.gc_inner, room)
+    callback_roots(vm.callback_work[at], mut window)
+    heap.gc_shade_all(mut vm.h, window.out)
+    if window.seen <= vm.gc_inner + room {
+        vm.gc_at = at + 1
+        vm.gc_inner = 0
     } else {
-        let tf = view vm.frames[list.len(vm.frames) - 1u64]
-        order.min(tf.base + int.widen(vm.prog.protos[int.widen(tf.proto_idx)].max_regs) + 4u64,
-            list.len(vm.regs))
+        vm.gc_inner += room
     }
-    let mut i: u64 = 0u64
-    while i < top_reg {
-        list.push(mut roots, vm.regs[i]);
-        i += 1u64
+    list.len(window.out) + GC_WORK_POINTS
+}
+
+// Moves past entry `gc_at` once its inner list has been read to the end.
+fn gc_entry_advance(mut vm: Vm, end: u64, count: u64) {
+    if end >= count {
+        vm.gc_at += 1
+        vm.gc_inner = 0
+    } else {
+        vm.gc_inner = end
     }
-    for f in vm.frames {
-        list.push(mut roots, f.this_val)
-        list.push(mut roots, f.ctor_obj)
-        for a in f.args {
-            list.push(mut roots, a)
-        }
-    }
-    for (_, sf) in vm.saved_frames {
-        list.push(mut roots, sf.this_val)
-        list.push(mut roots, sf.ctor_obj)
-        for r in sf.regs {
-            list.push(mut roots, r)
-        }
-    }
-    for uv in vm.h.upvals {
-        list.push(mut roots, uv.closed_val)
-    }
-    for cl in vm.h.closures {
-        list.push(mut roots, cl.bound_this)
-        if cl.class_proto != heap.NO_HANDLE {
-            list.push(mut roots, val.box_obj(val.KIND_OBJ, cl.class_proto))
-        }
-        if cl.static_obj != heap.NO_HANDLE {
-            list.push(mut roots, val.box_obj(val.KIND_OBJ, cl.static_obj))
-        }
-    }
-    for pr in vm.h.promises {
-        list.push(mut roots, pr.result)
-        for rx in pr.reactions {
-            list.push(mut roots, rx.on_fulfill)
-            list.push(mut roots, rx.on_reject)
-        }
-    }
-    for mp in vm.h.maps {
-        for me in mp.entries {
-            if me.present {
-                list.push(mut roots, me.key);
-                list.push(mut roots, me.value)
-            }
-        }
-    }
-    for st in vm.h.sets {
-        for se in st.entries {
-            if se.present {
-                list.push(mut roots, se.key)
-            }
-        }
-    }
-    for g in vm.h.gens {
-        list.push(mut roots, g.frame.this_val)
-        for r in g.frame.regs {
-            list.push(mut roots, r)
-        }
-    }
-    for na in vm.h.natives {
-        list.push(mut roots, na.bound_receiver)
-    }
-    for bd in vm.h.bounds {
-        list.push(mut roots, bd.target)
-        list.push(mut roots, bd.bound_this)
-        for ba in bd.bound_args {
-            list.push(mut roots, ba)
-        }
-    }
-    if let Some(exc) = vm.pending_exc {
-        list.push(mut roots, exc)
-    }
-    for work in vm.callback_work {
-        callback_roots(work, mut roots)
-    }
-    for (object_id, _) in vm.child_errors {
-        list.push(mut roots, val.box_obj(val.KIND_OBJ, object_id))
-    }
-    heap.gc_collect(mut vm.h, take roots)
-    Ok(())
 }
 
 // ---- Main Register Bytecode Dispatch Loop ----
@@ -1104,14 +1260,20 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
         if slice_ended(vm) {
             return Ok(val.UNDEFINED)
         }
+        if vm.h.gc_phase != heap.GC_IDLE || vm.gc_urgent || vm.h.heap_bytes >= vm.h.next_gc_at {
+            begin_unit(mut vm)
+            if let Error(exc) = admit_bulk(mut vm, GC_CHUNK_STEPS) {
+                if take_deferral(mut vm) {
+                    return Ok(val.UNDEFINED)
+                }
+                return Error(exc)
+            }
+            if gc_unit(mut vm) {
+                continue
+            }
+        }
         begin_unit(mut vm)
         take_work(mut vm, 1)?
-        if let Error(exc) = maybe_gc(mut vm, false) {
-            if take_deferral(mut vm) {
-                return Ok(val.UNDEFINED)
-            }
-            return Error(exc)
-        }
         let fidx = list.len(vm.frames) - 1u64
         let p_idx: u64 = int.widen(vm.frames[fidx].proto_idx)
         let pc = vm.frames[fidx].pc
@@ -1130,8 +1292,17 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
             continue
         }
         let ins = vm.prog.protos[p_idx].code[pc]
-        vm.frames[fidx].pc = pc + 1u64
         let op = bc.dec_op(ins)
+        if (op == 47u32 || op == 48u32) && vm.h.heap_bytes + 128u64 > vm.h.heap_limit &&
+            vm.gc_settled != vm.h.heap_bytes {
+            // A new object or array has no room. The instruction waits, uncharged, for a whole
+            // collection that starts now; if that frees nothing the allocation then fails.
+            vm.fuel = vm.unit_base
+            vm.gc_urgent = true
+            vm.gc_fresh = false
+            continue
+        }
+        vm.frames[fidx].pc = pc + 1u64
         let a = bc.dec_a(ins)
         let step_res: Result[Option[u64], u64] = exec_op(mut vm, fidx, p_idx, base, ins, op, a,
             target_depth)
@@ -1539,6 +1710,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 let sidx = vm.h.upvals[int.widen(uid)].stack_idx
                 vm.regs[sidx] = v
             } else {
+                heap.gc_shade(mut vm.h, v)
                 vm.h.upvals[int.widen(uid)].closed_val = v
             }
             Ok(None)
@@ -1547,10 +1719,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
             let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
             let sid = intern_bytes(mut vm, take kbs)?
-            let got: Option[u64] = match map.get(vm.globals, sid) {
-                Some(gv) => Some(gv),
-                None => None,
-            }
+            let got = global_get(vm, sid)
             match got {
                 Some(gv) => {
                     vm.regs[base + a] = gv;
@@ -1570,7 +1739,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
             let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
             let sid = intern_bytes(mut vm, take kbs)?
-            let ts = match map.get(vm.globals, sid) {
+            let ts = match global_get(vm, sid) {
                 Some(gv) => typeof_str(gv),
                 None => string.from("undefined"),
             }
@@ -1665,9 +1834,6 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             Ok(None)
         },
         47u32 => {
-            if vm.h.heap_bytes + 128u64 > vm.h.heap_limit {
-                maybe_gc(mut vm, true)?
-            }
             let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
@@ -1676,9 +1842,6 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             Ok(None)
         },
         48u32 => {
-            if vm.h.heap_bytes + 128u64 > vm.h.heap_limit {
-                maybe_gc(mut vm, true)?
-            }
             let aid = match heap.alloc_arr(mut vm.h, list.new()) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
@@ -1692,6 +1855,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             if let Error(take e) = heap.charge(mut vm.h, 8u64) {
                 return Err_range(mut vm, take e)
             }
+            heap.gc_shade(mut vm.h, elem)
             list.push(mut vm.h.arrs[aid].elems, elem)
             Ok(None)
         },
@@ -1708,6 +1872,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             if let Error(take e) = heap.charge(mut vm.h, list.len(items) * 8u64) {
                 return Err_range(mut vm, take e)
             }
+            heap.gc_shade_all(mut vm.h, items)
             list.append(mut vm.h.arrs[aid].elems, items)
             Ok(None)
         },
@@ -1764,6 +1929,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 let sh = vm.h.objs[oid].shape
                 let ic = vm.ics[p_idx][ic_idx]
                 if ic.shape == sh && ic.kind == heap.PROP_DATA && !vm.h.objs[oid].frozen {
+                    heap.gc_shade(mut vm.h, v)
                     vm.h.objs[oid].slots[int.widen(ic.slot)] = v
                     return Ok(None)
                 }
@@ -1839,6 +2005,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             let target = vm.regs[base + a]
             let proto = vm.regs[base + bc.dec_b(ins)]
             if val.is_kind(target, val.KIND_OBJ) && val.is_kind(proto, val.KIND_OBJ) {
+                heap.gc_shade(mut vm.h, proto)
                 vm.h.objs[int.widen(val.unbox_handle(target))].proto = val.unbox_handle(proto)
             }
             Ok(None)
@@ -1959,6 +2126,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 if vm.h.upvals[u_idx].is_open {
                     let sidx = vm.h.upvals[u_idx].stack_idx
                     if sidx >= f.base && sidx < f.base + max_r {
+                        heap.gc_shade(mut vm.h, vm.regs[sidx])
                         vm.h.upvals[u_idx].closed_val = vm.regs[sidx]
                         vm.h.upvals[u_idx].is_open = false
                         list.push(mut saved_uvs, (sidx - f.base, uid))
@@ -1968,9 +2136,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 }
             }
             vm.open_upvals = take keep_uvs
-            let sf_idx = vm.next_saved_frame
-            vm.next_saved_frame += 1
-            map.insert(mut vm.saved_frames, sf_idx, heap.SavedFrame(
+            let sf_idx = save_frame(mut vm, heap.SavedFrame(
                 closure: f.closure,
                 proto_idx: f.proto_idx,
                 pc: f.pc,
@@ -2013,6 +2179,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 if vm.h.upvals[u_idx].is_open {
                     let sidx = vm.h.upvals[u_idx].stack_idx
                     if sidx >= f.base && sidx < f.base + max_r {
+                        heap.gc_shade(mut vm.h, vm.regs[sidx])
                         vm.h.upvals[u_idx].closed_val = vm.regs[sidx]
                         vm.h.upvals[u_idx].is_open = false
                         list.push(mut saved_uvs, (sidx - f.base, uid))
@@ -2023,7 +2190,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             }
             vm.open_upvals = take keep_uvs
             vm.h.gens[int.widen(gid)].state = heap.GEN_SUSPENDED_YIELD
-            vm.h.gens[int.widen(gid)].frame = heap.SavedFrame(
+            let suspended = heap.SavedFrame(
                 closure: f.closure,
                 proto_idx: f.proto_idx,
                 pc: f.pc,
@@ -2036,6 +2203,8 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 ctor_obj: val.UNDEFINED,
                 async_parents: list.new(),
             )
+            heap.gc_shade_frame(mut vm.h, suspended)
+            vm.h.gens[int.widen(gid)].frame = take suspended
             vm.regs[f.ret_reg] = yielded
             Ok(None)
         },
@@ -2458,7 +2627,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                 }
             },
             MResumeAsync(source, sf_idx, is_reject, value) => {
-                let restored = match map.get(vm.saved_frames, sf_idx) {
+                let restored = match view vm.saved_frames[int.widen(sf_idx)] {
                     Some(saved) => list.len(saved.regs) + list.len(saved.saved_upvals),
                     None => 0,
                 }
@@ -2471,7 +2640,8 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     }
                     return Error(exc)
                 }
-                let sf = option.unwrap(map.remove(mut vm.saved_frames, sf_idx))
+                let sf = option.unwrap(replace(mut vm.saved_frames[int.widen(sf_idx)], None))
+                list.push(mut vm.free_saved_frames, sf_idx)
                 let need = list.len(sf.regs) + 8u64
                 ensure_regs(mut vm, need)?
                 let mut i: u64 = 0u64
@@ -2633,8 +2803,41 @@ fn exec_set_global(mut vm: Vm, p_idx: u64, base: u64, a: u64, ins: u32) -> Resul
     let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
     let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
     let sid = intern_bytes(mut vm, take kbs)?
-    map.insert(mut vm.globals, sid, vm.regs[base + a])
+    global_set(mut vm, sid, vm.regs[base + a])
     Ok(None)
+}
+
+fn global_get(vm: Vm, sid: u32) -> Option[u64] {
+    match map.get(vm.globals, sid) {
+        Some(at) => Some(vm.global_values[int.widen(at)]),
+        None => None,
+    }
+}
+
+pkg fn global_set(mut vm: Vm, sid: u32, value: u64) {
+    heap.gc_shade(mut vm.h, value)
+    let found: Option[u32] = match map.get(vm.globals, sid) {
+        Some(at) => Some(at),
+        None => None,
+    }
+    if let Some(at) = found {
+        vm.global_values[int.widen(at)] = value
+        return
+    }
+    let at: u32 = int.narrow(list.len(vm.global_values))
+    map.insert(mut vm.globals, sid, at)
+    list.push(mut vm.global_values, value)
+}
+
+fn save_frame(mut vm: Vm, take frame: heap.SavedFrame) -> u32 {
+    heap.gc_shade_frame(mut vm.h, frame)
+    if let Some(slot) = list.pop(mut vm.free_saved_frames) {
+        vm.saved_frames[int.widen(slot)] = Some(take frame)
+        return slot
+    }
+    let slot: u32 = int.narrow(list.len(vm.saved_frames))
+    list.push(mut vm.saved_frames, Some(take frame))
+    slot
 }
 
 fn exec_bitwise(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Option[u64],
@@ -2769,6 +2972,7 @@ fn define_accessor(mut vm: Vm, target: u64, key: u32, is_setter: bool, fn_v: u64
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
+            heap.gc_shade_obj(mut vm.h, s)
             vm.h.closures[int.widen(cid)].static_obj = s
         }
         vm.h.closures[int.widen(cid)].static_obj

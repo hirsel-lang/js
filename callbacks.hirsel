@@ -397,160 +397,182 @@ fn release_callback_work(mut vm: Vm, work: CallbackWork) {
     vm.h.heap_bytes -= bytes[CallbackWork] + callback_reservation(work.op)
 }
 
-pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
+/// Reports every value a continuation holds, in a fixed order, to a window; the collector reads
+/// a large continuation over several chunks by moving the window.
+pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
     if let Some(held) = work.held {
-        list.push(mut roots, held)
+        heap.root(mut roots, held)
     }
     match work.retry {
         Some(Invoke(callee, this_arg, args)) => {
-            list.push(mut roots, callee)
-            list.push(mut roots, this_arg)
-            list.append(mut roots, args)
+            heap.root(mut roots, callee)
+            heap.root(mut roots, this_arg)
+            heap.root_list(mut roots, args)
         },
         Some(Construct(callee, args)) => {
-            list.push(mut roots, callee)
-            list.append(mut roots, args)
+            heap.root(mut roots, callee)
+            heap.root_list(mut roots, args)
         },
         Some(Resume(gid, send, _)) => {
-            list.push(mut roots, val.box_obj(val.KIND_GEN, gid))
-            list.push(mut roots, send)
+            heap.root(mut roots, val.box_obj(val.KIND_GEN, gid))
+            heap.root(mut roots, send)
         },
         _ => (),
     }
     match work.op {
         Array(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.this_arg)
-            list.push(mut roots, w.acc)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.this_arg)
+            heap.root(mut roots, w.acc)
             if let Some((aid, _)) = w.flatten {
-                list.push(mut roots, val.box_obj(val.KIND_ARR, int.narrow(aid)))
+                heap.root(mut roots, val.box_obj(val.KIND_ARR, int.narrow(aid)))
             }
-            list.append(mut roots, w.elems)
-            list.append(mut roots, w.out)
+            heap.root_list(mut roots, w.elems)
+            heap.root_list(mut roots, w.out)
         },
         Sort(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.callback)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.callback)
             if let Some(convert) = view w.convert {
-                list.push(mut roots, convert.value)
+                heap.root(mut roots, convert.value)
             }
-            list.append(mut roots, w.input)
-            list.append(mut roots, w.output)
+            heap.root_list(mut roots, w.input)
+            heap.root_list(mut roots, w.output)
         },
         Collection(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.this_arg)
-            for e in w.entries {
-                list.push(mut roots, e.key)
-                list.push(mut roots, e.value)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.this_arg)
+            let (from, end) = heap.root_span(mut roots, list.len(w.entries), 2)
+            let mut at = from
+            while at < end {
+                heap.root(mut roots, w.entries[at].key)
+                heap.root(mut roots, w.entries[at].value)
+                at += 1
             }
+            heap.root_rest(mut roots, list.len(w.entries) - end, 2)
         },
         Replace(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.pattern)
-            list.push(mut roots, w.replacement)
-            list.push(mut roots, w.convert.value)
-            list.append(mut roots, w.capture_args)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.pattern)
+            heap.root(mut roots, w.replacement)
+            heap.root(mut roots, w.convert.value)
+            heap.root_list(mut roots, w.capture_args)
         },
         JsonWrite(w) => {
-            list.push(mut roots, w.value)
-            for frame in w.frames {
-                list.push(mut roots, frame.value)
+            heap.root(mut roots, w.value)
+            let (from, end) = heap.root_span(mut roots, list.len(w.frames), 1)
+            let mut at = from
+            while at < end {
+                heap.root(mut roots, w.frames[at].value)
+                at += 1
             }
+            heap.root_rest(mut roots, list.len(w.frames) - end, 1)
         },
         Revive(w) => {
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.input)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.input)
             if let Some(convert) = view w.convert {
-                list.push(mut roots, convert.value)
+                heap.root(mut roots, convert.value)
             }
-            for frame in w.stack {
-                list.push(mut roots, frame.value)
-                list.push(mut roots, frame.holder)
+            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 2)
+            let mut at = from
+            while at < end {
+                heap.root(mut roots, w.stack[at].value)
+                heap.root(mut roots, w.stack[at].holder)
+                at += 1
             }
+            heap.root_rest(mut roots, list.len(w.stack) - end, 2)
         },
         From(w) => {
-            list.push(mut roots, w.receiver)
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.this_arg)
-            list.push(mut roots, w.convert.value)
-            list.append(mut roots, w.out)
+            heap.root(mut roots, w.receiver)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.this_arg)
+            heap.root(mut roots, w.convert.value)
+            heap.root_list(mut roots, w.out)
         },
         BulkArray(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.value)
-            list.append(mut roots, w.out)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.value)
+            heap.root_list(mut roots, w.out)
         },
         Object(w) => {
-            list.push(mut roots, w.target)
-            list.append(mut roots, w.out)
+            heap.root(mut roots, w.target)
+            heap.root_list(mut roots, w.out)
         },
         Resize(w) => {
-            list.push(mut roots, w.receiver)
-            list.push(mut roots, w.value)
+            heap.root(mut roots, w.receiver)
+            heap.root(mut roots, w.value)
         },
         ArrayEdit(w) => {
-            list.push(mut roots, w.recv)
-            list.append(mut roots, w.args)
-            list.append(mut roots, w.out)
-            list.append(mut roots, w.removed)
+            heap.root(mut roots, w.recv)
+            heap.root_list(mut roots, w.args)
+            heap.root_list(mut roots, w.out)
+            heap.root_list(mut roots, w.removed)
         },
         Regex(w) => {
-            list.push(mut roots, w.input)
-            list.push(mut roots, w.regex)
-            list.push(mut roots, w.convert.value)
-            list.append(mut roots, w.captures)
-            list.append(mut roots, w.out)
+            heap.root(mut roots, w.input)
+            heap.root(mut roots, w.regex)
+            heap.root(mut roots, w.convert.value)
+            heap.root_list(mut roots, w.captures)
+            heap.root_list(mut roots, w.out)
         },
         Args(w) => args_roots(w, mut roots),
         Keyed(w) => keyed_roots(w, mut roots),
         OpCoercion(w) => {
-            list.push(mut roots, w.left)
-            list.push(mut roots, w.right)
-            list.push(mut roots, w.convert.value)
+            heap.root(mut roots, w.left)
+            heap.root(mut roots, w.right)
+            heap.root(mut roots, w.convert.value)
         },
         Join(w) => {
-            list.push(mut roots, w.convert.value)
-            for frame in w.stack {
-                list.push(mut roots, frame.array)
+            heap.root(mut roots, w.convert.value)
+            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 1)
+            let mut at = from
+            while at < end {
+                heap.root(mut roots, w.stack[at].array)
+                at += 1
             }
+            heap.root_rest(mut roots, list.len(w.stack) - end, 1)
         },
         Flat(w) => {
-            list.push(mut roots, w.recv)
+            heap.root(mut roots, w.recv)
             if let Some(convert) = view w.convert {
-                list.push(mut roots, convert.value)
+                heap.root(mut roots, convert.value)
             }
-            for frame in w.stack {
-                list.push(mut roots, frame.array)
+            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 1)
+            let mut at = from
+            while at < end {
+                heap.root(mut roots, w.stack[at].array)
+                at += 1
             }
-            list.append(mut roots, w.out)
+            heap.root_rest(mut roots, list.len(w.stack) - end, 1)
+            heap.root_list(mut roots, w.out)
         },
-        Repeat(w) => list.push(mut roots, w.convert.value),
+        Repeat(w) => heap.root(mut roots, w.convert.value),
         StringFinish(_) => (),
         Clone(w) => clone_roots(w, mut roots),
         GenStep(w) => {
-            list.push(mut roots, val.box_obj(val.KIND_GEN, w.gid))
-            list.push(mut roots, w.send)
+            heap.root(mut roots, val.box_obj(val.KIND_GEN, w.gid))
+            heap.root(mut roots, w.send)
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),
         Entries(w) => entries_roots(w, mut roots),
         Spread(w) => {
-            list.push(mut roots, w.target)
-            list.push(mut roots, w.source)
+            heap.root(mut roots, w.target)
+            heap.root(mut roots, w.source)
         },
         Finally(w) => {
-            list.push(mut roots, w.callback)
-            list.push(mut roots, w.outcome)
+            heap.root(mut roots, w.callback)
+            heap.root(mut roots, w.outcome)
         },
         Scan(w) => {
-            list.push(mut roots, w.recv)
-            list.push(mut roots, w.key)
-            list.push(mut roots, w.value)
-            list.append(mut roots, w.out)
+            heap.root(mut roots, w.recv)
+            heap.root(mut roots, w.key)
+            heap.root(mut roots, w.value)
+            heap.root_list(mut roots, w.out)
         },
     }
 }

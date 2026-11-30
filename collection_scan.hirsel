@@ -41,6 +41,8 @@ fn collection_scan_end(mut vm: Vm, mut work: CollectionScan, is_map: bool, id: u
         } else {
             val.TRUE
         })
+        heap.gc_shade(mut vm.h, work.key)
+        heap.gc_shade(mut vm.h, work.value)
         if is_map {
             list.push(mut vm.h.maps[id].entries, entry)
             vm.h.maps[id].size += 1
@@ -113,6 +115,7 @@ fn collection_scan_step(mut vm: Vm, mut work: CollectionScan) -> Result[Callback
         return Ok(Complete(item.value))
     }
     if bid == B_MAP_SET {
+        heap.gc_shade(mut vm.h, work.value)
         vm.h.maps[id].entries[at].value = work.value
         return Ok(Complete(work.recv))
     }

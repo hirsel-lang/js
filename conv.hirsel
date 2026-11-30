@@ -640,6 +640,7 @@ fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
         loop {
             let v = jp_parse_val(mut vm, mut jp)?
             heap.charge(mut vm.h, bytes[u64])?
+            heap.gc_shade(mut vm.h, v)
             list.push(mut vm.h.arrs[int.widen(aid)].elems, v)
             jp_skip_ws(mut jp)
             if jp.pos < n && jp.src[jp.pos] == b',' {

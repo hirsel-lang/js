@@ -101,6 +101,7 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
         if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
             return Error(val.UNDEFINED)
         }
+        heap.gc_shade(mut vm.h, work.args[work.cursor])
         list.push(mut vm.h.arrs[aid].elems, work.args[work.cursor])
         work.cursor += 1
         return Ok(Continue)
@@ -155,6 +156,7 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     vm.h.heap_bytes -= list.len(vm.h.arrs[aid].elems) * bytes[u64]
     work.reserved -= list.len(values) * bytes[u64]
     vm.h.arrs[aid].elems = take values
+    heap.gc_rescan(mut vm.h, work.recv)
     if bid == B_ARR_SHIFT {
         return Ok(Complete(if list.len(work.removed) == 0 {
             val.UNDEFINED

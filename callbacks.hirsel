@@ -16,27 +16,18 @@ pkg type ArrayWork: send {
 pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(CollectionWork)
     | Replace(ReplaceWork) | JsonWrite(JsonWriteWork) | Revive(ReviveWork) | From(FromWork)
     | BulkArray(BulkArrayWork) | Object(ObjectWork) | Resize(ResizeWork) | ArrayEdit(ArrayEditWork)
-    | Regex(RegexWork) | Primitive(CoerceWork) | OpCoercion(OpCoercionWork) | Join(JoinWork) | Flat(
-    FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(StringFinishWork) | Clone(
-    CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(SettleWork) | Finally(
-    FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork) | Replay(ReplayWork)
-
-/// A guest ToPrimitive hook that a native conversion met: it runs on the driver, and its primitive
-/// joins the replay log of the frame instruction (`to_frame`) or the continuation below it.
-pkg type ReplayWork: send {
-    convert: CoerceWork,
-    to_frame: bool
-}
+    | Regex(RegexWork) | Args(ArgsWork) | Keyed(KeyedWork) | OpCoercion(OpCoercionWork) | Join(
+    JoinWork) | Flat(FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(
+    StringFinishWork) | Clone(CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(
+    SettleWork) | Finally(FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
     awaiting: bool,
     // A call the continuation issued whose admission was deferred to the next poll.
     retry: Option[CallbackNext],
-    // The callback result a deferred or replaying step reads when it runs again.
+    // The callback result a deferred step reads when it runs again.
     held: Option[u64],
-    // Primitives guest ToPrimitive hooks returned to the step or retried call, in order.
-    replay: List[u64],
     destination: u64,
     depth: u64
 }
@@ -227,8 +218,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         uses_collection_scan(bid) || uses_object_work(bid) || bid == B_JSON_STRINGIFY || bid ==
         B_JSON_PARSE || uses_entries_work(bid) || bid == B_PROM_CTOR || bid == B_FINALLY_OK ||
         bid == B_FINALLY_ERR || ((bid == B_GEN_NEXT || bid == B_GEN_THROW) && val.is_kind(recv,
-        val.KIND_GEN)) || ((bid == B_STR_CTOR || bid == B_NUM_CTOR) && is_coercible_object(arg_or(
-        args, 0))) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL) || bid ==
+        val.KIND_GEN)) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL) || bid ==
         B_STRUCTURED_CLONE
 }
 
@@ -251,7 +241,7 @@ fn queue_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) -> Resul
 
 fn push_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) {
     list.push(mut vm.callback_work, CallbackWork(op: take op, awaiting: false, retry: None,
-        held: None, replay: list.new(), destination: destination, depth: list.len(vm.frames)))
+        held: None, destination: destination, depth: list.len(vm.frames)))
 }
 
 pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destination: u64) ->
@@ -261,7 +251,7 @@ pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], des
     }
     match prepare_callback_op(mut vm, bid, recv, args) {
         Ok(take op) => Ok(CallbackWork(op: take op, awaiting: false, retry: None, held: None,
-            replay: list.new(), destination: destination, depth: list.len(vm.frames))),
+            destination: destination, depth: list.len(vm.frames))),
         Error(exc) => {
             vm.h.heap_bytes -= bytes[CallbackWork]
             Error(exc)
@@ -304,9 +294,6 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
     }
     if bid == B_ARR_CTOR {
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
-    }
-    if bid == B_STR_CTOR || bid == B_NUM_CTOR {
-        return Ok(Primitive(coerce_start(arg_or(args, 0), bid == B_STR_CTOR)))
     }
     if uses_regex_work(bid, args) {
         return Ok(Regex(start_regex_work(bid, recv, args)))
@@ -356,7 +343,8 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Resize(mut work) => resize_step(mut vm, mut work),
         ArrayEdit(mut work) => array_edit_step(mut vm, mut work),
         Regex(mut work) => regex_step(mut vm, mut work, reply),
-        Primitive(mut work) => primitive_step(mut vm, mut work, reply),
+        Args(mut work) => args_step(mut vm, mut work, reply),
+        Keyed(mut work) => keyed_step(mut vm, mut work, reply),
         OpCoercion(mut work) => primitive_op_step(mut vm, mut work, reply),
         Join(mut work) => join_step(mut vm, mut work, reply),
         Flat(mut work) => flat_step(mut vm, mut work, reply),
@@ -370,15 +358,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Finally(mut work) => finally_step(mut vm, mut work, reply),
         Entries(mut work) => entries_next(mut vm, mut work, reply),
         Spread(mut work) => spread_step(mut vm, mut work, reply),
-        Replay(mut work) => coerce_step(mut vm, mut work.convert, reply),
     }
-}
-
-/// Queues a guest ToPrimitive hook for the unit that requested it.
-fn start_replay(mut vm: Vm, value: u64, string_hint: bool, to_frame: bool, destination: u64) ->
-    Result[(), u64] {
-    queue_callback_op(mut vm, Replay(ReplayWork(convert: coerce_start(value, string_hint),
-        to_frame: to_frame)), destination)
 }
 
 fn callback_reservation(op: CallbackOp) -> u64 {
@@ -395,7 +375,8 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Resize(w) => w.unfilled,
         ArrayEdit(w) => w.reserved,
         Regex(w) => w.reserved + w.match_reservation,
-        Primitive(_) => 0,
+        Args(w) => w.reserved,
+        Keyed(_) => 0,
         OpCoercion(_) => 0,
         Join(w) => w.reserved,
         Flat(w) => w.reserved,
@@ -409,7 +390,6 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Finally(_) => 0,
         Entries(w) => w.reserved,
         Spread(_) => 0,
-        Replay(_) => 0,
     }
 }
 
@@ -418,7 +398,6 @@ fn release_callback_work(mut vm: Vm, work: CallbackWork) {
 }
 
 pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
-    list.append(mut roots, work.replay)
     if let Some(held) = work.held {
         list.push(mut roots, held)
     }
@@ -526,7 +505,8 @@ pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
             list.append(mut roots, w.captures)
             list.append(mut roots, w.out)
         },
-        Primitive(w) => list.push(mut roots, w.value),
+        Args(w) => args_roots(w, mut roots),
+        Keyed(w) => keyed_roots(w, mut roots),
         OpCoercion(w) => {
             list.push(mut roots, w.left)
             list.push(mut roots, w.right)
@@ -562,7 +542,6 @@ pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
             list.push(mut roots, w.target)
             list.push(mut roots, w.source)
         },
-        Replay(w) => list.push(mut roots, w.convert.value),
         Finally(w) => {
             list.push(mut roots, w.callback)
             list.push(mut roots, w.outcome)
@@ -586,8 +565,6 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
         return Ok(false)
     }
     let mut work = option.unwrap(list.pop(mut vm.callback_work))
-    vm.replay = replace(mut work.replay, list.new())
-    vm.replay_at = 0
     if let Some(take call) = replace(mut work.retry, None) {
         begin_unit(mut vm)
         if let Error(exc) = take_work(mut vm, 1) {
@@ -606,21 +583,10 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
     let next = match callback_step(mut vm, mut work.op, reply) {
         Ok(take n) => take n,
         Error(exc) => {
-            // Steps admit their bulk work before changing their state, and the state they set
-            // before a conversion is set again from the same reply, so the step runs again.
-            let coerce = take_coerce(mut vm)
-            let again = match coerce {
-                Some(_) => true,
-                None => take_deferral(mut vm),
-            }
-            if again {
+            // Steps admit their bulk work before changing their state, so the step runs again.
+            if take_deferral(mut vm) {
                 work.held = reply
-                work.replay = replace(mut vm.replay, list.new())
-                let destination = work.destination
                 list.push(mut vm.callback_work, take work)
-                if let Some((value, string_hint)) = coerce {
-                    start_replay(mut vm, value, string_hint, false, destination)?
-                }
                 return Ok(true)
             }
             release_callback_work(mut vm, work)
@@ -629,8 +595,6 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
     }
     // The call a step issues is its own unit, so a deferred call does not repeat the step.
     begin_unit(mut vm)
-    vm.replay = list.new()
-    vm.replay_at = 0
     launch_call(mut vm, take work, take next)
 }
 
@@ -671,47 +635,20 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
         },
         Complete(value) => {
             release_callback_work(mut vm, work)
-            match work.op {
-                Replay(replayed) => deliver_replay(mut vm, replayed.to_frame, value),
-                _ => {
-                    vm.regs[work.destination] = value
-                },
-            }
+            vm.regs[work.destination] = value
         },
     }
     Ok(true)
-}
-
-/// Appends a hook's primitive to the log of the unit that asked for it: the top frame's
-/// instruction, or the continuation now on top.
-fn deliver_replay(mut vm: Vm, to_frame: bool, value: u64) {
-    if to_frame {
-        let top = list.len(vm.frames) - 1
-        list.push(mut vm.frames[top].replay, value)
-    } else {
-        let top = list.len(vm.callback_work) - 1
-        list.push(mut vm.callback_work[top].replay, value)
-    }
 }
 
 // A call that failed before its frame ran releases the continuation awaiting it. A deferred call
 // stays on the continuation and is issued again on the next poll.
 fn await_call(mut vm: Vm, called: Result[(), u64], take attempt: CallbackNext) -> Result[(), u64] {
     if let Error(exc) = called {
-        let coerce = take_coerce(mut vm)
-        let again = match coerce {
-            Some(_) => true,
-            None => take_deferral(mut vm),
-        }
-        if again {
+        if take_deferral(mut vm) {
             let at = list.len(vm.callback_work) - 1
             vm.callback_work[at].awaiting = false
             vm.callback_work[at].retry = Some(take attempt)
-            vm.callback_work[at].replay = replace(mut vm.replay, list.new())
-            if let Some((value, string_hint)) = coerce {
-                let destination = vm.callback_work[at].destination
-                start_replay(mut vm, value, string_hint, false, destination)?
-            }
             return Ok(())
         }
         if !engine_stopped(vm) && catch_in_work(mut vm, exc) {

@@ -425,11 +425,17 @@ const B_GEN_THROW: u32 = 282u32
 
 // ---- Helpers for installing globals & static methods ----
 fn mk_native(mut vm: Vm, bid: u32, name: String) -> Result[u64, String] {
+    if !builtin_registered(bid) {
+        return Error(string.from("builtin id is not in the registry"))
+    }
     let nid = heap.alloc_native(mut vm.h, NBuiltin(bid), clone(name), val.UNDEFINED)?
     Ok(val.box_obj(val.KIND_NATIVE, nid))
 }
 
 fn mk_bound_native(mut vm: Vm, bid: u32, name: String, receiver: u64) -> Result[u64, u64] {
+    if !builtin_registered(bid) {
+        return Err_type(mut vm, string.from("builtin id is not in the registry"))
+    }
     match heap.alloc_native(mut vm.h, NBuiltin(bid), clone(name), receiver) {
         Ok(nid) => Ok(val.box_obj(val.KIND_NATIVE, nid)),
         Error(take e) => Err_range(mut vm, take e),
@@ -3411,9 +3417,21 @@ const B_FINALLY_OK: u32 = 295u32
 
 const B_FINALLY_ERR: u32 = 296u32
 
-/// Every builtin id is below this bound; a new builtin takes the next id and raises it, and the
-/// registry metering law then requires its entry.
+/// Every builtin id is below this bound.
 pkg const BUILTIN_END: u32 = 297u32
+
+/// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
+/// refuse any other id, and the registry metering law requires an entry for each of these, so a
+/// builtin added past the bound or on a free id cannot run without one.
+pkg fn builtin_registered(bid: u32) -> bool {
+    (bid >= 1u32 && bid <= 13u32) || (bid >= 20u32 && bid <= 58u32) || (bid >= 60u32 && bid <=
+        89u32) || (bid >= 100u32 && bid <= 115u32) || (bid >= 120u32 && bid <= 151u32) || (bid >=
+        160u32 && bid <= 161u32) || (bid >= 170u32 && bid <= 180u32) || (bid >= 185u32 && bid <=
+        195u32) || (bid >= 200u32 && bid <= 210u32) || (bid >= 215u32 && bid <= 217u32) || (bid >=
+        220u32 && bid <= 225u32) || (bid >= 230u32 && bid <= 248u32) || (bid >= 255u32 && bid <=
+        259u32) || (bid >= 265u32 && bid <= 271u32) || (bid >= 275u32 && bid <= 277u32) || (bid >=
+        280u32 && bid <= 282u32) || (bid >= 290u32 && bid < BUILTIN_END)
+}
 
 fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64, u64] {
     admit_bulk(mut vm, list.len(items))?

@@ -56,11 +56,11 @@ for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
 Every call into guest code, including generator resumption, Promise
 executors and reactions, `groupBy` key functions, entry and spread getters,
 and iterables consumed by builtins, runs as a frame on the one driver loop.
-No builtin starts a nested run loop. A builtin that converts an argument
-whose `Symbol.toPrimitive`, `valueOf` or `toString` is guest code follows
-ECMA-262 ToPrimitive: the conversion stops the builtin's unit, the hook runs
-as a frame, and the unit runs again from its start, reading each hook's
-primitive from a replay log in order, so every hook runs once per conversion.
+No builtin starts a nested run loop. A conversion whose `Symbol.toPrimitive`,
+`valueOf` or `toString` can be guest code follows ECMA-262 ToPrimitive on the
+driver: a continuation frame keeps the argument index, the pending key or the
+accumulator, each hook runs as a frame, and the builtin or instruction then
+runs once with the primitives. No step runs twice.
 
 Every unit the driver runs (an instruction, a continuation step, a call a
 step issues, a microtask, or a heap collection) charges its linear bound

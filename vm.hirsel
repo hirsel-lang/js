@@ -12,9 +12,7 @@ pkg type CallFrame: send {
     async_prom: u32, // NO_HANDLE for sync, promise handle for async functions
     gen_handle: u32, // NO_HANDLE unless running inside a generator .next()
     args: List[u64], // Original arguments (for OP_GET_ARGS_REST)
-    async_parents: List[heap.FrameSite],
-    // Primitives that guest ToPrimitive hooks returned for the instruction at `pc`, in order.
-    replay: List[u64]
+    async_parents: List[heap.FrameSite]
 }
 
 pkg type Microtask: send = MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
@@ -46,11 +44,6 @@ pkg opaque type Vm: send {
     // microtask) started; a deferred unit is refunded to it and runs again on the next poll.
     unit_base: u64,
     deferred_unit: bool,
-    // The running unit's ToPrimitive replay log and how much of it the unit has consumed; a hook
-    // the log does not yet cover is requested in `coerce_request` (value, string hint).
-    replay: List[u64],
-    replay_at: u64,
-    coerce_request: Option[(u64, bool)],
     callback_work: List[CallbackWork],
     result_writer: Option[WireWriter],
     stop: Option[js.CellError],
@@ -193,9 +186,6 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         slice_deferred: false,
         unit_base: 0,
         deferred_unit: false,
-        replay: list.new(),
-        replay_at: 0,
-        coerce_request: None,
         callback_work: list.new(),
         result_writer: None,
         stop: None,
@@ -248,7 +238,6 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         gen_handle: heap.NO_HANDLE,
         args: list.new(),
         async_parents: list.new(),
-        replay: list.new(),
     ))
     Ok(take vm)
 }
@@ -332,18 +321,6 @@ pkg fn admit_bulk(mut vm: Vm, amount: u64) -> Result[(), u64] {
 
 /// Clears a deferral raised by `admit_bulk`, refunding the unit's charges; the caller then runs
 /// the unit again on the next poll.
-/// Takes a pending ToPrimitive request, refunding the unit, which runs again with the hook's
-/// result appended to its replay log.
-fn take_coerce(mut vm: Vm) -> Option[(u64, bool)] {
-    match replace(mut vm.coerce_request, None) {
-        Some(request) => {
-            vm.fuel = vm.unit_base
-            Some(request)
-        },
-        None => None,
-    }
-}
-
 fn take_deferral(mut vm: Vm) -> bool {
     if !vm.deferred_unit {
         return false
@@ -828,7 +805,6 @@ fn push_closure_frame(mut vm: Vm, cid: u32, this_val: u64, take args: List[u64],
         gen_handle: heap.NO_HANDLE,
         args: take args,
         async_parents: list.new(),
-        replay: list.new(),
     ))
     Ok(base_depth)
 }
@@ -917,7 +893,6 @@ pkg fn resume_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool, des
         gen_handle: gid,
         args: list.new(),
         async_parents: list.new(),
-        replay: list.new(),
     ))
     if is_throw {
         unwind_exception(mut vm, send_val, base_depth)?
@@ -976,7 +951,6 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
         }
         if let Some(h) = found {
             vm.pending_exc = Some(exc)
-            vm.frames[fidx].replay = list.new()
             if h.catch_pc != 0xffffffffu32 {
                 vm.frames[fidx].pc = int.widen(h.catch_pc)
                 return Ok(())
@@ -1026,11 +1000,9 @@ fn maybe_gc(mut vm: Vm, force: bool) -> Result[(), u64] {
         list.push(mut roots, vm.regs[i]);
         i += 1u64
     }
-    list.append(mut roots, vm.replay)
     for f in vm.frames {
         list.push(mut roots, f.this_val)
         list.push(mut roots, f.ctor_obj)
-        list.append(mut roots, f.replay)
         for a in f.args {
             list.push(mut roots, a)
         }
@@ -1159,8 +1131,6 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
         }
         let ins = vm.prog.protos[p_idx].code[pc]
         vm.frames[fidx].pc = pc + 1u64
-        vm.replay = replace(mut vm.frames[fidx].replay, list.new())
-        vm.replay_at = 0
         let op = bc.dec_op(ins)
         let a = bc.dec_a(ins)
         let step_res: Result[Option[u64], u64] = exec_op(mut vm, fidx, p_idx, base, ins, op, a,
@@ -1169,20 +1139,10 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
             Ok(None) => (),
             Ok(Some(ret_v)) => return Ok(ret_v),
             Error(exc) => {
-                if let Some((value, string_hint)) = take_coerce(mut vm) {
-                    // The hook runs as a frame above this one; the instruction then runs again and
-                    // reads the hook's primitive from its replay log.
-                    vm.frames[fidx].pc = pc
-                    vm.frames[fidx].replay = replace(mut vm.replay, list.new())
-                    let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
-                    start_replay(mut vm, value, string_hint, true, scratch)?
-                    continue
-                }
                 if take_deferral(mut vm) {
                     // Admission precedes every frame and register change, so the instruction
                     // runs again unchanged on the next poll.
                     vm.frames[fidx].pc = pc
-                    vm.frames[fidx].replay = replace(mut vm.replay, list.new())
                     return Ok(val.UNDEFINED)
                 }
                 if engine_stopped(vm) {
@@ -1495,7 +1455,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         if op == bc.OP_IN && !val.is_obj(right) {
             return Err_type(mut vm, string.from("Cannot use 'in' operator to search non-object"))
         }
-        if ordinary_coercion(vm, left) || (!unary && op != bc.OP_IN && ordinary_coercion(vm,
+        if converts_on_driver(vm, left) || (!unary && op != bc.OP_IN && converts_on_driver(vm,
             right)) {
             let work = start_primitive_op(op, base + a, left, right)
             queue_callback_op(mut vm, OpCoercion(work), base + a)?
@@ -1761,8 +1721,8 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             }
             Ok(None)
         },
-        52u32 => exec_def_accessor(mut vm, false, base, a, ins),
-        53u32 => exec_def_accessor(mut vm, true, base, a, ins),
+        52u32 => exec_def_accessor(mut vm, false, p_idx, base, a, ins),
+        53u32 => exec_def_accessor(mut vm, true, p_idx, base, a, ins),
         54u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
             let ic_idx = bc.dec_c(ins)
@@ -1811,6 +1771,12 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
             let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
             let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
+            if store_converts_value(vm, target, v) {
+                let name = val.box_str(key)
+                queue_callback_op(mut vm, Keyed(start_keyed(ElemSet, target, name, v, scratch)),
+                    scratch)?
+                return Ok(None)
+            }
             write_prop(mut vm, target, key, v, Some(scratch))?
             // Populate IC if own data prop now exists
             if val.is_kind(target, val.KIND_OBJ) {
@@ -1828,6 +1794,11 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         56u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
             let idx = vm.regs[base + bc.dec_c(ins)]
+            if converts_on_driver(vm, idx) && !nullish(target) {
+                queue_callback_op(mut vm, Keyed(start_keyed(ElemGet, target, idx, val.UNDEFINED,
+                    base + a)), base + a)?
+                return Ok(None)
+            }
             let read = read_elem(mut vm, target, idx)?
             property_result(mut vm, target, read, base + a)?
             Ok(None)
@@ -1837,12 +1808,24 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             let target = vm.regs[base + a]
             let index = vm.regs[base + bc.dec_b(ins)]
             let value = vm.regs[base + bc.dec_c(ins)]
+            if !nullish(target) && (converts_on_driver(vm, index) || (!val.is_i32(index) &&
+                store_converts_value(vm, target, value)) || (val.is_kind(target, val.KIND_BYTES) &&
+                converts_on_driver(vm, value))) {
+                queue_callback_op(mut vm, Keyed(start_keyed(ElemSet, target, index, value,
+                    scratch)), scratch)?
+                return Ok(None)
+            }
             write_elem(mut vm, target, index, value, Some(scratch))?
             Ok(None)
         },
         58u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
             let kv = vm.regs[base + bc.dec_c(ins)]
+            if converts_on_driver(vm, kv) {
+                queue_callback_op(mut vm, Keyed(start_keyed(ElemDelete, target, kv, val.UNDEFINED,
+                    base + a)), base + a)?
+                return Ok(None)
+            }
             let key = to_prop_key(mut vm, kv)?
             let ok = if val.is_kind(target, val.KIND_OBJ) {
                 heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
@@ -2215,6 +2198,14 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
                 }
             }
         }
+        if let Some((bid, target)) = receiver {
+            if bid != B_FN_CALL && bid != B_FN_APPLY {
+                if let Some(_) = next_conversion(mut vm, bid, target, args, 0)? {
+                    let work = start_args_work(fn_v, this_v, target, bid, is_new, take args)
+                    return queue_callback_op(mut vm, Args(work), ret_reg)
+                }
+            }
+        }
         match receiver {
             Some((bid, target)) if bid == B_FN_CALL || bid == B_FN_APPLY => {
                 let (this_arg, forwarded) = forward_call(mut vm, bid, args)?
@@ -2310,7 +2301,6 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
         gen_handle: heap.NO_HANDLE,
         args: take args,
         async_parents: list.new(),
-        replay: list.new(),
     ))
     Ok(())
 }
@@ -2510,7 +2500,6 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     gen_handle: heap.NO_HANDLE,
                     args: list.new(),
                     async_parents: clone(sf.async_parents),
-                    replay: list.new(),
                 ))
                 if is_reject {
                     use_rejection(mut vm, source, value)
@@ -2745,12 +2734,32 @@ fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[O
     Ok(None)
 }
 
-fn exec_def_accessor(mut vm: Vm, is_setter: bool, base: u64, a: u64, ins: u32) -> Result[Option[
-    u64], u64] {
+fn exec_def_accessor(mut vm: Vm, is_setter: bool, p_idx: u64, base: u64, a: u64, ins: u32) ->
+    Result[Option[u64], u64] {
     let target = vm.regs[base + a]
     let kv = vm.regs[base + bc.dec_b(ins)]
     let fn_v = vm.regs[base + bc.dec_c(ins)]
+    if converts_on_driver(vm, kv) {
+        let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
+        let op = if is_setter {
+            DefineSetter
+        } else {
+            DefineGetter
+        }
+        queue_callback_op(mut vm, Keyed(start_keyed(op, target, kv, fn_v, scratch)), scratch)?
+        return Ok(None)
+    }
     let key = to_prop_key(mut vm, kv)?
+    define_accessor(mut vm, target, key, is_setter, fn_v)?
+    Ok(None)
+}
+
+fn nullish(value: u64) -> bool {
+    value == val.UNDEFINED || value == val.NULL || value == val.HOLE
+}
+
+fn define_accessor(mut vm: Vm, target: u64, key: u32, is_setter: bool, fn_v: u64) -> Result[(),
+    u64] {
     let oid = if val.is_kind(target, val.KIND_OBJ) {
         val.unbox_handle(target)
     } else if val.is_kind(target, val.KIND_CLOSURE) {
@@ -2764,12 +2773,12 @@ fn exec_def_accessor(mut vm: Vm, is_setter: bool, base: u64, a: u64, ins: u32) -
         }
         vm.h.closures[int.widen(cid)].static_obj
     } else {
-        return Ok(None)
+        return Ok(())
     }
     if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v) {
         return Err_range(mut vm, take e)
     }
-    Ok(None)
+    Ok(())
 }
 
 fn exec_call_op(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Option[u64], u64] {

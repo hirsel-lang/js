@@ -199,9 +199,6 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             if sk == heap.SUB_URL_PARAMS {
                 return Ok(encode_url_params(vm.h.objs[id].aux_pairs))
             }
-            if let Some(primitive) = guest_primitive(mut vm, v, true)? {
-                return to_string_native(mut vm, primitive)
-            }
             return Ok(string.from("[object Object]"))
         }
         if k == val.KIND_PROMISE {
@@ -319,44 +316,9 @@ pkg fn to_number(mut vm: Vm, v: u64) -> Result[f64, u64] {
         if vm.h.objs[id].sub_kind == heap.SUB_DATE {
             return Ok(float.from_int(vm.h.objs[id].aux_i64))
         }
-        if let Some(primitive) = guest_primitive(mut vm, v, false)? {
-            return to_number(mut vm, primitive)
-        }
     }
     let s = to_string_native(mut vm, v)?
     Ok(str_to_number(s))
-}
-
-/// ToPrimitive (ECMA-262 §7.1.1) on a plain object that defines `Symbol.toPrimitive`, `valueOf`
-/// or `toString` itself or on its prototype chain. The hook is guest code, so a native conversion
-/// never calls it: the running unit stops with a request, the hook runs as a frame on the
-/// driver, and the unit runs again, reading the hook's primitive from its replay log in order.
-fn guest_primitive(mut vm: Vm, v: u64, string_hint: bool) -> Result[Option[u64], u64] {
-    if !ordinary_coercion(vm, v) || !has_guest_hook(mut vm, val.unbox_handle(v))? {
-        return Ok(None)
-    }
-    if vm.replay_at < list.len(vm.replay) {
-        let primitive = vm.replay[vm.replay_at]
-        vm.replay_at += 1
-        return Ok(Some(primitive))
-    }
-    vm.coerce_request = Some((v, string_hint))
-    Error(val.UNDEFINED)
-}
-
-fn has_guest_hook(mut vm: Vm, id: u32) -> Result[bool, u64] {
-    if let Some(_) = heap.obj_find(vm.h, id, heap.key_from_sym(heap.SYM_TO_PRIMITIVE)) {
-        return Ok(true)
-    }
-    let value_of = intern_or_throw(mut vm, string.from("valueOf"))?
-    if let Some(_) = heap.obj_find(vm.h, id, heap.key_from_str(value_of)) {
-        return Ok(true)
-    }
-    let to_string = intern_or_throw(mut vm, string.from("toString"))?
-    match heap.obj_find(vm.h, id, heap.key_from_str(to_string)) {
-        Some(_) => Ok(true),
-        None => Ok(false),
-    }
 }
 
 pkg fn to_prop_key(mut vm: Vm, v: u64) -> Result[u32, u64] {
@@ -374,11 +336,6 @@ pkg fn to_prop_key(mut vm: Vm, v: u64) -> Result[u32, u64] {
             }
         }
         return Ok(heap.key_from_str(id))
-    }
-    if val.is_kind(v, val.KIND_OBJ) {
-        if let Some(primitive) = guest_primitive(mut vm, v, true)? {
-            return to_prop_key(mut vm, primitive)
-        }
     }
     let s = to_string_native(mut vm, v)?
     let id = intern_or_throw(mut vm, take s)?

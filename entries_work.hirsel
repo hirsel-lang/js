@@ -1,12 +1,16 @@
 // Builders that read entry pairs or call a key function per item run on the continuation
 // driver: Object.fromEntries, the Map constructor, Object.groupBy and Map.groupBy.
-pkg type EntryPhase: send = EntryKey | EntryKeyGot | EntryValueGot | GroupKeyGot
+pkg type EntryPhase: send = EntryKey | EntryKeyGot | EntryValueGot | EntryKeyConvert | GroupKeyGot
+    | GroupKeyConvert
 
 pkg type EntriesWork: send {
     bid: u32,
     items: List[u64],
     index: u64,
     key: u64,
+    value: u64,
+    // The conversion of an object key to a property key, which can run guest code.
+    convert: CoerceWork,
     callback: u64,
     out: u64,
     phase: EntryPhase,
@@ -47,8 +51,9 @@ pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[Entri
             Error(take e) => return Err_range(mut vm, take e),
         }
     }
-    Ok(EntriesWork(bid: bid, items: take items, index: 0, key: val.UNDEFINED, callback: callback,
-        out: out, phase: EntryKey, reserved: reserved))
+    Ok(EntriesWork(bid: bid, items: take items, index: 0, key: val.UNDEFINED, value: val.UNDEFINED,
+        convert: coerce_start(val.UNDEFINED, true), callback: callback, out: out, phase: EntryKey,
+        reserved: reserved))
 }
 
 fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> Result[CallbackNext,
@@ -144,8 +149,33 @@ fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: En
             work.key = option.unwrap(reply)
             return entry_read(mut vm, mut work, 1i32, EntryValueGot)
         },
-        EntryValueGot => return entry_store(mut vm, mut work, work.key, option.unwrap(reply)),
-        GroupKeyGot => return group_store(mut vm, mut work, option.unwrap(reply)),
+        EntryValueGot => {
+            let value = option.unwrap(reply)
+            if !val.is_kind(work.out, val.KIND_MAP) && converts_on_driver(vm, work.key) {
+                work.value = value
+                work.convert = coerce_start(work.key, true)
+                work.phase = EntryKeyConvert
+                return Ok(Continue)
+            }
+            return entry_store(mut vm, mut work, work.key, value)
+        },
+        EntryKeyConvert => match coerce_step(mut vm, mut work.convert, reply)? {
+            Complete(key) => return entry_store(mut vm, mut work, key, work.value),
+            take pending => return Ok(take pending),
+        },
+        GroupKeyGot => {
+            let key = option.unwrap(reply)
+            if !val.is_kind(work.out, val.KIND_MAP) && converts_on_driver(vm, key) {
+                work.convert = coerce_start(key, true)
+                work.phase = GroupKeyConvert
+                return Ok(Continue)
+            }
+            return group_store(mut vm, mut work, key)
+        },
+        GroupKeyConvert => match coerce_step(mut vm, mut work.convert, reply)? {
+            Complete(key) => return group_store(mut vm, mut work, key),
+            take pending => return Ok(take pending),
+        },
         EntryKey => (),
     }
     if work.index >= list.len(work.items) {
@@ -164,6 +194,8 @@ fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: En
 pkg fn entries_roots(work: EntriesWork, mut roots: List[u64]) {
     list.append(mut roots, work.items)
     list.push(mut roots, work.key)
+    list.push(mut roots, work.value)
+    list.push(mut roots, work.convert.value)
     list.push(mut roots, work.callback)
     list.push(mut roots, work.out)
 }

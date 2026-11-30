@@ -635,6 +635,14 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     list.push(mut builtin_cases, (string.from(
         "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; let calls = 0; const two = {valueOf() { calls++; slow(); return 2; }}; const o = {}; o[{toString() { return 'k' + slow(); }}] = 1; return ['abc'.padStart({valueOf() { return slow() ? 5 : 0; }}, {toString() { return '-'; }}), Math.max({valueOf() { return slow(); }}, 3), Object.keys(o)[0], 'x'.concat({[Symbol.toPrimitive](h) { return h; }}), Math.max(two, two), calls];"),
         clone(b"[\"--abc\",1225,\"k1225\",\"xstring\",2,2]")))
+    // No step of a conversion runs twice. Array.prototype.toString is `join`, which reads the
+    // length once (ECMA-262 §23.1.3.18 step 2): the element `a` pushes during its own conversion
+    // is past that length, so the string is "A,B", `a` converts once, and `b` follows it. A
+    // typed array reads its source list before it converts any value (§23.2.5.1), so the 0 that
+    // the first value's hook puts in front of the list is not in the result.
+    list.push(mut builtin_cases, (string.from(
+        "let calls = 0; const order = []; const list = []; const a = {toString() { calls++; order.push('a'); list.push('late'); return 'A'; }}; const b = {toString() { order.push('b'); return 'B'; }}; list.push(a, b); let n = 0; const src = []; const h = {valueOf() { n++; src.unshift(0); return 1; }}; src.push(h, 2); return [String(list), calls, order.join(''), list.length, Array.from(new Uint8Array(src)), n];"),
+        clone(b"[\"A,B\",1,\"ab\",3,[1,2],1]")))
     for (snippet, expected) in builtin_cases {
         let mut sample = start_cell(clone(snippet), list.new(), cell_limits())
         if check_slices(mut sample, 1).value_json != Some(clone(expected)) {
@@ -645,9 +653,9 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
 }
 
 // Every builtin entry point, called on inputs larger than a poll at quantum 1, keeps each poll
-// within `quantum + SLICE_OVERRUN` steps or stops with the typed `Steps` limit. Every id below
-// `vm.BUILTIN_END` is either a builtin with an entry here or an id no builtin uses, so a builtin
-// added without an entry fails this law.
+// within `quantum + SLICE_OVERRUN` steps or stops with the typed `Steps` limit. The ids come from
+// the registry (`vm.builtin_registered`), the only ids a native function can carry: each has one
+// entry here and no entry names another id, so a builtin added without an entry fails this law.
 @test
 fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     let mut table: List[(u32, String)] = list.new()
@@ -1041,10 +1049,10 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
                 entries += 1
             }
         }
-        if entries != (if unused_builtin_id(id) {
-            0u64
-        } else {
+        if entries != (if vm.builtin_registered(id) {
             1u64
+        } else {
+            0u64
         }) {
             let mut detail = string.from("builtin id is unclassified in the metering registry: ")
             string.push_u64(mut detail, int.widen(id))
@@ -1052,22 +1060,18 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         }
         id += 1
     }
-    for (_, snippet) in table {
+    for (entry, snippet) in table {
+        if !vm.builtin_registered(entry) {
+            let mut detail = string.from("metering entry names an unregistered builtin id: ")
+            string.push_u64(mut detail, int.widen(entry))
+            fail(take detail)
+        }
         let mut source: String = clone(snippet)
         string.push(mut source, "; return 0")
         let mut cell = start_cell(take source, list.new(), cell_limits())
         check_bound_or_steps(mut cell, 1, clone(snippet))
     }
     Ok(())
-}
-
-fn unused_builtin_id(id: u32) -> bool {
-    (id >= 14u32 && id <= 19u32) || id == 59u32 || (id >= 90u32 && id <= 99u32) || (id >= 116u32 &&
-        id <= 119u32) || (id >= 152u32 && id <= 159u32) || (id >= 162u32 && id <= 169u32) || (id >=
-        181u32 && id <= 184u32) || (id >= 196u32 && id <= 199u32) || (id >= 211u32 && id <=
-        214u32) || (id >= 218u32 && id <= 219u32) || (id >= 226u32 && id <= 229u32) || (id >=
-        249u32 && id <= 254u32) || (id >= 260u32 && id <= 264u32) || (id >= 272u32 && id <=
-        274u32) || (id >= 278u32 && id <= 279u32) || (id >= 283u32 && id <= 289u32)
 }
 
 fn check_bound_or_steps(mut cell: js.CellVm, quantum: u32, snippet: String) {

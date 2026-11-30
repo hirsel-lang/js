@@ -16,6 +16,24 @@ fn coerce_start(value: u64, string_hint: bool) -> CoerceWork {
         phase: CoerceLookup)
 }
 
+/// The preferred type a conversion site passes to ToPrimitive (ECMA-262 §7.1.1), or the
+/// per-element number conversion of a typed array's source list.
+pkg type ArgHint: send = NoConversion | NumberArg | StringArg | DefaultArg | NumberElements
+
+fn coerce_hinted(value: u64, hint: ArgHint) -> CoerceWork {
+    let mut work = coerce_start(value, false)
+    match hint {
+        StringArg => {
+            work.string_hint = true
+        },
+        DefaultArg => {
+            work.default_hint = true
+        },
+        _ => (),
+    }
+    take work
+}
+
 pkg type OpCoercionWork: send {
     op: u32,
     destination: u64,
@@ -40,7 +58,7 @@ fn primitive_op_step(mut vm: Vm, mut work: OpCoercionWork, reply: Option[u64]) -
             if !work.have_left {
                 work.left = value
                 work.have_left = true
-                if op != bc.OP_IN && ordinary_coercion(vm, work.right) {
+                if op != bc.OP_IN && converts_on_driver(vm, work.right) {
                     work.convert = coerce_start(work.right, false)
                     work.convert.default_hint = op == bc.OP_ADD
                     return Ok(Continue)
@@ -56,29 +74,13 @@ fn primitive_op_step(mut vm: Vm, mut work: OpCoercionWork, reply: Option[u64]) -
     }
 }
 
-fn is_coercible_object(value: u64) -> bool {
-    val.is_kind(value, val.KIND_OBJ)
-}
-
-fn primitive_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
-    match coerce_step(mut vm, mut work, reply)? {
-        Complete(value) => {
-            if work.string_hint {
-                return Ok(Complete(to_str_val(mut vm, value)?))
-            }
-            let number = if val.is_kind(value, val.KIND_BIGINT) {
-                bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(value))].value)
-            } else {
-                to_number(mut vm, value)?
-            }
-            Ok(Complete(val.box_num(number)))
-        },
-        take pending => Ok(take pending),
+/// Whether converting `value` to a primitive can run guest code: a plain object's
+/// `Symbol.toPrimitive`, `valueOf` and `toString`, or an array's elements through `join`. Such a
+/// value converts on the continuation driver; every other value has a fixed native conversion.
+fn converts_on_driver(vm: Vm, value: u64) -> bool {
+    if val.is_kind(value, val.KIND_ARR) {
+        return true
     }
-}
-
-fn ordinary_coercion(vm: Vm, value: u64) -> bool {
     val.is_kind(value, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind ==
         heap.SUB_PLAIN
 }
@@ -112,7 +114,7 @@ fn coerce_invoke(mut vm: Vm, mut work: CoerceWork, method: u64) -> Result[Callba
 }
 
 fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
-    if !ordinary_coercion(vm, work.value) {
+    if !converts_on_driver(vm, work.value) {
         return Ok(Complete(work.value))
     }
     match work.phase {
@@ -134,6 +136,16 @@ fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[C
     if work.method > 2 {
         return Err_type(mut vm, string.from("Cannot convert object to primitive value"))
     }
+    let value = work.value
+    if val.is_kind(value, val.KIND_ARR) {
+        // Array.prototype.toString calls `join` (ECMA-262 §23.1.3.36), and an array has no
+        // other conversion method here, so its primitive is the join continuation's string.
+        let join = heap.key_from_str(intern_or_throw(mut vm, string.from("join"))?)
+        let method = get_data_prop_by_key(mut vm, value, join)?
+        work.method = 2
+        work.phase = CoerceMethod
+        return Ok(Invoke(method, value, list.new()))
+    }
     let key = if work.method == 0 {
         heap.key_from_sym(heap.SYM_TO_PRIMITIVE)
     } else {
@@ -144,7 +156,6 @@ fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[C
         }
         heap.key_from_str(intern_or_throw(mut vm, string.from(name))?)
     }
-    let value = work.value
     match read_prop(mut vm, value, key)? {
         Value(method) => coerce_invoke(mut vm, mut work, method),
         Getter(getter) => {
@@ -152,4 +163,124 @@ fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[C
             Ok(Invoke(getter, value, list.new()))
         },
     }
+}
+
+// An element read, store or delete, an accessor definition, or a store that converts its value
+// (a typed array element, an array `length`, a RegExp `lastIndex`) whose key or value conversion
+// can run guest code. The instruction queues it before it does anything, and the continuation
+// performs the operation once with the primitives.
+pkg type KeyedOp: send = ElemGet | ElemSet | ElemDelete | DefineGetter | DefineSetter
+
+pkg type KeyedPhase: send = KeyedKey | KeyedValue | KeyedApply | KeyedGetter
+
+pkg type KeyedWork: send {
+    op: KeyedOp,
+    target: u64,
+    key: u64,
+    value: u64,
+    scratch: u64,
+    phase: KeyedPhase,
+    convert: CoerceWork
+}
+
+fn start_keyed(op: KeyedOp, target: u64, key: u64, value: u64, scratch: u64) -> KeyedWork {
+    KeyedWork(op: op, target: target, key: key, value: value, scratch: scratch, phase: KeyedKey,
+        convert: coerce_start(key, true))
+}
+
+/// Whether a store to `target` converts its value with ToNumber for some key: a typed array
+/// element, an array `length`, a RegExp `lastIndex`.
+fn store_converts_value(vm: Vm, target: u64, value: u64) -> bool {
+    converts_on_driver(vm, value) && (val.is_kind(target, val.KIND_BYTES) || val.is_kind(target,
+        val.KIND_REGEX) || val.is_kind(target, val.KIND_ARR))
+}
+
+fn keyed_converts_value(vm: Vm, work: KeyedWork, key: u32) -> bool {
+    if !store_converts_value(vm, work.target, work.value) || heap.key_is_sym(key) {
+        return false
+    }
+    let name = str_js.to_utf8_string(vm.h.strs, key)
+    if val.is_kind(work.target, val.KIND_ARR) {
+        return name == "length"
+    }
+    if val.is_kind(work.target, val.KIND_REGEX) {
+        return name == "lastIndex"
+    }
+    match std.int.parse_uint(name, 10u32) {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    match work.phase {
+        KeyedGetter => return Ok(Complete(option.unwrap(reply))),
+        KeyedKey => {
+            match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(primitive) => {
+                    work.key = primitive
+                },
+                take pending => return Ok(take pending),
+            }
+            work.phase = KeyedApply
+            if let ElemSet = work.op {
+                let key = to_prop_key(mut vm, work.key)?
+                if keyed_converts_value(vm, work, key) {
+                    work.convert = coerce_start(work.value, false)
+                    work.phase = KeyedValue
+                }
+            }
+            return Ok(Continue)
+        },
+        KeyedValue => {
+            match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(primitive) => {
+                    work.value = primitive
+                },
+                take pending => return Ok(take pending),
+            }
+            work.phase = KeyedApply
+            return Ok(Continue)
+        },
+        KeyedApply => (),
+    }
+    // The operation admits its work before it changes any state, so a deferral repeats this step.
+    let key = to_prop_key(mut vm, work.key)?
+    let target = work.target
+    match work.op {
+        ElemGet => match read_prop(mut vm, target, key)? {
+            Value(value) => Ok(Complete(value)),
+            Getter(getter) => {
+                work.phase = KeyedGetter
+                Ok(Invoke(getter, target, list.new()))
+            },
+        },
+        ElemSet => {
+            write_prop(mut vm, target, key, work.value, Some(work.scratch))?
+            Ok(Complete(work.value))
+        },
+        ElemDelete => {
+            let deleted = if val.is_kind(target, val.KIND_OBJ) {
+                heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
+            } else {
+                true
+            }
+            Ok(Complete(val.box_bool(deleted)))
+        },
+        DefineGetter => {
+            define_accessor(mut vm, target, key, false, work.value)?
+            Ok(Complete(val.UNDEFINED))
+        },
+        DefineSetter => {
+            define_accessor(mut vm, target, key, true, work.value)?
+            Ok(Complete(val.UNDEFINED))
+        },
+    }
+}
+
+fn keyed_roots(work: KeyedWork, mut roots: List[u64]) {
+    list.push(mut roots, work.target)
+    list.push(mut roots, work.key)
+    list.push(mut roots, work.value)
+    list.push(mut roots, work.convert.value)
 }

@@ -1,0 +1,2673 @@
+// Module vm (part 2): NaN-boxed u64 register VM, microtask/Promise job queue,
+// suspendable async & generator frames, exception unwinding, and sans-IO host stepping.
+pkg type CallFrame: send {
+    closure: u32,
+    proto_idx: u32,
+    pc: u64,
+    base: u64,
+    ret_reg: u64,
+    this_val: u64,
+    is_ctor: bool,
+    ctor_obj: u64,
+    async_prom: u32, // NO_HANDLE for sync, promise handle for async functions
+    gen_handle: u32, // NO_HANDLE unless running inside a generator .next()
+    args: List[u64], // Original arguments (for OP_GET_ARGS_REST)
+    async_parents: List[heap.FrameSite]
+}
+
+pkg type Microtask: send = MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
+    | MResumeAsync(u32, u32, bool, u64) // (source, saved_idx, is_reject, value)
+
+type PendingHostCall: send {
+    prom: u32,
+    name: String,
+    span: val.Span
+}
+
+pkg opaque type Vm: send {
+    prog: bc.CompiledProgram,
+    h: heap.JsHeap,
+    regs: List[u64],
+    frames: List[CallFrame],
+    saved_frames: Map[u32, heap.SavedFrame],
+    next_saved_frame: u32,
+    ics: List[List[heap.IcSlot]],
+    globals: Map[u32, u64],
+    open_upvals: List[u32],
+    fuel: u64,
+    work_exhausted: bool,
+    cell_limits: js.CellLimits,
+    slice_base: u64,
+    slice_quantum: u64,
+    repeat: Option[RepeatWork],
+    array_work: List[ArrayWork],
+    result_writer: Option[WireWriter],
+    stop: Option[js.CellError],
+    throw_trace: Option[(u64, List[heap.FrameSite])],
+    child_errors: Map[u32, (js.ChildError, val.Span)],
+    logs_encoded_bytes: u64,
+    logs_text_bytes: u64,
+    truncation: js.CellTruncation,
+    now_ms: u64,
+    logs: List[js.Log],
+    pending_exc: Option[u64],
+    microtasks: Deque[Microtask],
+    pending_calls: Map[u64, PendingHostCall],
+    outbound_calls: List[js.Intent],
+    next_call_id: u64,
+    issued_before: u64,
+    root_prom: u32,
+    done: Option[js.CellOutcome]
+}
+
+// ---- Error construction helpers ----
+pkg fn intern_or_throw(mut vm: Vm, take s: String) -> Result[u32, u64] {
+    match heap.intern_str(mut vm.h, s) {
+        Ok(id) => Ok(id),
+        Error(take e) => Err_range(mut vm, take e),
+    }
+}
+
+pkg fn alloc_str_val(mut vm: Vm, take s: String) -> Result[u64, u64] {
+    match heap.alloc_str(mut vm.h, take s) {
+        Ok(id) => Ok(val.box_str(id)),
+        Error(take e) => Err_range(mut vm, take e),
+    }
+}
+
+pkg fn make_error_obj(mut vm: Vm, kind: String, msg: String) -> u64 {
+    match allocate_error(mut vm.h, kind, msg) {
+        Ok(value) => value,
+        Error(_) => val.UNDEFINED,
+    }
+}
+
+fn allocate_error(mut state: heap.JsHeap, kind: String, message: String) -> Result[u64, String] {
+    let proto = state.proto_error
+    let id = heap.alloc_obj(mut state, proto)?
+    state.objs[int.widen(id)].sub_kind = heap.SUB_ERROR
+    let k_name = heap.intern_str(mut state, "name")?
+    let k_msg = heap.intern_str(mut state, "message")?
+    let v_name = val.box_str(heap.intern_str(mut state, kind)?)
+    let v_message = val.box_str(heap.alloc_str(mut state, clone(message))?)
+    let _ = heap.obj_set_data(mut state, id, heap.key_from_str(k_name), v_name, false)?
+    let _ = heap.obj_set_data(mut state, id, heap.key_from_str(k_msg), v_message, false)?
+    Ok(val.box_obj(val.KIND_OBJ, id))
+}
+
+fn make_tool_error(mut vm: Vm, child: js.ChildError, status: String) -> Result[u64, String] {
+    let value = allocate_error(mut vm.h, "ToolError", child.message)?
+    let id = val.unbox_handle(value)
+    let k_status = heap.intern_str(mut vm.h, "status")?
+    let k_id = heap.intern_str(mut vm.h, "id")?
+    let k_name = heap.intern_str(mut vm.h, "tool")?
+    let v_status = val.box_str(heap.intern_str(mut vm.h, status)?)
+    let v_name = val.box_str(heap.intern_str(mut vm.h, child.name)?)
+    let _ = heap.obj_set_data(mut vm.h, id, heap.key_from_str(k_status), v_status, true)?
+    let _ = heap.obj_set_data(mut vm.h, id, heap.key_from_str(k_name), v_name, true)?
+    let _ = heap.obj_set_data(mut vm.h, id, heap.key_from_str(k_id), val.box_num(float.from_int(
+        child.id)), true)?
+    Ok(value)
+}
+
+fn intern_bytes(mut vm: Vm, take raw: Bytes) -> Result[u32, u64] {
+    take_work(mut vm, list.len(raw))?
+    let id = (heap.intern_bytes(mut vm.h, take raw)) ?=> |_| val.UNDEFINED
+    Ok(id)
+}
+
+pkg fn Err_type[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
+    Error(make_error_obj(mut vm, string.from("TypeError"), take msg))
+}
+
+pkg fn Err_range[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
+    Error(make_error_obj(mut vm, string.from("RangeError"), take msg))
+}
+
+pkg fn Err_ref[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
+    Error(make_error_obj(mut vm, string.from("ReferenceError"), take msg))
+}
+
+pkg fn Err_syntax[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
+    Error(make_error_obj(mut vm, string.from("SyntaxError"), take msg))
+}
+
+pkg fn is_callable(v: u64) -> bool {
+    if !val.is_obj(v) {
+        return false
+    }
+    let k = val.obj_kind(v)
+    k == val.KIND_CLOSURE || k == val.KIND_NATIVE || k == val.KIND_BOUND
+}
+
+// ---- Startup ----
+pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps: u64,
+    retained_bytes: u64, compile_peak: u64, seed: u64, now_ms: u64) -> Result[Vm, js.CellFailure] {
+    let mut heap_state = heap.new_heap(limits.charged_bytes, seed)
+    heap_state.heap_peak = compile_peak
+    let mut main_registers: u64 = int.widen(prog.protos[0].max_regs)
+    main_registers += 16
+    let mut startup_bytes = retained_bytes + main_registers * bytes[u64] + bytes[heap.JsObj] * 2 +
+        bytes[heap.Shape] + bytes[CallFrame]
+    for pr in prog.protos {
+        startup_bytes += bytes[List[heap.IcSlot]] + list.len(pr.ics) * bytes[heap.IcSlot]
+    }
+    if let Error(_) = heap.charge(mut heap_state, startup_bytes) {
+        return Error(start_failure(compile_steps, heap_state.heap_peak))
+    }
+    let mut ics: List[List[heap.IcSlot]] = list.with_capacity(list.len(prog.protos))
+    for pr in prog.protos {
+        let n = list.len(pr.ics)
+        let mut row: List[heap.IcSlot] = list.with_capacity(n)
+        list.fill(mut row, n, heap.IcSlot(shape: 0xffffffffu32, slot: 0u32, kind: 0u8))
+        list.push(mut ics, take row)
+    }
+    let mut regs: List[u64] = list.with_capacity(main_registers)
+    list.fill(mut regs, main_registers, val.UNDEFINED)
+    let mut vm = Vm(
+        prog: take prog,
+        h: take heap_state,
+        regs: take regs,
+        frames: list.new(),
+        saved_frames: map.new(),
+        next_saved_frame: 0,
+        ics: take ics,
+        globals: map.new(),
+        open_upvals: list.new(),
+        fuel: limits.steps - compile_steps,
+        work_exhausted: false,
+        cell_limits: limits,
+        slice_base: 0,
+        slice_quantum: 0,
+        repeat: None,
+        array_work: list.new(),
+        result_writer: None,
+        stop: None,
+        throw_trace: None,
+        child_errors: map.new(),
+        logs_encoded_bytes: 2,
+        logs_text_bytes: 0,
+        truncation: js.empty_truncation(),
+        now_ms: now_ms,
+        logs: list.new(),
+        pending_exc: None,
+        microtasks: deque.new(),
+        pending_calls: map.new(),
+        outbound_calls: list.new(),
+        next_call_id: 1u64,
+        issued_before: 1,
+        root_prom: heap.NO_HANDLE,
+        done: None,
+    )
+    if let Error(_) = install_builtins(mut vm) {
+        return Error(start_failure(compile_steps, vm.h.heap_peak))
+    }
+    let Ok(root_prom) = heap.alloc_promise(mut vm.h) else {
+        return Error(start_failure(compile_steps, vm.h.heap_peak))
+    }
+    vm.root_prom = root_prom
+    let root_cl_result = heap.alloc_closure(mut vm.h, heap.JsClosure(
+        alive: true,
+        proto_idx: 0u32,
+        upvals: list.new(),
+        bound_this: val.UNDEFINED,
+        super_proto: heap.NO_HANDLE,
+        class_proto: heap.NO_HANDLE,
+        static_obj: heap.NO_HANDLE,
+        name: string.from("<main>"),
+    ))
+    let Ok(root_cl) = root_cl_result else {
+        return Error(start_failure(compile_steps, vm.h.heap_peak))
+    }
+    list.push(mut vm.frames, CallFrame(
+        closure: root_cl,
+        proto_idx: 0u32,
+        pc: 0u64,
+        base: 0u64,
+        ret_reg: 0u64,
+        this_val: val.UNDEFINED,
+        is_ctor: false,
+        ctor_obj: val.UNDEFINED,
+        async_prom: root_prom,
+        gen_handle: heap.NO_HANDLE,
+        args: list.new(),
+        async_parents: list.new(),
+    ))
+    Ok(take vm)
+}
+
+fn start_failure(steps: u64, peak: u64) -> js.CellFailure {
+    let mut used = js.zero_usage()
+    used.steps = steps
+    used.peak_bytes = peak
+    js.CellFailure(error: js.limit_error(ChargedBytes), usage: used,
+        truncation: js.empty_truncation())
+}
+
+fn engine_stopped(vm: Vm) -> bool {
+    if let Some(_) = view vm.stop {
+        true
+    } else {
+        vm.h.limit_exhausted || vm.work_exhausted
+    }
+}
+
+fn consume_work(mut fuel: u64, mut exhausted: bool, amount: u64) -> Result[(), u64] {
+    if exhausted || amount > fuel {
+        fuel = 0
+        exhausted = true
+        return Error(val.UNDEFINED)
+    }
+    fuel -= amount
+    Ok(())
+}
+
+fn debit(mut vm: Vm, amount: u64) -> bool {
+    if engine_stopped(vm) {
+        return false
+    }
+    match consume_work(mut vm.fuel, mut vm.work_exhausted, amount) {
+        Ok(()) => true,
+        Error(_) => false,
+    }
+}
+
+/// A slice ends at the first instruction boundary at or after its quantum. One instruction's
+/// indivisible native work is chunked to at most this many units, so no slice exceeds
+/// `quantum + SLICE_OVERRUN`.
+pkg const SLICE_OVERRUN: u64 = 64
+
+fn slice_ended(vm: Vm) -> bool {
+    vm.slice_base - vm.fuel >= vm.slice_quantum
+}
+
+fn take_work(mut vm: Vm, amount: u64) -> Result[(), u64] {
+    if debit(mut vm, amount) {
+        Ok(())
+    } else {
+        Error(val.UNDEFINED)
+    }
+}
+
+// ---- Upvalues ----
+fn capture_upval(mut vm: Vm, stack_idx: u64) -> u32 {
+    for uid in vm.open_upvals {
+        let u = vm.h.upvals[int.widen(uid)]
+        if u.is_open && u.stack_idx == stack_idx {
+            return uid
+        }
+    }
+    let uid: u32 = int.narrow(list.len(vm.h.upvals))
+    list.push(mut vm.h.upvals, heap.Upval(is_open: true, stack_idx: stack_idx,
+        closed_val: val.UNDEFINED))
+    list.push(mut vm.open_upvals, uid)
+    uid
+}
+
+fn close_upvals_from(mut vm: Vm, from_idx: u64) {
+    let mut keep: List[u32] = list.new()
+    for uid in vm.open_upvals {
+        let u = vm.h.upvals[int.widen(uid)]
+        if u.is_open && u.stack_idx >= from_idx {
+            vm.h.upvals[int.widen(uid)] = heap.Upval(is_open: false, stack_idx: 0u64,
+                closed_val: vm.regs[u.stack_idx])
+        } else if u.is_open {
+            list.push(mut keep, uid)
+        }
+    }
+    vm.open_upvals = take keep
+}
+
+// ---- Promises & Microtasks ----
+pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
+    if pid == heap.NO_HANDLE {
+        return
+    }
+    let idx: u64 = int.widen(pid)
+    if vm.h.promises[idx].state != heap.PROM_PENDING {
+        return
+    }
+    // Flatten thenable/promise resolution
+    if val.is_kind(value, val.KIND_PROMISE) {
+        let inner_id = val.unbox_handle(value)
+        if inner_id == pid {
+            let err_v = make_error_obj(mut vm, string.from("TypeError"), string.from(
+                "Chaining cycle detected for promise"))
+            reject_promise(mut vm, pid, err_v)
+            return
+        }
+        let st = vm.h.promises[int.widen(inner_id)].state
+        if st == heap.PROM_FULFILLED {
+            resolve_promise(mut vm, pid, vm.h.promises[int.widen(inner_id)].result)
+            return
+        }
+        if st == heap.PROM_REJECTED {
+            let reason = vm.h.promises[int.widen(inner_id)].result
+            use_rejection(mut vm, inner_id, reason)
+            reject_promise(mut vm, pid, reason)
+            return
+        }
+        vm.h.promises[int.widen(inner_id)].handled = true
+        list.push(mut vm.h.promises[int.widen(inner_id)].reactions, heap.PromReaction(
+            on_fulfill: val.UNDEFINED,
+            on_reject: val.UNDEFINED,
+            target_prom: pid,
+            resume_frame: heap.NO_HANDLE,
+        ))
+        return
+    }
+    vm.h.promises[idx].state = heap.PROM_FULFILLED
+    vm.h.promises[idx].result = value
+    let reactions = replace(mut vm.h.promises[idx].reactions, list.new())
+    for rx in reactions {
+        if rx.resume_frame != heap.NO_HANDLE {
+            enqueue(mut vm, MResumeAsync(pid, rx.resume_frame, false, value))
+        } else {
+            enqueue(mut vm, MReact(pid, true, value, rx.on_fulfill, rx.target_prom))
+        }
+    }
+}
+
+pkg fn reject_promise(mut vm: Vm, pid: u32, reason: u64) {
+    if pid == heap.NO_HANDLE {
+        return
+    }
+    let idx: u64 = int.widen(pid)
+    if vm.h.promises[idx].state != heap.PROM_PENDING {
+        return
+    }
+    let trace: List[heap.FrameSite] = if let Some((value, recorded)) = view vm.throw_trace {
+        if value == reason {
+            clone(recorded)
+        } else {
+            capture_trace(vm, 0)
+        }
+    } else {
+        capture_trace(vm, 0)
+    }
+    vm.h.promises[idx].rejection = take trace
+    vm.h.promises[idx].state = heap.PROM_REJECTED
+    vm.h.promises[idx].result = reason
+    let reactions = replace(mut vm.h.promises[idx].reactions, list.new())
+    if list.len(reactions) > 0u64 {
+        vm.h.promises[idx].handled = true
+    }
+    for rx in reactions {
+        if rx.resume_frame != heap.NO_HANDLE {
+            enqueue(mut vm, MResumeAsync(pid, rx.resume_frame, true, reason))
+        } else {
+            enqueue(mut vm, MReact(pid, false, reason, rx.on_reject, rx.target_prom))
+        }
+    }
+}
+
+pkg fn attach_promise_then(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64) -> Result[u32,
+    u64] {
+    let target = match heap.alloc_promise(mut vm.h) {
+        Ok(id) => id,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let idx: u64 = int.widen(pid)
+    vm.h.promises[idx].handled = true
+    let st = vm.h.promises[idx].state
+    if st == heap.PROM_PENDING {
+        list.push(mut vm.h.promises[idx].reactions, heap.PromReaction(on_fulfill: on_fulfill,
+            on_reject: on_reject, target_prom: target, resume_frame: heap.NO_HANDLE))
+    } else if st == heap.PROM_FULFILLED {
+        let rv = vm.h.promises[idx].result
+        enqueue(mut vm, MReact(pid, true, rv, on_fulfill, target))
+    } else {
+        let rv = vm.h.promises[idx].result
+        enqueue(mut vm, MReact(pid, false, rv, on_reject, target))
+    }
+    Ok(target)
+}
+
+// ---- Property Get / Set (with IC fast path, accessors, and builtin methods) ----
+pkg fn get_prop_by_key(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
+    if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
+        return Err_type(mut vm, string.from("Cannot read properties of null or undefined"))
+    }
+    if val.is_kind(target, val.KIND_OBJ) {
+        let oid = val.unbox_handle(target)
+        if let Some((owner, sp)) = heap.obj_find(vm.h, oid, key) {
+            if sp.kind == heap.PROP_ACCESSOR {
+                let getter = vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]
+                if is_callable(getter) {
+                    return call_value_sync(mut vm, getter, target, list.new())
+                }
+                return Ok(val.UNDEFINED)
+            }
+            return Ok(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)])
+        }
+        return lookup_builtin_prop(mut vm, target, key)
+    }
+    if val.is_kind(target, val.KIND_CLOSURE) {
+        let cid = val.unbox_handle(target)
+        if !heap.key_is_sym(key) {
+            let kname = str_js.to_utf8_string(vm.h.strs, key)
+            if kname == "prototype" {
+                let cp = vm.h.closures[int.widen(cid)].class_proto
+                if cp != heap.NO_HANDLE {
+                    return Ok(val.box_obj(val.KIND_OBJ, cp))
+                }
+            }
+            if kname == "name" {
+                let cname: String = clone(vm.h.closures[int.widen(cid)].name)
+                return alloc_str_val(mut vm, take cname)
+            }
+        }
+        let st_obj = vm.h.closures[int.widen(cid)].static_obj
+        if st_obj != heap.NO_HANDLE {
+            if let Some((owner, sp)) = heap.obj_find(vm.h, st_obj, key) {
+                if sp.kind == heap.PROP_ACCESSOR {
+                    let getter = vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]
+                    if is_callable(getter) {
+                        return call_value_sync(mut vm, getter, target, list.new())
+                    }
+                    return Ok(val.UNDEFINED)
+                }
+                return Ok(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)])
+            }
+        }
+        return lookup_builtin_prop(mut vm, target, key)
+    }
+    if val.is_kind(target, val.KIND_ARR) {
+        if !heap.key_is_sym(key) {
+            let kstr = str_js.to_utf8_string(vm.h.strs, key)
+            if kstr == "length" {
+                return Ok(val.box_i32(int.narrow(list.len(vm.h.arrs[int.widen(val.unbox_handle(
+                    target))].elems))))
+            }
+            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
+                let aid: u64 = int.widen(val.unbox_handle(target))
+                if idx < list.len(vm.h.arrs[aid].elems) {
+                    return Ok(vm.h.arrs[aid].elems[idx])
+                }
+                return Ok(val.UNDEFINED)
+            }
+        }
+        return lookup_builtin_prop(mut vm, target, key)
+    }
+    if val.is_str(target) {
+        if !heap.key_is_sym(key) {
+            let kstr = str_js.to_utf8_string(vm.h.strs, key)
+            let sid = val.unbox_str(target)
+            if kstr == "length" {
+                return Ok(val.box_i32(int.truncate(str_js.utf16_len(vm.h.strs, sid))))
+            }
+            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
+                let len: u64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+                if idx < len {
+                    let sub = str_js.slice_u16(mut vm.h.strs, sid, int.narrow(idx), int.narrow(idx +
+                        1u64))
+                    return Ok(val.box_str(sub))
+                }
+                return Ok(val.UNDEFINED)
+            }
+        }
+        return lookup_builtin_prop(mut vm, target, key)
+    }
+    lookup_builtin_prop(mut vm, target, key)
+}
+
+pkg fn set_prop_by_key(mut vm: Vm, target: u64, key: u32, value: u64) -> Result[(), u64] {
+    if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
+        return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
+    }
+    if val.is_kind(target, val.KIND_OBJ) {
+        let oid = val.unbox_handle(target)
+        // Check for inherited or own setter first
+        if let Some((owner, sp)) = heap.obj_find(vm.h, oid, key) {
+            if sp.kind == heap.PROP_ACCESSOR {
+                let slot_u: u64 = int.widen(sp.slot)
+                let setter = vm.h.objs[int.widen(owner)].slots[slot_u + 1u64]
+                if is_callable(setter) {
+                    let mut args: List[u64] = list.new()
+                    list.push(mut args, value)
+                    let _ = call_value_sync(mut vm, setter, target, take args)?
+                    return Ok(())
+                }
+                return Err_type(mut vm, string.from("Cannot set property which has only a getter"))
+            }
+        }
+        match heap.obj_set_data(mut vm.h, oid, key, value, true) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err_type(mut vm, string.from(
+                "Cannot assign to read-only property of frozen object")),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    } else if val.is_kind(target, val.KIND_CLOSURE) {
+        let cid = val.unbox_handle(target)
+        if !heap.key_is_sym(key) && str_js.to_utf8_string(vm.h.strs, key) == "prototype" &&
+            val.is_kind(value, val.KIND_OBJ) {
+            vm.h.closures[int.widen(cid)].class_proto = val.unbox_handle(value)
+            return Ok(())
+        }
+        let mut st_obj = vm.h.closures[int.widen(cid)].static_obj
+        if st_obj == heap.NO_HANDLE {
+            st_obj = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            vm.h.closures[int.widen(cid)].static_obj = st_obj
+        }
+        match heap.obj_set_data(mut vm.h, st_obj, key, value, true) {
+            Ok(_) => Ok(()),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    } else if val.is_kind(target, val.KIND_ARR) {
+        if !heap.key_is_sym(key) {
+            let kstr = str_js.to_utf8_string(vm.h.strs, key)
+            let aid: u64 = int.widen(val.unbox_handle(target))
+            if kstr == "length" {
+                let nf = to_number(mut vm, value)?
+                let new_len: u64 = int.widen(val.to_uint32(nf))
+                let cur_len = list.len(vm.h.arrs[aid].elems)
+                if new_len < cur_len {
+                    list.truncate(mut vm.h.arrs[aid].elems, new_len)
+                } else {
+                    while list.len(vm.h.arrs[aid].elems) < new_len {
+                        list.push(mut vm.h.arrs[aid].elems, val.UNDEFINED)
+                    }
+                }
+                return Ok(())
+            }
+            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
+                if idx >= 1048576u64 {
+                    return Err_range(mut vm, string.from("Array index out of bounds"))
+                }
+                if idx >= list.len(vm.h.arrs[aid].elems) {
+                    let grow = idx + 1u64 - list.len(vm.h.arrs[aid].elems)
+                    if let Error(take e) = heap.charge(mut vm.h, grow * 8u64) {
+                        return Err_range(mut vm, take e)
+                    }
+                    while list.len(vm.h.arrs[aid].elems) <= idx {
+                        list.push(mut vm.h.arrs[aid].elems, val.UNDEFINED)
+                    }
+                }
+                vm.h.arrs[aid].elems[idx] = value
+                return Ok(())
+            }
+        }
+        Ok(())
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        if !heap.key_is_sym(key) && str_js.to_utf8_string(vm.h.strs, key) == "lastIndex" {
+            let nf = to_number(mut vm, value)?
+            vm.h.regexes[int.widen(val.unbox_handle(target))].last_index = val.to_uint32(nf)
+        }
+        Ok(())
+    } else if val.is_kind(target, val.KIND_BYTES) {
+        if !heap.key_is_sym(key) {
+            let kstr = str_js.to_utf8_string(vm.h.strs, key)
+            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
+                let bid: u64 = int.widen(val.unbox_handle(target))
+                if idx < list.len(vm.h.bytes_list[bid].data) {
+                    let nf = to_number(mut vm, value)?
+                    vm.h.bytes_list[bid].data[idx] = int.truncate(val.to_int32(nf))
+                }
+            }
+        }
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+pkg fn get_elem(mut vm: Vm, target: u64, idx_val: u64) -> Result[u64, u64] {
+    // Fast integer index path for Array and Uint8Array!
+    if val.is_i32(idx_val) {
+        let i = val.unbox_i32(idx_val)
+        if i >= 0i32 {
+            let iu: u64 = int.narrow(val.widen_i64(i))
+            if val.is_kind(target, val.KIND_ARR) {
+                let aid: u64 = int.widen(val.unbox_handle(target))
+                if iu < list.len(vm.h.arrs[aid].elems) {
+                    return Ok(vm.h.arrs[aid].elems[iu])
+                }
+                return Ok(val.UNDEFINED)
+            }
+            if val.is_kind(target, val.KIND_BYTES) {
+                let bid: u64 = int.widen(val.unbox_handle(target))
+                if iu < list.len(vm.h.bytes_list[bid].data) {
+                    return Ok(val.box_i32(int.widen(vm.h.bytes_list[bid].data[iu])))
+                }
+                return Ok(val.UNDEFINED)
+            }
+            if val.is_str(target) {
+                let sid = val.unbox_str(target)
+                let len: u64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+                if iu < len {
+                    let sub = str_js.slice_u16(mut vm.h.strs, sid, int.narrow(iu), int.narrow(iu +
+                        1u64))
+                    return Ok(val.box_str(sub))
+                }
+                return Ok(val.UNDEFINED)
+            }
+        }
+    }
+    let key = to_prop_key(mut vm, idx_val)?
+    get_prop_by_key(mut vm, target, key)
+}
+
+pkg fn set_elem(mut vm: Vm, target: u64, idx_val: u64, value: u64) -> Result[(), u64] {
+    if val.is_i32(idx_val) {
+        let i = val.unbox_i32(idx_val)
+        if i >= 0i32 {
+            let iu: u64 = int.narrow(val.widen_i64(i))
+            if val.is_kind(target, val.KIND_ARR) {
+                let aid: u64 = int.widen(val.unbox_handle(target))
+                if iu >= 1048576u64 {
+                    return Err_range(mut vm, string.from("Array index out of bounds"))
+                }
+                if iu >= list.len(vm.h.arrs[aid].elems) {
+                    let grow = iu + 1u64 - list.len(vm.h.arrs[aid].elems)
+                    if let Error(take e) = heap.charge(mut vm.h, grow * 8u64) {
+                        return Err_range(mut vm, take e)
+                    }
+                    while list.len(vm.h.arrs[aid].elems) <= iu {
+                        list.push(mut vm.h.arrs[aid].elems, val.UNDEFINED)
+                    }
+                }
+                vm.h.arrs[aid].elems[iu] = value
+                return Ok(())
+            }
+            if val.is_kind(target, val.KIND_BYTES) {
+                let bid: u64 = int.widen(val.unbox_handle(target))
+                if iu < list.len(vm.h.bytes_list[bid].data) {
+                    let nf = to_number(mut vm, value)?
+                    vm.h.bytes_list[bid].data[iu] = int.truncate(val.to_int32(nf))
+                }
+                return Ok(())
+            }
+        }
+    }
+    let key = to_prop_key(mut vm, idx_val)?
+    set_prop_by_key(mut vm, target, key, value)
+}
+
+// ---- Synchronous Callback Execution (used by Array.map/filter/sort, getters, toJSON, etc.) ----
+/// Pushes a closure frame; `settle` receives its return value or exception.
+fn push_closure_frame(mut vm: Vm, cid: u32, this_val: u64, take args: List[u64], settle: u32) ->
+    Result[u64, u64] {
+    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
+    let pr_idx = cl.proto_idx
+    let base_depth = list.len(vm.frames)
+    if base_depth >= int.widen(vm.cell_limits.depth) {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
+    }
+    let new_base = if base_depth == 0u64 {
+        0u64
+    } else {
+        let top = view vm.frames[base_depth - 1u64]
+        top.base + int.widen(vm.prog.protos[int.widen(top.proto_idx)].max_regs) + 2u64
+    }
+    let need = new_base + int.widen(vm.prog.protos[int.widen(pr_idx)].max_regs) + 16u64
+    ensure_regs(mut vm, need)?
+    let mut i: u64 = 0u64
+    let pcount: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
+    while i < pcount {
+        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+        vm.regs[new_base + i] = if i < list.len(args) {
+            args[i]
+        } else {
+            val.UNDEFINED
+        }
+        i += 1u64
+    }
+    let eff_this = if vm.prog.protos[int.widen(pr_idx)].is_arrow {
+        cl.bound_this
+    } else {
+        this_val
+    }
+    let ret_slot = new_base + int.widen(vm.prog.protos[int.widen(pr_idx)].max_regs) + 1u64
+    list.push(mut vm.frames, CallFrame(
+        closure: cid,
+        proto_idx: pr_idx,
+        pc: 0u64,
+        base: new_base,
+        ret_reg: ret_slot,
+        this_val: eff_this,
+        is_ctor: false,
+        ctor_obj: val.UNDEFINED,
+        async_prom: settle,
+        gen_handle: heap.NO_HANDLE,
+        args: take args,
+        async_parents: list.new(),
+    ))
+    Ok(base_depth)
+}
+
+pkg fn call_value_sync(mut vm: Vm, fn_val: u64, this_val: u64, take args: List[u64]) -> Result[u64,
+    u64] {
+    if !is_callable(fn_val) {
+        return Err_type(mut vm, string.from("value is not a function"))
+    }
+    if val.is_kind(fn_val, val.KIND_BOUND) {
+        let b: heap.JsBound = clone(vm.h.bounds[int.widen(val.unbox_handle(fn_val))])
+        let mut merged: List[u64] = clone(b.bound_args)
+        for a in args {
+            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+            list.push(mut merged, a)
+        }
+        return call_value_sync(mut vm, b.target, b.bound_this, take merged)
+    }
+    if val.is_kind(fn_val, val.KIND_NATIVE) {
+        return invoke_native(mut vm, val.unbox_handle(fn_val), this_val, take args, false)
+    }
+    // Closure
+    let cid = val.unbox_handle(fn_val)
+    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
+    let pr_idx = cl.proto_idx
+    let is_async = vm.prog.protos[int.widen(pr_idx)].is_async
+    let is_gen = vm.prog.protos[int.widen(pr_idx)].is_generator
+    if is_gen {
+        return instantiate_generator(mut vm, cid, this_val, take args)
+    }
+    let aprom = if is_async {
+        match heap.alloc_promise(mut vm.h) {
+            Ok(p) => p,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    } else {
+        heap.NO_HANDLE
+    }
+    let base_depth = push_closure_frame(mut vm, cid, this_val, take args, aprom)?
+    match run_until_depth(mut vm, base_depth, false) {
+        Ok(rv) => if is_async {
+            Ok(val.box_obj(val.KIND_PROMISE, aprom))
+        } else {
+            Ok(rv)
+        },
+        Error(exc) => if is_async {
+            reject_promise(mut vm, aprom, exc)
+            Ok(val.box_obj(val.KIND_PROMISE, aprom))
+        } else {
+            Error(exc)
+        },
+    }
+}
+
+fn instantiate_generator(mut vm: Vm, cid: u32, this_val: u64, take args: List[u64]) -> Result[u64,
+    u64] {
+    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
+    let pr_max_regs = vm.prog.protos[int.widen(cl.proto_idx)].max_regs
+    let pr_param_count = vm.prog.protos[int.widen(cl.proto_idx)].param_count
+    let pr_is_async = vm.prog.protos[int.widen(cl.proto_idx)].is_async
+    let max_r: u64 = (int.widen(pr_max_regs) : u64) + 4u64
+    let mut regs: List[u64] = list.with_capacity(max_r)
+    list.fill(mut regs, max_r, val.UNDEFINED)
+    let pcount: u64 = int.widen(pr_param_count)
+    let mut i: u64 = 0u64
+    while i < pcount && i < list.len(args) {
+        regs[i] = args[i]
+        i += 1u64
+    }
+    let sf = heap.SavedFrame(closure: cid, proto_idx: cl.proto_idx, pc: 0u64, this_val: this_val,
+        regs: take regs, saved_upvals: list.new(), await_reg: 0u64, result_prom: heap.NO_HANDLE,
+        is_ctor: false, ctor_obj: val.UNDEFINED, async_parents: list.new())
+    let gid = match heap.alloc_gen(mut vm.h, pr_is_async, take sf) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    Ok(val.box_obj(val.KIND_GEN, gid))
+}
+
+pkg fn step_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool) -> Result[(u64, bool),
+    u64] {
+    let gidx: u64 = int.widen(gid)
+    let st = vm.h.gens[gidx].state
+    if st == heap.GEN_COMPLETED {
+        return Ok((val.UNDEFINED, true))
+    }
+    let sf: heap.SavedFrame = clone(vm.h.gens[gidx].frame)
+    vm.h.gens[gidx].state = heap.GEN_EXECUTING
+    let base_depth = list.len(vm.frames)
+    let new_base = if base_depth == 0u64 {
+        0u64
+    } else {
+        let top = view vm.frames[base_depth - 1u64]
+        top.base + int.widen(vm.prog.protos[int.widen(top.proto_idx)].max_regs) + 2u64
+    }
+    let need = new_base + list.len(sf.regs) + 8u64
+    ensure_regs(mut vm, need)?
+    let mut i: u64 = 0u64
+    while i < list.len(sf.regs) {
+        vm.regs[new_base + i] = sf.regs[i]
+        i += 1u64
+    }
+    for (reg_off, uid) in sf.saved_upvals {
+        let u_idx: u64 = int.widen(uid)
+        vm.regs[new_base + reg_off] = vm.h.upvals[u_idx].closed_val
+        vm.h.upvals[u_idx].is_open = true
+        vm.h.upvals[u_idx].stack_idx = new_base + reg_off
+        list.push(mut vm.open_upvals, uid)
+    }
+    if st == heap.GEN_SUSPENDED_YIELD {
+        vm.regs[new_base + sf.await_reg] = send_val
+    }
+    list.push(mut vm.frames, CallFrame(
+        closure: sf.closure,
+        proto_idx: sf.proto_idx,
+        pc: sf.pc,
+        base: new_base,
+        ret_reg: new_base + list.len(sf.regs) + 1u64,
+        this_val: sf.this_val,
+        is_ctor: false,
+        ctor_obj: val.UNDEFINED,
+        async_prom: heap.NO_HANDLE,
+        gen_handle: gid,
+        args: list.new(),
+        async_parents: list.new(),
+    ))
+    if is_throw {
+        match unwind_exception(mut vm, send_val, base_depth) {
+            Ok(()) => (),
+            Error(e) => {
+                vm.h.gens[gidx].state = heap.GEN_COMPLETED
+                return Error(e)
+            },
+        }
+    }
+    match run_until_depth(mut vm, base_depth, false) {
+        Ok(rv) => {
+            if vm.h.gens[gidx].state == heap.GEN_SUSPENDED_YIELD {
+                Ok((rv, false))
+            } else {
+                vm.h.gens[gidx].state = heap.GEN_COMPLETED
+                Ok((rv, true))
+            }
+        },
+        Error(exc) => {
+            vm.h.gens[gidx].state = heap.GEN_COMPLETED
+            Error(exc)
+        },
+    }
+}
+
+fn ensure_regs(mut vm: Vm, need: u64) -> Result[(), u64] {
+    if need <= list.len(vm.regs) {
+        return Ok(())
+    }
+    if need > 65536u64 {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
+    }
+    let add = need - list.len(vm.regs)
+    if let Error(_) = heap.charge(mut vm.h, add * 8) {
+        return Error(val.UNDEFINED)
+    }
+    let mut i: u64 = 0u64
+    while i < add {
+        list.push(mut vm.regs, val.UNDEFINED)
+        i += 1u64
+    }
+    Ok(())
+}
+
+// ---- Exception Unwinding ----
+fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
+    if !has_trace(vm, exc) {
+        let trace = capture_trace(vm, 0)
+        vm.throw_trace = Some((exc, take trace))
+    }
+    while list.len(vm.frames) > min_depth {
+        let fidx = list.len(vm.frames) - 1u64
+        let f: CallFrame = clone(vm.frames[fidx])
+        let cur_pc: u32 = if f.pc > 0u64 {
+            int.narrow(f.pc - 1u64)
+        } else {
+            0u32
+        }
+        // Search innermost matching TryHandler
+        let handlers: List[bc.TryHandler] = clone(vm.prog.protos[int.widen(f.proto_idx)].handlers)
+        let mut found: Option[bc.TryHandler] = None
+        for h in handlers {
+            if cur_pc >= h.try_start && cur_pc < h.try_end {
+                found = Some(h)
+                break
+            }
+        }
+        if let Some(h) = found {
+            vm.pending_exc = Some(exc)
+            if h.catch_pc != 0xffffffffu32 {
+                vm.frames[fidx].pc = int.widen(h.catch_pc)
+                return Ok(())
+            }
+            if h.finally_pc != 0xffffffffu32 {
+                vm.frames[fidx].pc = int.widen(h.finally_pc)
+                return Ok(())
+            }
+        }
+        close_upvals_from(mut vm, f.base)
+        let _ = list.pop(mut vm.frames)
+        drop_unwound_array_work(mut vm)
+        if f.async_prom != heap.NO_HANDLE {
+            reject_promise(mut vm, f.async_prom, exc)
+            if list.len(vm.frames) == min_depth {
+                return Ok(())
+            }
+        }
+    }
+    Error(exc)
+}
+
+// ---- GC root collection ----
+fn maybe_gc(mut vm: Vm, force: bool) {
+    if !force && vm.h.heap_bytes < vm.h.next_gc_at {
+        return
+    }
+    let mut roots: List[u64] = list.with_capacity(list.len(vm.regs) + 128u64)
+    for (_, gv) in vm.globals {
+        list.push(mut roots, gv)
+    }
+    let top_reg = if list.len(vm.frames) == 0u64 {
+        0u64
+    } else {
+        let tf = view vm.frames[list.len(vm.frames) - 1u64]
+        order.min(tf.base + int.widen(vm.prog.protos[int.widen(tf.proto_idx)].max_regs) + 4u64,
+            list.len(vm.regs))
+    }
+    let mut i: u64 = 0u64
+    while i < top_reg {
+        list.push(mut roots, vm.regs[i]);
+        i += 1u64
+    }
+    for f in vm.frames {
+        list.push(mut roots, f.this_val)
+        list.push(mut roots, f.ctor_obj)
+        for a in f.args {
+            list.push(mut roots, a)
+        }
+    }
+    for (_, sf) in vm.saved_frames {
+        list.push(mut roots, sf.this_val)
+        list.push(mut roots, sf.ctor_obj)
+        for r in sf.regs {
+            list.push(mut roots, r)
+        }
+    }
+    for uv in vm.h.upvals {
+        list.push(mut roots, uv.closed_val)
+    }
+    for cl in vm.h.closures {
+        list.push(mut roots, cl.bound_this)
+        if cl.class_proto != heap.NO_HANDLE {
+            list.push(mut roots, val.box_obj(val.KIND_OBJ, cl.class_proto))
+        }
+        if cl.static_obj != heap.NO_HANDLE {
+            list.push(mut roots, val.box_obj(val.KIND_OBJ, cl.static_obj))
+        }
+    }
+    for pr in vm.h.promises {
+        list.push(mut roots, pr.result)
+        for rx in pr.reactions {
+            list.push(mut roots, rx.on_fulfill)
+            list.push(mut roots, rx.on_reject)
+        }
+    }
+    for mp in vm.h.maps {
+        for me in mp.entries {
+            if me.present {
+                list.push(mut roots, me.key);
+                list.push(mut roots, me.value)
+            }
+        }
+    }
+    for st in vm.h.sets {
+        for se in st.entries {
+            if se.present {
+                list.push(mut roots, se.key)
+            }
+        }
+    }
+    for g in vm.h.gens {
+        list.push(mut roots, g.frame.this_val)
+        for r in g.frame.regs {
+            list.push(mut roots, r)
+        }
+    }
+    for na in vm.h.natives {
+        list.push(mut roots, na.bound_receiver)
+    }
+    for bd in vm.h.bounds {
+        list.push(mut roots, bd.target)
+        list.push(mut roots, bd.bound_this)
+        for ba in bd.bound_args {
+            list.push(mut roots, ba)
+        }
+    }
+    if let Some(exc) = vm.pending_exc {
+        list.push(mut roots, exc)
+    }
+    for work in vm.array_work {
+        list.push(mut roots, work.recv)
+        list.push(mut roots, work.callback)
+        list.push(mut roots, work.this_arg)
+        list.push(mut roots, work.acc)
+        for e in work.elems {
+            list.push(mut roots, e)
+        }
+        for e in work.out {
+            list.push(mut roots, e)
+        }
+    }
+    for (object_id, _) in vm.child_errors {
+        list.push(mut roots, val.box_obj(val.KIND_OBJ, object_id))
+    }
+    heap.gc_collect(mut vm.h, take roots)
+}
+
+// ---- Main Register Bytecode Dispatch Loop ----
+fn run_until_depth(mut vm: Vm, target_depth: u64, can_yield: bool) -> Result[u64, u64] {
+    loop {
+        if !finish_pending_repeat(mut vm, can_yield)? {
+            return Ok(val.UNDEFINED)
+        }
+        if can_yield && slice_ended(vm) {
+            return Ok(val.UNDEFINED)
+        }
+        match advance_array_work(mut vm) {
+            Ok(true) => continue,
+            Ok(false) => (),
+            Error(exc) => {
+                if engine_stopped(vm) {
+                    return Error(exc)
+                }
+                unwind_exception(mut vm, exc, target_depth)?
+                continue
+            },
+        }
+        if list.len(vm.frames) <= target_depth {
+            return Ok(val.UNDEFINED)
+        }
+        if can_yield && slice_ended(vm) {
+            return Ok(val.UNDEFINED)
+        }
+        take_work(mut vm, 1)?
+        if (vm.fuel & 511u64) == 0u64 {
+            maybe_gc(mut vm, false)
+        }
+        let fidx = list.len(vm.frames) - 1u64
+        let p_idx: u64 = int.widen(vm.frames[fidx].proto_idx)
+        let pc = vm.frames[fidx].pc
+        let base = vm.frames[fidx].base
+        if pc >= list.len(vm.prog.protos[p_idx].code) {
+            // Implicit return undefined
+            let f = option.unwrap(list.pop(mut vm.frames))
+            close_upvals_from(mut vm, f.base)
+            if f.async_prom != heap.NO_HANDLE {
+                resolve_promise(mut vm, f.async_prom, val.UNDEFINED)
+            }
+            if list.len(vm.frames) == target_depth {
+                return Ok(val.UNDEFINED)
+            }
+            vm.regs[f.ret_reg] = val.UNDEFINED
+            continue
+        }
+        let ins = vm.prog.protos[p_idx].code[pc]
+        vm.frames[fidx].pc = pc + 1u64
+        let op = bc.dec_op(ins)
+        let a = bc.dec_a(ins)
+        let step_res: Result[Option[u64], u64] = exec_op(mut vm, fidx, p_idx, base, ins, op, a,
+            target_depth)
+        match step_res {
+            Ok(None) => (),
+            Ok(Some(ret_v)) => return Ok(ret_v),
+            Error(exc) => {
+                if engine_stopped(vm) {
+                    return Error(exc)
+                }
+                unwind_exception(mut vm, exc, target_depth)?
+            },
+        }
+    }
+}
+
+fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
+    let k: bc.Const = clone(vm.prog.protos[p_idx].consts[cid])
+    match take k {
+        CF64(f) => Ok(val.box_num(f)),
+        CI32(n) => Ok(val.box_i32(n)),
+        CStr(take bs) => {
+            let sid = match heap.alloc_str_bytes(mut vm.h, take bs) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            Ok(val.box_str(sid))
+        },
+        CBigInt(take s) => {
+            let bi = match bigint_js.parse(s) {
+                Ok(take x) => take x,
+                Error(take e) => return Err_syntax(mut vm, take e),
+            }
+            let bid = match heap.alloc_bigint(mut vm.h, take bi) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            Ok(val.box_obj(val.KIND_BIGINT, bid))
+        },
+        CRegex(take pat, take fl) => {
+            let comp = match re_js.compile(pat, fl) {
+                Ok(take r) => take r,
+                Error(take e) => return Err_syntax(mut vm, take e),
+            }
+            let rid = match heap.alloc_regex(mut vm.h, take comp) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            Ok(val.box_obj(val.KIND_REGEX, rid))
+        },
+    }
+}
+
+fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u64,
+    target_depth: u64) -> Result[Option[u64], u64] {
+    match op {
+        0u32 => Ok(None),
+        1u32 => {
+            let v = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            vm.regs[base + a] = v
+            Ok(None)
+        },
+        2u32 => {
+            vm.regs[base + a] = val.box_i32(bc.dec_sbx(ins))
+            Ok(None)
+        },
+        3u32 => {
+            vm.regs[base + a] = val.TAG_SPEC | bc.dec_bx(ins)
+            Ok(None)
+        },
+        4u32 => {
+            vm.regs[base + a] = vm.regs[base + bc.dec_b(ins)]
+            Ok(None)
+        },
+        5u32 => {
+            vm.regs[base + a] = vm.frames[fidx].this_val
+            Ok(None)
+        },
+        79u32 => {
+            let cid: u64 = int.widen(vm.frames[fidx].closure)
+            let st_obj = vm.h.closures[cid].static_obj
+            let k_sup = intern_or_throw(mut vm, string.from("__super__"))?
+            if st_obj != heap.NO_HANDLE {
+                if let Some((o, sp)) = heap.obj_find(vm.h, st_obj, k_sup) {
+                    vm.regs[base + a] = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
+                    return Ok(None)
+                }
+            }
+            // Also check `this.constructor.__super__` for methods!
+            let tv = vm.frames[fidx].this_val
+            if val.is_kind(tv, val.KIND_OBJ) {
+                let k_ctor = intern_or_throw(mut vm, string.from("constructor"))?
+                if let Some((o, sp)) = heap.obj_find(vm.h, val.unbox_handle(tv), k_ctor) {
+                    let ctor_v = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
+                    let sup_v = get_prop_by_key(mut vm, ctor_v, k_sup)?
+                    vm.regs[base + a] = sup_v
+                    return Ok(None)
+                }
+            }
+            vm.regs[base + a] = val.UNDEFINED
+            Ok(None)
+        },
+        6u32 => {
+            let cid: u64 = int.widen(vm.frames[fidx].closure)
+            let uid = vm.h.closures[cid].upvals[bc.dec_bx(ins)]
+            let uv = vm.h.upvals[int.widen(uid)]
+            vm.regs[base + a] = if uv.is_open {
+                vm.regs[uv.stack_idx]
+            } else {
+                uv.closed_val
+            }
+            Ok(None)
+        },
+        7u32 => {
+            let cid: u64 = int.widen(vm.frames[fidx].closure)
+            let uid = vm.h.closures[cid].upvals[bc.dec_bx(ins)]
+            let v = vm.regs[base + a]
+            if vm.h.upvals[int.widen(uid)].is_open {
+                let sidx = vm.h.upvals[int.widen(uid)].stack_idx
+                vm.regs[sidx] = v
+            } else {
+                vm.h.upvals[int.widen(uid)].closed_val = v
+            }
+            Ok(None)
+        },
+        8u32 => {
+            let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
+            let sid = intern_bytes(mut vm, take kbs)?
+            let got: Option[u64] = match map.get(vm.globals, sid) {
+                Some(gv) => Some(gv),
+                None => None,
+            }
+            match got {
+                Some(gv) => {
+                    vm.regs[base + a] = gv;
+                    Ok(None)
+                },
+                None => {
+                    let mut msg = string.from("ReferenceError: ")
+                    string.push(mut msg, str_js.to_utf8_string(vm.h.strs, sid))
+                    string.push(mut msg, " is not defined")
+                    Err_ref(mut vm, take msg)
+                },
+            }
+        },
+        9u32 => exec_set_global(mut vm, p_idx, base, a, ins),
+        10u32 => exec_set_global(mut vm, p_idx, base, a, ins),
+        11u32 => {
+            let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
+            let sid = intern_bytes(mut vm, take kbs)?
+            let ts = match map.get(vm.globals, sid) {
+                Some(gv) => typeof_str(gv),
+                None => string.from("undefined"),
+            }
+            let sv = alloc_str_val(mut vm, take ts)?
+            vm.regs[base + a] = sv
+            Ok(None)
+        },
+        12u32 => {
+            close_upvals_from(mut vm, base + a)
+            Ok(None)
+        },
+        13u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            // Fast i32 + i32 path!
+            if val.is_i32(vb) && val.is_i32(vc) {
+                let s: i64 = val.widen_i64(val.unbox_i32(vb)) + val.widen_i64(val.unbox_i32(vc))
+                vm.regs[base + a] = if s >= -2147483648i64 && s <= 2147483647i64 {
+                    val.box_i32(int.narrow(s))
+                } else {
+                    val.box_f64(float.from_int(s))
+                }
+                return Ok(None)
+            }
+            if val.is_number(vb) && val.is_number(vc) {
+                vm.regs[base + a] = val.box_num(val.unbox_f64(vb) + val.unbox_f64(vc))
+                return Ok(None)
+            }
+            if val.is_str(vb) || val.is_str(vc) {
+                let sb = to_str_val(mut vm, vb)?
+                let sc = to_str_val(mut vm, vc)?
+                let before = vm.h.strs.bytes_used
+                let sid = str_js.concat(mut vm.h.strs, val.unbox_str(sb), val.unbox_str(sc))
+                let delta = vm.h.strs.bytes_used - before
+                if delta > 0u64 {
+                    if let Error(take e) = heap.charge(mut vm.h, delta) {
+                        return Err_range(mut vm, take e)
+                    }
+                }
+                vm.regs[base + a] = val.box_str(sid)
+                return Ok(None)
+            }
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let r = bigint_js.add(vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
+                    vm.h.bigints[int.widen(val.unbox_handle(vc))].value)
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            if val.is_kind(vb, val.KIND_BIGINT) || val.is_kind(vc, val.KIND_BIGINT) {
+                return Err_type(mut vm, string.from("Cannot mix BigInt and other types"))
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(nb + nc)
+            Ok(None)
+        },
+        14u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            if val.is_i32(vb) && val.is_i32(vc) {
+                let s: i64 = val.widen_i64(val.unbox_i32(vb)) - val.widen_i64(val.unbox_i32(vc))
+                vm.regs[base + a] = if s >= -2147483648i64 && s <= 2147483647i64 {
+                    val.box_i32(int.narrow(s))
+                } else {
+                    val.box_f64(float.from_int(s))
+                }
+                return Ok(None)
+            }
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let r = bigint_js.sub(vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
+                    vm.h.bigints[int.widen(val.unbox_handle(vc))].value)
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(nb - nc)
+            Ok(None)
+        },
+        15u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            if val.is_i32(vb) && val.is_i32(vc) {
+                let p: i64 = val.widen_i64(val.unbox_i32(vb)) * val.widen_i64(val.unbox_i32(vc))
+                if p == 0i64 && (val.unbox_i32(vb) < 0i32 || val.unbox_i32(vc) < 0i32) {
+                    vm.regs[base + a] = val.NEG_ZERO_BITS
+                } else if p >= -2147483648i64 && p <= 2147483647i64 {
+                    vm.regs[base + a] = val.box_i32(int.narrow(p))
+                } else {
+                    vm.regs[base + a] = val.box_f64(float.from_int(p))
+                }
+                return Ok(None)
+            }
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let r = bigint_js.mul(vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
+                    vm.h.bigints[int.widen(val.unbox_handle(vc))].value)
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(nb * nc)
+            Ok(None)
+        },
+        16u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let (take q, _) = match bigint_js.div_rem(vm.h.bigints[int.widen(val.unbox_handle(
+                    vb))].value, vm.h.bigints[int.widen(val.unbox_handle(vc))].value) {
+                    Ok(take qr) => take qr,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                let bid = match heap.alloc_bigint(mut vm.h, take q) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(nb / nc)
+            Ok(None)
+        },
+        17u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            if val.is_i32(vb) && val.is_i32(vc) {
+                let ib = val.unbox_i32(vb)
+                let ic = val.unbox_i32(vc)
+                if ic != 0i32 && !(ib == -2147483648i32 && ic == -1i32) {
+                    let r = ib % ic
+                    if r == 0i32 && ib < 0i32 {
+                        vm.regs[base + a] = val.NEG_ZERO_BITS
+                    } else {
+                        vm.regs[base + a] = val.box_i32(r)
+                    }
+                    return Ok(None)
+                }
+            }
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let (_, take r) = match bigint_js.div_rem(vm.h.bigints[int.widen(val.unbox_handle(
+                    vb))].value, vm.h.bigints[int.widen(val.unbox_handle(vc))].value) {
+                    Ok(take qr) => take qr,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(std.float.fmod(nb, nc))
+            Ok(None)
+        },
+        18u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            let vc = vm.regs[base + bc.dec_c(ins)]
+            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+                let r = match bigint_js.pow(vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
+                    vm.h.bigints[int.widen(val.unbox_handle(vc))].value) {
+                    Ok(take x) => take x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            let nc = to_number(mut vm, vc)?
+            vm.regs[base + a] = val.box_num(number_pow(nb, nc))
+            Ok(None)
+        },
+        20u32 => exec_bitwise(mut vm, op, base, a, ins),
+        21u32 => exec_bitwise(mut vm, op, base, a, ins),
+        22u32 => exec_bitwise(mut vm, op, base, a, ins),
+        23u32 => exec_bitwise(mut vm, op, base, a, ins),
+        24u32 => exec_bitwise(mut vm, op, base, a, ins),
+        25u32 => exec_bitwise(mut vm, op, base, a, ins),
+        26u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(vb, val.KIND_BIGINT) {
+                let r = bigint_js.neg(vm.h.bigints[int.widen(val.unbox_handle(vb))].value)
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            vm.regs[base + a] = val.box_num(-nb)
+            Ok(None)
+        },
+        27u32 => {
+            let nb = to_number(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            vm.regs[base + a] = val.box_num(nb)
+            Ok(None)
+        },
+        28u32 => {
+            vm.regs[base + a] = val.box_bool(!to_bool(vm, vm.regs[base + bc.dec_b(ins)]))
+            Ok(None)
+        },
+        29u32 => {
+            let vb = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(vb, val.KIND_BIGINT) {
+                let r = bigint_js.bit_not(vm.h.bigints[int.widen(val.unbox_handle(vb))].value)
+                let bid = match heap.alloc_bigint(mut vm.h, take r) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e)
+                }
+                vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+                return Ok(None)
+            }
+            let nb = to_number(mut vm, vb)?
+            vm.regs[base + a] = val.box_i32(val.to_int32(nb) ^ -1i32)
+            Ok(None)
+        },
+        30u32 => {
+            let s = typeof_str(vm.regs[base + bc.dec_b(ins)])
+            let sv = alloc_str_val(mut vm, take s)?
+            vm.regs[base + a] = sv
+            Ok(None)
+        },
+        31u32 => {
+            vm.regs[base + a] = val.UNDEFINED
+            Ok(None)
+        },
+        34u32 => {
+            vm.regs[base + a] = val.box_bool(strict_eq(vm, vm.regs[base + bc.dec_b(ins)],
+                vm.regs[base + bc.dec_c(ins)]))
+            Ok(None)
+        },
+        35u32 => {
+            vm.regs[base + a] = val.box_bool(!strict_eq(vm, vm.regs[base + bc.dec_b(ins)],
+                vm.regs[base + bc.dec_c(ins)]))
+            Ok(None)
+        },
+        32u32 => {
+            let eq = abstract_eq(mut vm, vm.regs[base + bc.dec_b(ins)], vm.regs[base + bc.dec_c(
+                ins)])?
+            vm.regs[base + a] = val.box_bool(eq)
+            Ok(None)
+        },
+        33u32 => {
+            let eq = abstract_eq(mut vm, vm.regs[base + bc.dec_b(ins)], vm.regs[base + bc.dec_c(
+                ins)])?
+            vm.regs[base + a] = val.box_bool(!eq)
+            Ok(None)
+        },
+        36u32 => exec_cmp(mut vm, op, base, a, ins),
+        37u32 => exec_cmp(mut vm, op, base, a, ins),
+        38u32 => exec_cmp(mut vm, op, base, a, ins),
+        39u32 => exec_cmp(mut vm, op, base, a, ins),
+        40u32 => {
+            let kb = vm.regs[base + bc.dec_b(ins)]
+            let target = vm.regs[base + bc.dec_c(ins)]
+            if !val.is_obj(target) {
+                return Err_type(mut vm, string.from(
+                    "Cannot use 'in' operator to search non-object"))
+            }
+            let key = to_prop_key(mut vm, kb)?
+            let found = if val.is_kind(target, val.KIND_OBJ) {
+                match heap.obj_find(vm.h, val.unbox_handle(target), key) {
+                    Some(_) => true,
+                    None => false
+                }
+            } else if val.is_kind(target, val.KIND_ARR) {
+                if !heap.key_is_sym(key) {
+                    let s = str_js.to_utf8_string(vm.h.strs, key)
+                    if s == "length" {
+                        true
+                    } else if let Ok(i) = std.int.parse_uint(s, 10u32) {
+                        i < list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+            vm.regs[base + a] = val.box_bool(found)
+            Ok(None)
+        },
+        41u32 => {
+            let lhs = vm.regs[base + bc.dec_b(ins)]
+            let rhs = vm.regs[base + bc.dec_c(ins)]
+            vm.regs[base + a] = val.box_bool(check_instanceof(vm, lhs, rhs))
+            Ok(None)
+        },
+        42u32 => {
+            let off: i64 = int.widen(bc.dec_sbx(ins))
+            let cur_i: i64 = int.narrow(vm.frames[fidx].pc)
+            vm.frames[fidx].pc = int.narrow(cur_i + off)
+            Ok(None)
+        },
+        43u32 => {
+            if !to_bool(vm, vm.regs[base + a]) {
+                let off: i64 = int.widen(bc.dec_sbx(ins))
+                let cur_i: i64 = int.narrow(vm.frames[fidx].pc)
+                vm.frames[fidx].pc = int.narrow(cur_i + off)
+            }
+            Ok(None)
+        },
+        44u32 => {
+            if to_bool(vm, vm.regs[base + a]) {
+                let off: i64 = int.widen(bc.dec_sbx(ins))
+                let cur_i: i64 = int.narrow(vm.frames[fidx].pc)
+                vm.frames[fidx].pc = int.narrow(cur_i + off)
+            }
+            Ok(None)
+        },
+        45u32 => {
+            let v = vm.regs[base + a]
+            if v == val.NULL || v == val.UNDEFINED || v == val.HOLE {
+                let off: i64 = int.widen(bc.dec_sbx(ins))
+                let cur_i: i64 = int.narrow(vm.frames[fidx].pc)
+                vm.frames[fidx].pc = int.narrow(cur_i + off)
+            }
+            Ok(None)
+        },
+        46u32 => {
+            let v = vm.regs[base + a]
+            if v != val.NULL && v != val.UNDEFINED && v != val.HOLE {
+                let off: i64 = int.widen(bc.dec_sbx(ins))
+                let cur_i: i64 = int.narrow(vm.frames[fidx].pc)
+                vm.frames[fidx].pc = int.narrow(cur_i + off)
+            }
+            Ok(None)
+        },
+        47u32 => {
+            if vm.h.heap_bytes + 128u64 > vm.h.heap_limit {
+                maybe_gc(mut vm, true)
+            }
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_OBJ, oid)
+            Ok(None)
+        },
+        48u32 => {
+            if vm.h.heap_bytes + 128u64 > vm.h.heap_limit {
+                maybe_gc(mut vm, true)
+            }
+            let aid = match heap.alloc_arr(mut vm.h, list.new()) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
+            Ok(None)
+        },
+        49u32 => {
+            let aid: u64 = int.widen(val.unbox_handle(vm.regs[base + a]))
+            let elem = vm.regs[base + bc.dec_b(ins)]
+            if let Error(take e) = heap.charge(mut vm.h, 8u64) {
+                return Err_range(mut vm, take e)
+            }
+            list.push(mut vm.h.arrs[aid].elems, elem)
+            Ok(None)
+        },
+        50u32 => {
+            let aid: u64 = int.widen(val.unbox_handle(vm.regs[base + a]))
+            let src = vm.regs[base + bc.dec_b(ins)]
+            let items = collect_iterable(mut vm, src)?
+            if let Error(take e) = heap.charge(mut vm.h, list.len(items) * 8u64) {
+                return Err_range(mut vm, take e)
+            }
+            for it in items {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                list.push(mut vm.h.arrs[aid].elems, it)
+            }
+            Ok(None)
+        },
+        51u32 => {
+            let dst_id = val.unbox_handle(vm.regs[base + a])
+            let src = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(src, val.KIND_OBJ) {
+                let sid = val.unbox_handle(src)
+                let sh = vm.h.objs[int.widen(sid)].shape
+                let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
+                for pr in props {
+                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                    if !pr.enumerable {
+                        continue
+                    }
+                    let pv = if pr.kind == heap.PROP_ACCESSOR {
+                        let g = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
+                        if is_callable(g) {
+                            call_value_sync(mut vm, g, src, list.new())?
+                        } else {
+                            val.UNDEFINED
+                        }
+                    } else {
+                        vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
+                    }
+                    if let Error(take e) = heap.obj_set_data(mut vm.h, dst_id, pr.key, pv, true) {
+                        return Err_range(mut vm, take e)
+                    }
+                }
+            }
+            Ok(None)
+        },
+        52u32 => exec_def_accessor(mut vm, false, base, a, ins),
+        53u32 => exec_def_accessor(mut vm, true, base, a, ins),
+        54u32 => {
+            let target = vm.regs[base + bc.dec_b(ins)]
+            let ic_idx = bc.dec_c(ins)
+            // Inline-cache fast path for plain objects!
+            if val.is_kind(target, val.KIND_OBJ) {
+                let oid: u64 = int.widen(val.unbox_handle(target))
+                let sh = vm.h.objs[oid].shape
+                let ic = vm.ics[p_idx][ic_idx]
+                if ic.shape == sh && ic.kind == heap.PROP_DATA {
+                    vm.regs[base + a] = vm.h.objs[oid].slots[int.widen(ic.slot)]
+                    return Ok(None)
+                }
+                let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
+                let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+                if let Some(sp) = heap.shape_lookup(vm.h, sh, key) {
+                    if sp.kind == heap.PROP_DATA {
+                        vm.ics[p_idx][ic_idx] = heap.IcSlot(shape: sh, slot: sp.slot,
+                            kind: heap.PROP_DATA)
+                        vm.regs[base + a] = vm.h.objs[oid].slots[int.widen(sp.slot)]
+                        return Ok(None)
+                    }
+                }
+                let gv = get_prop_by_key(mut vm, target, key)?
+                vm.regs[base + a] = gv
+                return Ok(None)
+            }
+            let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
+            let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+            let gv2 = get_prop_by_key(mut vm, target, key)?
+            vm.regs[base + a] = gv2
+            Ok(None)
+        },
+        55u32 => {
+            let target = vm.regs[base + a]
+            let v = vm.regs[base + bc.dec_b(ins)]
+            let ic_idx = bc.dec_c(ins)
+            if val.is_kind(target, val.KIND_OBJ) {
+                let oid: u64 = int.widen(val.unbox_handle(target))
+                let sh = vm.h.objs[oid].shape
+                let ic = vm.ics[p_idx][ic_idx]
+                if ic.shape == sh && ic.kind == heap.PROP_DATA && !vm.h.objs[oid].frozen {
+                    vm.h.objs[oid].slots[int.widen(ic.slot)] = v
+                    return Ok(None)
+                }
+            }
+            let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
+            let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+            set_prop_by_key(mut vm, target, key, v)?
+            // Populate IC if own data prop now exists
+            if val.is_kind(target, val.KIND_OBJ) {
+                let oid: u64 = int.widen(val.unbox_handle(target))
+                let sh = vm.h.objs[oid].shape
+                if let Some(sp) = heap.shape_lookup(vm.h, sh, key) {
+                    if sp.kind == heap.PROP_DATA {
+                        vm.ics[p_idx][ic_idx] = heap.IcSlot(shape: sh, slot: sp.slot,
+                            kind: heap.PROP_DATA)
+                    }
+                }
+            }
+            Ok(None)
+        },
+        56u32 => {
+            let ev = get_elem(mut vm, vm.regs[base + bc.dec_b(ins)], vm.regs[base + bc.dec_c(ins)])?
+            vm.regs[base + a] = ev
+            Ok(None)
+        },
+        57u32 => {
+            set_elem(mut vm, vm.regs[base + a], vm.regs[base + bc.dec_b(ins)], vm.regs[base +
+                bc.dec_c(ins)])?
+            Ok(None)
+        },
+        58u32 => {
+            let target = vm.regs[base + bc.dec_b(ins)]
+            let kv = vm.regs[base + bc.dec_c(ins)]
+            let key = to_prop_key(mut vm, kv)?
+            let ok = if val.is_kind(target, val.KIND_OBJ) {
+                heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
+            } else {
+                true
+            }
+            vm.regs[base + a] = val.box_bool(ok)
+            Ok(None)
+        },
+        59u32 => {
+            let target = vm.regs[base + a]
+            let proto = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(target, val.KIND_OBJ) && val.is_kind(proto, val.KIND_OBJ) {
+                vm.h.objs[int.widen(val.unbox_handle(target))].proto = val.unbox_handle(proto)
+            }
+            Ok(None)
+        },
+        60u32 => {
+            let rv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            vm.regs[base + a] = rv
+            Ok(None)
+        },
+        61u32 => {
+            let child_pid: u32 = int.narrow(bc.dec_bx(ins))
+            let uv_descs: List[bc.UpvalDesc] = clone(vm.prog.protos[int.widen(child_pid)].upvals)
+            let parent_cid: u64 = int.widen(vm.frames[fidx].closure)
+            let mut uvs: List[u32] = list.with_capacity(list.len(uv_descs))
+            for d in uv_descs {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                if d.is_local {
+                    list.push(mut uvs, capture_upval(mut vm, base + int.widen(d.index)))
+                } else {
+                    list.push(mut uvs, vm.h.closures[parent_cid].upvals[int.widen(d.index)])
+                }
+            }
+            let bthis = if vm.prog.protos[int.widen(child_pid)].is_arrow {
+                vm.frames[fidx].this_val
+            } else {
+                val.UNDEFINED
+            }
+            let cname: String = clone(vm.prog.protos[int.widen(child_pid)].name)
+            let cid = match heap.alloc_closure(mut vm.h, heap.JsClosure(
+                alive: true,
+                proto_idx: child_pid,
+                upvals: take uvs,
+                bound_this: bthis,
+                super_proto: heap.NO_HANDLE,
+                class_proto: heap.NO_HANDLE,
+                static_obj: heap.NO_HANDLE,
+                name: take cname,
+            )) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_CLOSURE, cid)
+            Ok(None)
+        },
+        62u32 => exec_call_op(mut vm, op, base, a, ins),
+        63u32 => exec_call_op(mut vm, op, base, a, ins),
+        64u32 => exec_call_op(mut vm, op, base, a, ins),
+        65u32 => exec_call_spread_op(mut vm, false, base, a, ins),
+        66u32 => exec_call_spread_op(mut vm, true, base, a, ins),
+        80u32 => {
+            let from = bc.dec_b(ins)
+            let all: List[u64] = clone(vm.frames[fidx].args)
+            let mut rest: List[u64] = list.new()
+            let mut i = from
+            while i < list.len(all) {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                list.push(mut rest, all[i]);
+                i += 1u64
+            }
+            let aid = match heap.alloc_arr(mut vm.h, take rest) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
+            Ok(None)
+        },
+        67u32 => {
+            let rv = vm.regs[base + a]
+            let f = option.unwrap(list.pop(mut vm.frames))
+            close_upvals_from(mut vm, f.base)
+            let final_v = if f.is_ctor && !val.is_obj(rv) {
+                f.ctor_obj
+            } else {
+                rv
+            }
+            if f.async_prom != heap.NO_HANDLE {
+                resolve_promise(mut vm, f.async_prom, final_v)
+            }
+            if list.len(vm.frames) == target_depth {
+                return Ok(Some(final_v))
+            }
+            if f.async_prom == heap.NO_HANDLE {
+                vm.regs[f.ret_reg] = final_v
+            }
+            Ok(None)
+        },
+        76u32 => {
+            let awaited = vm.regs[base + bc.dec_b(ins)]
+            // Fast path: non-promise or already-fulfilled promise!
+            if !val.is_kind(awaited, val.KIND_PROMISE) {
+                vm.regs[base + a] = awaited
+                return Ok(None)
+            }
+            let pid = val.unbox_handle(awaited)
+            let st = vm.h.promises[int.widen(pid)].state
+            if st == heap.PROM_FULFILLED {
+                vm.regs[base + a] = vm.h.promises[int.widen(pid)].result
+                return Ok(None)
+            }
+            if st == heap.PROM_REJECTED {
+                vm.h.promises[int.widen(pid)].handled = true
+                let reason = vm.h.promises[int.widen(pid)].result
+                use_rejection(mut vm, pid, reason)
+                return Error(reason)
+            }
+            let parents = capture_trace(vm, 1)
+            // A pending promise retains the frame's registers and asynchronous callers.
+            let f = option.unwrap(list.pop(mut vm.frames))
+            let mr_u: u64 = int.widen(vm.prog.protos[int.widen(f.proto_idx)].max_regs)
+            let max_r: u64 = mr_u + 2u64
+            let mut saved_regs: List[u64] = list.with_capacity(max_r)
+            let mut i: u64 = 0u64
+            while i < max_r {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                list.push(mut saved_regs, vm.regs[f.base + i])
+                i += 1u64
+            }
+            // Snapshot & detach any open upvalues belonging to this suspended frame so closures and
+            // async/generator resumptions share mutations cleanly across await/yield boundaries!
+            let mut saved_uvs: List[(u64, u32)] = list.new()
+            let mut keep_uvs: List[u32] = list.new()
+            for uid in vm.open_upvals {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                let u_idx: u64 = int.widen(uid)
+                if vm.h.upvals[u_idx].is_open {
+                    let sidx = vm.h.upvals[u_idx].stack_idx
+                    if sidx >= f.base && sidx < f.base + max_r {
+                        vm.h.upvals[u_idx].closed_val = vm.regs[sidx]
+                        vm.h.upvals[u_idx].is_open = false
+                        list.push(mut saved_uvs, (sidx - f.base, uid))
+                    } else {
+                        list.push(mut keep_uvs, uid)
+                    }
+                }
+            }
+            vm.open_upvals = take keep_uvs
+            let sf_idx = vm.next_saved_frame
+            vm.next_saved_frame += 1
+            map.insert(mut vm.saved_frames, sf_idx, heap.SavedFrame(
+                closure: f.closure,
+                proto_idx: f.proto_idx,
+                pc: f.pc,
+                this_val: f.this_val,
+                regs: take saved_regs,
+                saved_upvals: take saved_uvs,
+                await_reg: a,
+                result_prom: f.async_prom,
+                is_ctor: f.is_ctor,
+                ctor_obj: f.ctor_obj,
+                async_parents: take parents,
+            ))
+            vm.h.promises[int.widen(pid)].handled = true
+            list.push(mut vm.h.promises[int.widen(pid)].reactions, heap.PromReaction(
+                on_fulfill: val.UNDEFINED,
+                on_reject: val.UNDEFINED,
+                target_prom: heap.NO_HANDLE,
+                resume_frame: sf_idx,
+            ))
+            if list.len(vm.frames) == target_depth {
+                return Ok(Some(val.UNDEFINED))
+            }
+            Ok(None)
+        },
+        77u32 => {
+            let yielded = vm.regs[base + bc.dec_b(ins)]
+            let f = option.unwrap(list.pop(mut vm.frames))
+            let gid = f.gen_handle
+            if gid == heap.NO_HANDLE {
+                return Err_syntax(mut vm, string.from("yield outside generator"))
+            }
+            let mr_u: u64 = int.widen(vm.prog.protos[int.widen(f.proto_idx)].max_regs)
+            let max_r: u64 = mr_u + 2u64
+            let mut saved_regs: List[u64] = list.with_capacity(max_r)
+            let mut i: u64 = 0u64
+            while i < max_r {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                list.push(mut saved_regs, vm.regs[f.base + i]);
+                i += 1u64
+            }
+            let mut saved_uvs: List[(u64, u32)] = list.new()
+            let mut keep_uvs: List[u32] = list.new()
+            for uid in vm.open_upvals {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                let u_idx: u64 = int.widen(uid)
+                if vm.h.upvals[u_idx].is_open {
+                    let sidx = vm.h.upvals[u_idx].stack_idx
+                    if sidx >= f.base && sidx < f.base + max_r {
+                        vm.h.upvals[u_idx].closed_val = vm.regs[sidx]
+                        vm.h.upvals[u_idx].is_open = false
+                        list.push(mut saved_uvs, (sidx - f.base, uid))
+                    } else {
+                        list.push(mut keep_uvs, uid)
+                    }
+                }
+            }
+            vm.open_upvals = take keep_uvs
+            vm.h.gens[int.widen(gid)].state = heap.GEN_SUSPENDED_YIELD
+            vm.h.gens[int.widen(gid)].frame = heap.SavedFrame(
+                closure: f.closure,
+                proto_idx: f.proto_idx,
+                pc: f.pc,
+                this_val: f.this_val,
+                regs: take saved_regs,
+                saved_upvals: take saved_uvs,
+                await_reg: a,
+                result_prom: heap.NO_HANDLE,
+                is_ctor: false,
+                ctor_obj: val.UNDEFINED,
+                async_parents: list.new(),
+            )
+            Ok(Some(yielded))
+        },
+        68u32 => {
+            let src = vm.regs[base + bc.dec_b(ins)]
+            let is_async = bc.dec_c(ins) == 1u64
+            let iv = make_iterator(mut vm, src, is_async)?
+            vm.regs[base + a] = iv
+            Ok(None)
+        },
+        69u32 => {
+            let it = vm.regs[base + bc.dec_b(ins)]
+            let (v, done) = step_iterator(mut vm, it)?
+            vm.regs[base + a] = v
+            vm.regs[base + a + 1u64] = val.box_bool(done)
+            Ok(None)
+        },
+        70u32 => {
+            let obj = vm.regs[base + bc.dec_b(ins)]
+            let ks = collect_for_in_keys(mut vm, obj)?
+            let aid = match heap.alloc_arr(mut vm.h, take ks) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
+            Ok(None)
+        },
+        71u32 => {
+            let src = vm.regs[base + bc.dec_b(ins)]
+            let excl = vm.regs[base + bc.dec_c(ins)]
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            if val.is_kind(src, val.KIND_OBJ) {
+                let mut skip: Map[u32, bool] = map.new()
+                if val.is_kind(excl, val.KIND_ARR) {
+                    let es: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
+                    for ev in es {
+                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                        let k = to_prop_key(mut vm, ev)?
+                        map.insert(mut skip, k, true)
+                    }
+                }
+                let sid = val.unbox_handle(src)
+                let sh = vm.h.objs[int.widen(sid)].shape
+                let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
+                for pr in props {
+                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                    if !pr.enumerable || map.contains(skip, pr.key) {
+                        continue
+                    }
+                    let pv = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
+                    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pr.key, pv, true) {
+                        return Err_range(mut vm, take e)
+                    }
+                }
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_OBJ, oid)
+            Ok(None)
+        },
+        72u32 => {
+            let src = vm.regs[base + bc.dec_b(ins)]
+            let from = bc.dec_c(ins)
+            let all = collect_iterable(mut vm, src)?
+            let mut out: List[u64] = list.new()
+            let mut i = from
+            while i < list.len(all) {
+                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+                list.push(mut out, all[i]);
+                i += 1u64
+            }
+            let aid = match heap.alloc_arr(mut vm.h, take out) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
+            Ok(None)
+        },
+        73u32 => Error(vm.regs[base + a]),
+        74u32 => {
+            let exc = match vm.pending_exc {
+                Some(e) => e,
+                None => val.UNDEFINED
+            }
+            vm.pending_exc = None
+            vm.regs[base + a] = exc
+            Ok(None)
+        },
+        75u32 => {
+            if let Some(exc) = vm.pending_exc {
+                vm.pending_exc = None
+                return Error(exc)
+            }
+            Ok(None)
+        },
+        _ => Ok(None),
+    }
+}
+
+fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_new: bool,
+    ret_reg: u64) -> Result[(), u64] {
+    if !is_callable(fn_v) {
+        return Err_type(mut vm, string.from("value is not a function"))
+    }
+    if val.is_kind(fn_v, val.KIND_BOUND) {
+        let b: heap.JsBound = clone(vm.h.bounds[int.widen(val.unbox_handle(fn_v))])
+        let mut merged: List[u64] = clone(b.bound_args)
+        for a in args {
+            list.push(mut merged, a)
+        }
+        return dispatch_call(mut vm, b.target, if is_new {
+            this_v
+        } else {
+            b.bound_this
+        }, take merged, is_new, ret_reg)
+    }
+    if val.is_kind(fn_v, val.KIND_NATIVE) {
+        let receiver = {
+            let native = view vm.h.natives[int.widen(val.unbox_handle(fn_v))]
+            match native.id {
+                NBuiltin(bid) if bid == B_STR_REPEAT || is_array_callback(bid) => Some((bid,
+                    if native.bound_receiver == val.UNDEFINED {
+                    this_v
+                } else {
+                    native.bound_receiver
+                })),
+                _ => None,
+            }
+        }
+        match receiver {
+            Some((bid, target)) if bid == B_STR_REPEAT => {
+                let work = prepare_repeat(mut vm, target, args, ret_reg)?
+                vm.repeat = Some(take work)
+                return Ok(())
+            },
+            Some((bid, target)) if val.is_kind(target, val.KIND_ARR) => {
+                let mut work = start_array_work(mut vm, bid, target, args, ret_reg)?
+                work.depth = list.len(vm.frames)
+                list.push(mut vm.array_work, take work)
+                return Ok(())
+            },
+            _ => (),
+        }
+        let rv = invoke_native(mut vm, val.unbox_handle(fn_v), this_v, take args, is_new)?
+        vm.regs[ret_reg] = rv
+        return Ok(())
+    }
+    let cid = val.unbox_handle(fn_v)
+    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
+    let pr_idx = cl.proto_idx
+    if vm.prog.protos[int.widen(pr_idx)].is_generator {
+        let gv = instantiate_generator(mut vm, cid, this_v, take args)?
+        vm.regs[ret_reg] = gv
+        return Ok(())
+    }
+    let depth = list.len(vm.frames)
+    if depth >= int.widen(vm.cell_limits.depth) {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
+    }
+    let top_base = vm.frames[depth - 1u64].base
+    let top_proto = vm.frames[depth - 1u64].proto_idx
+    let top_max_r: u64 = int.widen(vm.prog.protos[int.widen(top_proto)].max_regs)
+    let pr_max_r: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].max_regs)
+    let new_base = top_base + top_max_r + 2u64
+    let need = new_base + pr_max_r + 16u64
+    ensure_regs(mut vm, need)?
+    let pcount: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
+    let mut i: u64 = 0u64
+    while i < pcount {
+        vm.regs[new_base + i] = if i < list.len(args) {
+            args[i]
+        } else {
+            val.UNDEFINED
+        }
+        i += 1u64
+    }
+    let mut eff_this = if vm.prog.protos[int.widen(pr_idx)].is_arrow {
+        cl.bound_this
+    } else {
+        this_v
+    }
+    let mut ctor_obj = val.UNDEFINED
+    if is_new {
+        let proto = if cl.class_proto != heap.NO_HANDLE {
+            cl.class_proto
+        } else {
+            vm.h.proto_object
+        }
+        let oid = match heap.alloc_obj(mut vm.h, proto) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e)
+        }
+        ctor_obj = val.box_obj(val.KIND_OBJ, oid)
+        eff_this = ctor_obj
+    }
+    let is_async = vm.prog.protos[int.widen(pr_idx)].is_async
+    let aprom = if is_async {
+        let p = match heap.alloc_promise(mut vm.h) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e)
+        }
+        vm.regs[ret_reg] = val.box_obj(val.KIND_PROMISE, p)
+        p
+    } else {
+        heap.NO_HANDLE
+    }
+    list.push(mut vm.frames, CallFrame(
+        closure: cid,
+        proto_idx: pr_idx,
+        pc: 0u64,
+        base: new_base,
+        ret_reg: ret_reg,
+        this_val: eff_this,
+        is_ctor: is_new,
+        ctor_obj: ctor_obj,
+        async_prom: aprom,
+        gen_handle: heap.NO_HANDLE,
+        args: take args,
+        async_parents: list.new(),
+    ))
+    Ok(())
+}
+
+fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
+    if !val.is_obj(lhs) {
+        return false
+    }
+    if val.is_kind(rhs, val.KIND_CLOSURE) {
+        let target_proto = vm.h.closures[int.widen(val.unbox_handle(rhs))].class_proto
+        if target_proto == heap.NO_HANDLE {
+            return false
+        }
+        if !val.is_kind(lhs, val.KIND_OBJ) {
+            return false
+        }
+        let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
+        let mut hops: u32 = 0u32
+        while cur != heap.NO_HANDLE && hops < 64u32 {
+            if cur == target_proto {
+                return true
+            }
+            cur = vm.h.objs[int.widen(cur)].proto
+            hops += 1u32
+        }
+        return false
+    }
+    if val.is_kind(rhs, val.KIND_NATIVE) {
+        let n = view vm.h.natives[int.widen(val.unbox_handle(rhs))]
+        if n.name == "Array" {
+            return val.is_kind(lhs, val.KIND_ARR)
+        }
+        if n.name == "Map" {
+            return val.is_kind(lhs, val.KIND_MAP)
+        }
+        if n.name == "Set" {
+            return val.is_kind(lhs, val.KIND_SET)
+        }
+        if n.name == "RegExp" {
+            return val.is_kind(lhs, val.KIND_REGEX)
+        }
+        if n.name == "Promise" {
+            return val.is_kind(lhs, val.KIND_PROMISE)
+        }
+        if n.name == "Uint8Array" {
+            return val.is_kind(lhs, val.KIND_BYTES)
+        }
+        if n.name == "Date" {
+            return val.is_kind(lhs, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(
+                lhs))].sub_kind == heap.SUB_DATE
+        }
+        if n.name == "URL" {
+            return val.is_kind(lhs, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(
+                lhs))].sub_kind == heap.SUB_URL
+        }
+        if n.name == "URLSearchParams" {
+            return val.is_kind(lhs, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(
+                lhs))].sub_kind == heap.SUB_URL_PARAMS
+        }
+        if n.name == "Error" || n.name == "TypeError" || n.name == "RangeError" || n.name ==
+            "SyntaxError" || n.name == "ReferenceError" || n.name == "ToolError" {
+            if !val.is_kind(lhs, val.KIND_OBJ) {
+                return false
+            }
+            if vm.h.objs[int.widen(val.unbox_handle(lhs))].sub_kind != heap.SUB_ERROR {
+                return false
+            }
+            if n.name == "Error" {
+                return true
+            }
+            if let Some(kn) = map.get(vm.h.strs.intern, string.into_bytes(string.from("name"))) {
+                if let Some((o, sp)) = heap.obj_find(vm.h, val.unbox_handle(lhs), heap.key_from_str(
+                    kn)) {
+                    let nv = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
+                    if val.is_str(nv) {
+                        return str_js.to_utf8_string(vm.h.strs, val.unbox_str(nv)) == n.name
+                    }
+                }
+            }
+            return false
+        }
+    }
+    false
+}
+
+// ---- Microtask Drain & Sans-IO Step Driver ----
+fn enqueue(mut vm: Vm, task: Microtask) {
+    if let Ok(()) = heap.charge(mut vm.h, 32) {
+        deque.push_back(mut vm.microtasks, task)
+    }
+}
+
+/// A plain closure reaction runs as an ordinary frame so it can yield between slices.
+fn resumable_handler(vm: Vm, handler: u64) -> bool {
+    if !val.is_kind(handler, val.KIND_CLOSURE) {
+        return false
+    }
+    let proto = view vm.prog.protos[int.widen(vm.h.closures[int.widen(val.unbox_handle(
+        handler))].proto_idx)]
+    !proto.is_async && !proto.is_generator
+}
+
+fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
+    while !slice_ended(vm) && deque.len(vm.microtasks) > 0 {
+        take_work(mut vm, 1)?
+        let task = option.unwrap(deque.pop_front(mut vm.microtasks))
+        vm.h.heap_bytes -= 32
+        match take task {
+            MReact(source, is_fulfill, value, handler, target_prom) => {
+                if !is_fulfill {
+                    use_rejection(mut vm, source, value)
+                }
+                if resumable_handler(vm, handler) {
+                    let mut args: List[u64] = list.new()
+                    list.push(mut args, value)
+                    let _ = push_closure_frame(mut vm, val.unbox_handle(handler), val.UNDEFINED,
+                        take args, target_prom)?
+                    let _ = run_until_depth(mut vm, 0u64, true)?
+                    if list.len(vm.frames) > 0 {
+                        return Ok(())
+                    }
+                } else if is_callable(handler) {
+                    let mut args: List[u64] = list.new()
+                    list.push(mut args, value)
+                    match call_value_sync(mut vm, handler, val.UNDEFINED, take args) {
+                        Ok(rv) => resolve_promise(mut vm, target_prom, rv),
+                        Error(exc) => reject_promise(mut vm, target_prom, exc),
+                    }
+                } else if is_fulfill {
+                    resolve_promise(mut vm, target_prom, value)
+                } else {
+                    reject_promise(mut vm, target_prom, value)
+                }
+            },
+            MResumeAsync(source, sf_idx, is_reject, value) => {
+                let sf = option.unwrap(map.remove(mut vm.saved_frames, sf_idx))
+                let need = list.len(sf.regs) + 8u64
+                ensure_regs(mut vm, need)?
+                let mut i: u64 = 0u64
+                while i < list.len(sf.regs) {
+                    vm.regs[i] = sf.regs[i]
+                    i += 1u64
+                }
+                for (reg_off, uid) in sf.saved_upvals {
+                    let u_idx: u64 = int.widen(uid)
+                    vm.regs[reg_off] = vm.h.upvals[u_idx].closed_val
+                    vm.h.upvals[u_idx].is_open = true
+                    vm.h.upvals[u_idx].stack_idx = reg_off
+                    list.push(mut vm.open_upvals, uid)
+                }
+                vm.regs[sf.await_reg] = value
+                list.push(mut vm.frames, CallFrame(
+                    closure: sf.closure,
+                    proto_idx: sf.proto_idx,
+                    pc: sf.pc,
+                    base: 0u64,
+                    ret_reg: 0u64,
+                    this_val: sf.this_val,
+                    is_ctor: sf.is_ctor,
+                    ctor_obj: sf.ctor_obj,
+                    async_prom: sf.result_prom,
+                    gen_handle: heap.NO_HANDLE,
+                    args: list.new(),
+                    async_parents: clone(sf.async_parents),
+                ))
+                if is_reject {
+                    use_rejection(mut vm, source, value)
+                    match unwind_exception(mut vm, value, 0u64) {
+                        Ok(()) => (),
+                        Error(exc) => {
+                            reject_promise(mut vm, sf.result_prom, exc)
+                            continue
+                        },
+                    }
+                }
+                match run_until_depth(mut vm, 0u64, true) {
+                    Ok(_) => (),
+                    Error(exc) => reject_promise(mut vm, sf.result_prom, exc),
+                }
+                if list.len(vm.frames) > 0 || root_settled(vm) {
+                    return Ok(())
+                }
+            },
+        }
+        if root_settled(vm) {
+            return Ok(())
+        }
+    }
+    Ok(())
+}
+
+fn diagnostic_string(h: heap.JsHeap, value: u64, available: u64) -> (String, bool) {
+    if val.is_str(value) {
+        let raw = str_js.raw_bytes(h.strs, val.unbox_str(value))
+        let Some(text) = string.view_utf8(raw) else {
+            return (string.from("[invalid UTF-16]"), true)
+        }
+        let (width, _) = json_text_prefix(text, available)
+        return (string.from(string.slice(text, 0, width)), width != string.byte_len(text))
+    }
+    if val.is_number(value) {
+        return (num_to_string(val.unbox_f64(value)), false)
+    }
+    if value == val.UNDEFINED {
+        return (string.from("undefined"), false)
+    }
+    if value == val.NULL {
+        return (string.from("null"), false)
+    }
+    if value == val.TRUE {
+        return (string.from("true"), false)
+    }
+    if value == val.FALSE {
+        return (string.from("false"), false)
+    }
+    (string.from("[thrown object]"), false)
+}
+
+fn own_error_field(h: heap.JsHeap, object_id: u32, label: String, fallback: u64) -> u64 {
+    let Some(key) = str_js.existing(h.strs, string.as_bytes(label)) else {
+        return fallback
+    }
+    let object = view h.objs[int.widen(object_id)]
+    let Some(prop) = heap.shape_lookup(h, object.shape, key) else {
+        return fallback
+    }
+    if prop.kind == heap.PROP_DATA {
+        object.slots[int.widen(prop.slot)]
+    } else {
+        fallback
+    }
+}
+
+fn runtime_error(mut vm: Vm, exc: u64) -> js.CellError {
+    let limit = vm.cell_limits.diagnostic_bytes
+    let mut error = js.cell_error(Runtime, "Error", "")
+    if val.is_kind(exc, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(exc))].sub_kind ==
+        heap.SUB_ERROR {
+        let oid = val.unbox_handle(exc)
+        let name = own_error_field(vm.h, oid, "name", val.UNDEFINED)
+        if val.is_str(name) {
+            let (take label, clipped) = diagnostic_string(vm.h, name, limit / 4)
+            error.name = take label
+            vm.truncation.diagnostic = clipped
+        }
+        let message = own_error_field(vm.h, oid, "message", val.UNDEFINED)
+        if message != val.UNDEFINED {
+            let (take text, clipped) = diagnostic_string(vm.h, message, limit / 2)
+            error.message = take text
+            vm.truncation.diagnostic = vm.truncation.diagnostic || clipped
+        }
+    } else {
+        let (take text, clipped) = diagnostic_string(vm.h, exc, limit / 2)
+        error.message = take text
+        vm.truncation.diagnostic = clipped
+    }
+    if let Some((value, trace)) = view vm.throw_trace {
+        if value == exc {
+            for mark in trace {
+                if let Some(frame) = render_frame(vm, mark) {
+                    list.push(mut error.stack, take frame)
+                }
+            }
+            if list.len(error.stack) != 0 {
+                error.site = Some(clone(error.stack[0].site))
+            }
+        }
+    }
+    if val.is_kind(exc, val.KIND_OBJ) {
+        let trusted = {
+            if let Some((child, span)) = map.get(vm.child_errors, val.unbox_handle(exc)) {
+                let (width, _) = json_text_prefix(child.message, limit / 2)
+                let summary = js.ChildFailure(id: child.id, name: clone(child.name),
+                    status: child.status)
+                let message = string.from(string.slice(child.message, 0, width))
+                Some((take summary, span, take message, width != string.byte_len(child.message)))
+            } else {
+                None
+            }
+        }
+        if let Some((take child, span, take message, clipped)) = take trusted {
+            error.kind = Tool
+            error.name = string.from("ToolError")
+            error.message = take message
+            error.child = Some(take child)
+            error.site = Some(js.cell_site(vm.prog.source, span))
+            vm.truncation.diagnostic = clipped
+        }
+    }
+    take error
+}
+
+fn exec_set_global(mut vm: Vm, p_idx: u64, base: u64, a: u64, ins: u32) -> Result[Option[u64],
+    u64] {
+    let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+    let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
+    let sid = intern_bytes(mut vm, take kbs)?
+    map.insert(mut vm.globals, sid, vm.regs[base + a])
+    Ok(None)
+}
+
+fn exec_bitwise(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Option[u64], u64] {
+    let vb = vm.regs[base + bc.dec_b(ins)]
+    let vc = vm.regs[base + bc.dec_c(ins)]
+    if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+        let ba: bigint_js.BigInt = clone(vm.h.bigints[int.widen(val.unbox_handle(vb))].value)
+        let bb: bigint_js.BigInt = clone(vm.h.bigints[int.widen(val.unbox_handle(vc))].value)
+        let res = match op {
+            20u32 => bigint_js.bit_and(ba, bb),
+            21u32 => bigint_js.bit_or(ba, bb),
+            22u32 => bigint_js.bit_xor(ba, bb),
+            23u32 => {
+                let sh: u64 = match bigint_js.to_i64(bb) {
+                    Some(v) if v >= 0i64 && v <= 65536i64 => int.narrow(v),
+                    _ => return Err_range(mut vm, string.from("BigInt shift out of range"))
+                }
+                bigint_js.shl(ba, sh)
+            },
+            24u32 => {
+                let sh: u64 = match bigint_js.to_i64(bb) {
+                    Some(v) if v >= 0i64 && v <= 65536i64 => int.narrow(v),
+                    _ => return Err_range(mut vm, string.from("BigInt shift out of range"))
+                }
+                bigint_js.shr(ba, sh)
+            },
+            _ => return Err_type(mut vm, string.from("BigInts have no unsigned right shift")),
+        }
+        let bid = match heap.alloc_bigint(mut vm.h, take res) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e)
+        }
+        vm.regs[base + a] = val.box_obj(val.KIND_BIGINT, bid)
+        return Ok(None)
+    }
+    let nb = to_number(mut vm, vb)?
+    let nc = to_number(mut vm, vc)?
+    let lb = val.to_int32(nb)
+    let lc = val.to_int32(nc)
+    let sh: u32 = val.to_uint32(nc) & 31u32
+    let sh_i: i32 = int.truncate(sh)
+    vm.regs[base + a] = match op {
+        20u32 => val.box_i32(lb & lc),
+        21u32 => val.box_i32(lb | lc),
+        22u32 => val.box_i32(lb ^ lc),
+        23u32 => val.box_i32(lb << sh_i),
+        24u32 => val.box_i32(lb >> sh_i),
+        _ => {
+            let ub = val.to_uint32(nb) >> sh
+            if ub <= 2147483647u32 {
+                val.box_i32(int.truncate(ub))
+            } else {
+                val.box_f64(float.from_int(ub))
+            }
+        },
+    }
+    Ok(None)
+}
+
+fn exec_cmp(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Option[u64], u64] {
+    let vb = vm.regs[base + bc.dec_b(ins)]
+    let vc = vm.regs[base + bc.dec_c(ins)]
+    let res = if val.is_i32(vb) && val.is_i32(vc) {
+        let ib = val.unbox_i32(vb)
+        let ic = val.unbox_i32(vc)
+        match op {
+            36u32 => ib < ic,
+            37u32 => ib <= ic,
+            38u32 => ib > ic,
+            _ => ib >= ic
+        }
+    } else if val.is_str(vb) && val.is_str(vc) {
+        let c = str_js.cmp(vm.h.strs, val.unbox_str(vb), val.unbox_str(vc))
+        match op {
+            36u32 => c < 0i32,
+            37u32 => c <= 0i32,
+            38u32 => c > 0i32,
+            _ => c >= 0i32
+        }
+    } else if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
+        let c = bigint_js.cmp(vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
+            vm.h.bigints[int.widen(val.unbox_handle(vc))].value)
+        match op {
+            36u32 => c < 0i32,
+            37u32 => c <= 0i32,
+            38u32 => c > 0i32,
+            _ => c >= 0i32
+        }
+    } else {
+        let nb = to_number(mut vm, vb)?
+        let nc = to_number(mut vm, vc)?
+        match op {
+            36u32 => float.lt(nb, nc),
+            37u32 => float.le(nb, nc),
+            38u32 => float.gt(nb, nc),
+            _ => float.ge(nb, nc)
+        }
+    }
+    vm.regs[base + a] = val.box_bool(res)
+    Ok(None)
+}
+
+fn exec_def_accessor(mut vm: Vm, is_setter: bool, base: u64, a: u64, ins: u32) -> Result[Option[
+    u64], u64] {
+    let target = vm.regs[base + a]
+    let kv = vm.regs[base + bc.dec_b(ins)]
+    let fn_v = vm.regs[base + bc.dec_c(ins)]
+    let key = to_prop_key(mut vm, kv)?
+    let oid = if val.is_kind(target, val.KIND_OBJ) {
+        val.unbox_handle(target)
+    } else if val.is_kind(target, val.KIND_CLOSURE) {
+        let cid = val.unbox_handle(target)
+        if vm.h.closures[int.widen(cid)].static_obj == heap.NO_HANDLE {
+            let s = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.h.closures[int.widen(cid)].static_obj = s
+        }
+        vm.h.closures[int.widen(cid)].static_obj
+    } else {
+        return Ok(None)
+    }
+    if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v) {
+        return Err_range(mut vm, take e)
+    }
+    Ok(None)
+}
+
+fn exec_call_op(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Option[u64], u64] {
+    let fn_v = vm.regs[base + a]
+    let argc = bc.dec_b(ins)
+    let is_method = op == bc.OP_CALL_METHOD
+    let is_new = op == bc.OP_NEW
+    let this_v = if is_method {
+        vm.regs[base + a + 1u64]
+    } else {
+        val.UNDEFINED
+    }
+    let arg_start = if is_method {
+        base + a + 2u64
+    } else {
+        base + a + 1u64
+    }
+    let mut args: List[u64] = list.with_capacity(argc)
+    let mut i: u64 = 0u64
+    while i < argc {
+        list.push(mut args, vm.regs[arg_start + i])
+        i += 1u64
+    }
+    dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)?
+    Ok(None)
+}
+
+fn exec_call_spread_op(mut vm: Vm, is_new: bool, base: u64, a: u64, ins: u32) -> Result[Option[u64],
+    u64] {
+    let fn_v = vm.regs[base + a]
+    let this_v = if is_new {
+        val.UNDEFINED
+    } else {
+        vm.regs[base + bc.dec_b(ins)]
+    }
+    let arr_v = vm.regs[base + bc.dec_c(ins)]
+    let args = collect_iterable(mut vm, arr_v)?
+    dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)?
+    Ok(None)
+}

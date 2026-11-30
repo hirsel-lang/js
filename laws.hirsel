@@ -1,0 +1,680 @@
+// Comprehensive conformance, differential, and law test suite for `js` (pure Hirsel JS/TS VM).
+fn eval_ok(src: String) -> String {
+    let (take value, _) = eval_ok_logs(src)
+    take value
+}
+
+fn eval_ok_logs(src: String) -> (String, List[js.Log]) {
+    let mut cell = start_cell(src, list.new(), cell_limits())
+    let outcome = finish_cell(mut cell)
+    let js.CellOutcome(value_json: take value_json, logs: take logs, error: take failure, ..) =
+        take outcome
+    match take value_json {
+        Some(take data) => (result.unwrap(string.from_utf8(take data)), take logs),
+        None => {
+            let error = option.unwrap(take failure)
+            let mut message = string.from(error.name)
+            string.push(mut message, ": ")
+            string.push(mut message, error.message)
+            fail(take message)
+        },
+    }
+}
+
+fn assert_js(src: String, expected: String) {
+    let got = eval_ok(clone(src))
+    if got != expected {
+        let mut msg = string.from("mismatch for: ")
+        string.push(mut msg, src)
+        string.push(mut msg, "\n  expected: ")
+        string.push(mut msg, expected)
+        string.push(mut msg, "\n  got:      ")
+        string.push(mut msg, got)
+        fail(take msg)
+    }
+}
+
+fn assert_js_fails(src: String, name: String) {
+    let outcome = js.evaluate(src, cell_limits())
+    let Some(error) = view outcome.error else {
+        fail("script unexpectedly succeeded")
+    }
+    if error.name != name {
+        let mut message = string.from("Expected ")
+        string.push(mut message, name)
+        string.push(mut message, ", got ")
+        string.push(mut message, error.name)
+        string.push(mut message, ": ")
+        string.push(mut message, error.message)
+        fail(take message)
+    }
+}
+
+@test
+fn law_arithmetic_math_bigint() -> Result[(), ()] {
+    assert_js(string.from("return 1 + 2 * 3"), string.from("7"))
+    assert_js(string.from("return (2147483647 + 1) === 2147483648"), string.from("true"))
+    assert_js(string.from("return 2 ** 10"), string.from("1024"))
+    assert_js(string.from("return [10 % 3, -10 % 3, (1 << 5), (-8 >> 2), (-1 >>> 0)]"), string.from(
+        "[1,-1,32,-2,4294967295]"))
+    assert_js(string.from("return [~0, ~5, 0b1010 & 0b1100, 0x10 | 0x05, 0o17 ^ 0o05]"),
+        string.from("[-1,-6,8,21,10]"))
+    assert_js(string.from(
+        "return [Number.isNaN(NaN), Number.isFinite(1/0), Number.isInteger(4.0), Number.isSafeInteger(9007199254740991)]"),
+        string.from("[true,false,true,true]"))
+    assert_js(string.from(
+        "return [Math.abs(-7), Math.floor(3.9), Math.ceil(3.1), Math.round(3.5), Math.trunc(-3.9)]"),
+        string.from("[7,3,4,4,-3]"))
+    assert_js(string.from(
+        "return [Math.min(5, 2, 9), Math.max(5, 2, 9), Math.sign(-42), Math.clz32(1), Math.imul(0xffffffff, 5)]"),
+        string.from("[2,9,-1,31,-5]"))
+    assert_js(string.from(
+        "return Math.abs(Math.log(Math.E) - 1) < 1e-12 && Math.abs(Math.log2(1024) - 10) < 1e-12 && Math.abs(Math.log10(1000) - 3) < 1e-12"),
+        string.from("true"))
+    assert_js(string.from(
+        "return Math.abs(Math.atan(1) * 4 - Math.PI) < 1e-12 && Math.abs(Math.cbrt(27) - 3) < 1e-12 && Math.abs(Math.hypot(3, 4) - 5) < 1e-12"),
+        string.from("true"))
+    // BigInt arbitrary precision
+    assert_js(string.from(
+        "const a = 9007199254740993n; const b = a * 2n + 1n; return b.toString()"), string.from(
+        "\"18014398509481987\""))
+    assert_js(string.from(
+        "return [(100n / 7n).toString(), (100n % 7n).toString(), (2n ** 64n).toString(), (1n << 40n).toString(), (255n & 15n).toString(), (-5n >> 1n).toString()]"),
+        string.from("[\"14\",\"2\",\"18446744073709551616\",\"1099511627776\",\"15\",\"-3\"]"))
+    assert_js(string.from("return [BigInt('0xff').toString(16), 10n > 5n, 10n === 10n, typeof 1n]"),
+        string.from("[\"ff\",true,true,\"bigint\"]"))
+    // Deterministic Math.random() with same seed
+    let r1 = eval_ok(string.from("return [Math.random(), Math.random()]"))
+    let r2 = eval_ok(string.from("return [Math.random(), Math.random()]"))
+    if r1 != r2 {
+        fail("Math.random not deterministic")
+    }
+    Ok(())
+}
+
+@test
+fn law_strings_utf16_templates() -> Result[(), ()] {
+    assert_js(string.from("const n = 'world'; return `hello ${n} ${1 + 2}!`"), string.from(
+        "\"hello world 3!\""))
+    assert_js(string.from(
+        "const s = '😀a'; return [s.length, s.codePointAt(0), s.charCodeAt(2), s.slice(2)]"),
+        string.from("[3,128512,97,\"a\"]"))
+    assert_js(string.from(
+        "return ['  hi  '.trim(), '  hi  '.trimStart(), '  hi  '.trimEnd(), 'ab'.repeat(3), '5'.padStart(3, '0'), '5'.padEnd(3, '.')]"),
+        string.from("[\"hi\",\"hi  \",\"  hi\",\"ababab\",\"005\",\"5..\"]"))
+    assert_js(string.from(
+        "return ['Hello'.toLowerCase(), 'Hello'.toUpperCase(), 'a,b,c'.split(','), 'foo bar foo'.replace('foo', 'baz'), 'foo bar foo'.replaceAll('foo', 'baz')]"),
+        string.from("[\"hello\",\"HELLO\",[\"a\",\"b\",\"c\"],\"baz bar foo\",\"baz bar baz\"]"))
+    assert_js(string.from(
+        "return ['abcdef'.includes('cd'), 'abcdef'.startsWith('ab'), 'abcdef'.endsWith('ef'), 'abcdef'.indexOf('de'), 'ababa'.lastIndexOf('ba'), 'abc'.at(-1)]"),
+        string.from("[true,true,true,3,3,\"c\"]"))
+    assert_js(string.from(
+        "return [String.fromCharCode(65, 66), String.fromCodePoint(128512).length]"), string.from(
+        "[\"AB\",2]"))
+    Ok(())
+}
+
+@test
+fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
+    // Hoisted function + var
+    assert_js(string.from("const r = add(2, 3); function add(a, b) { return a + b; } return r"),
+        string.from("5"))
+    assert_js(string.from("var x; const before = x; x = 7; return [before === undefined, x]"),
+        string.from("[true,7]"))
+    // Per-iteration `for (let i...)` closure capture!
+    assert_js(string.from(
+        "const fns = []; for (let i = 0; i < 5; i++) { fns.push(() => i); } return fns.map(f => f())"),
+        string.from("[0,1,2,3,4]"))
+    // Mutable closure counter
+    assert_js(string.from(
+        "function make(n) { return () => ++n; } const c = make(10); return [c(), c(), c()]"),
+        string.from("[11,12,13]"))
+    // Destructuring (array, object, nested, defaults, rest, swap)
+    assert_js(string.from(
+        "const { a, b: [x, ...rest], c = 42, ...others } = { a: 1, b: [10, 20, 30], d: 99 }; return { a, x, rest, c, others }"),
+        string.from("{\"a\":1,\"x\":10,\"rest\":[20,30],\"c\":42,\"others\":{\"d\":99}}"))
+    assert_js(string.from("let p = 1, q = 2; [p, q] = [q, p]; return [p, q]"), string.from("[2,1]"))
+    // Spread, optional chaining, nullish coalescing, logical assignment
+    assert_js(string.from(
+        "const a = [1, 2]; const b = [...a, 3]; const o = { x: 1, ...{ y: 2 } }; return [Math.max(...b), o.x + o.y]"),
+        string.from("[3,3]"))
+    assert_js(string.from(
+        "const u = null; const v = { a: { b: () => 9 } }; return [u?.a?.b === undefined, v?.a?.b?.(), u ?? 'fallback', 0 ?? 'no', '' || 'yes']"),
+        string.from("[true,9,\"fallback\",0,\"yes\"]"))
+    assert_js(string.from("let a = null; a ??= 5; a &&= 10; let b = 0; b ||= 7; return [a, b]"),
+        string.from("[10,7]"))
+    Ok(())
+}
+
+@test
+fn law_classes_typescript_accessors() -> Result[(), ()] {
+    // Classes, extends, super, static, #private, getters/setters, instanceof
+    let cls_src = string.from(
+        "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind === undefined, Animal.kind, d instanceof Dog, d instanceof Animal];")
+    assert_js(take cls_src, string.from("[\"Rex:100!Lab\",\"REX\",true,\"mammal\",true,true]"))
+    // TypeScript: interface, type, generics, enum, as, satisfies, non-null assertion
+    let ts_src = string.from(
+        "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];")
+    assert_js(take ts_src, string.from("[0,10,11,\"fast\",\"ok\"]"))
+    // Object literal getters/setters
+    assert_js(string.from(
+        "const o = { _v: 2, get v() { return this._v * 10; }, set v(x) { this._v = x + 1; } }; const a = o.v; o.v = 4; return [a, o.v]"),
+        string.from("[20,50]"))
+    Ok(())
+}
+
+@test
+fn law_control_flow_exceptions_generators_async() -> Result[(), ()] {
+    // try/catch/finally
+    assert_js(string.from(
+        "const log = []; try { log.push(1); throw new TypeError('boom'); } catch (e) { log.push(e.name + ':' + e.message); } finally { log.push(3); } return log"),
+        string.from("[1,\"TypeError:boom\",3]"))
+    assert_js(string.from(
+        "function f() { let x = 0; try { x = 1; return x; } finally { x = 2; } } return f()"),
+        string.from("1"))
+    // switch + fallthrough
+    assert_js(string.from(
+        "function sw(n) { const out = []; switch (n) { case 1: out.push('a'); case 2: out.push('b'); break; default: out.push('d'); } return out; } return [sw(1), sw(2), sw(9)]"),
+        string.from("[[\"a\",\"b\"],[\"b\"],[\"d\"]]"))
+    // labeled break & continue
+    assert_js(string.from(
+        "let sum = 0; outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 2) continue outer; if (i === 3) break outer; sum += i * 10 + j; } } return sum"),
+        string.from("63"))
+    // for..of & for..in
+    assert_js(string.from(
+        "const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); let s = 0; for (const v of [10, 20, 30]) s += v; return [ks, s]"),
+        string.from("[[\"a\",\"b\"],60]"))
+    // Generators + yield*
+    assert_js(string.from(
+        "function* inner() { yield 2; yield 3; } function* gen() { yield 1; yield* inner(); yield 4; } return [...gen()]"),
+        string.from("[1,2,3,4]"))
+    // Async/await + Promise combinators
+    assert_js(string.from(
+        "async function double(x) { return x * 2; } const xs = await Promise.all([double(1), double(2), double(3)]); return xs"),
+        string.from("[2,4,6]"))
+    assert_js(string.from(
+        "const rs = await Promise.allSettled([Promise.resolve(1), Promise.reject('no')]); return rs"),
+        string.from(
+        "[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"no\"}]"))
+    assert_js(string.from(
+        "const v = await Promise.any([Promise.reject('a'), Promise.resolve(42), Promise.resolve(99)]); return v"),
+        string.from("42"))
+    assert_js(string.from(
+        "const { promise, resolve } = Promise.withResolvers(); resolve('hi'); return await promise"),
+        string.from("\"hi\""))
+    assert_js(string.from(
+        "let f = false; const r = await Promise.resolve(7).finally(() => { f = true; }); return [r, f]"),
+        string.from("[7,true]"))
+    assert_js(string.from(
+        "async function boom() { throw new RangeError('bad'); } try { await boom(); return 'no'; } catch (e) { return e.name + ':' + e.message; }"),
+        string.from("\"RangeError:bad\""))
+    Ok(())
+}
+
+@test
+fn law_collections_json_regex_web_apis() -> Result[(), ()] {
+    // Array ES2024
+    assert_js(string.from(
+        "const a = [3, 1, 4, 1, 5]; return [a.toSorted((x, y) => x - y), a.toReversed(), a.with(0, 9), a.at(-1), a.findLast(x => x < 4), a.findLastIndex(x => x === 1), a[0]]"),
+        string.from("[[1,1,3,4,5],[5,1,4,1,3],[9,1,4,1,5],5,1,3,3]"))
+    assert_js(string.from(
+        "return [[1, [2, [3]]].flat(2), [1, 2].flatMap(x => [x, x * 10]), [1, 2, 3, 4].reduce((a, b) => a + b, 0), [1, 2, 3].toSpliced(1, 1, 9, 8)]"),
+        string.from("[[1,2,3],[1,10,2,20],10,[1,9,8,3]]"))
+    // Object & Map & Set
+    assert_js(string.from(
+        "const g = Object.groupBy([1, 2, 3, 4], x => x % 2 === 0 ? 'even' : 'odd'); return g"),
+        string.from("{\"odd\":[1,3],\"even\":[2,4]}"))
+    assert_js(string.from(
+        "const m = new Map([['a', 1], ['b', 2]]); m.set('c', 3); m.delete('a'); return [m.size, m.get('b'), m.has('a'), [...m.keys()]]"),
+        string.from("[2,2,false,[\"b\",\"c\"]]"))
+    assert_js(string.from(
+        "const s1 = new Set([1, 2, 3]); const s2 = new Set([2, 3, 4]); return [[...s1.union(s2)], [...s1.intersection(s2)], [...s1.difference(s2)]]"),
+        string.from("[[1,2,3,4],[2,3],[1]]"))
+    assert_js(string.from(
+        "const o = Object.freeze({ a: 1 }); let threw = false; try { o.a = 99; } catch (e) { threw = true; } return [Object.isFrozen(o), o.a, threw, Object.hasOwn(o, 'a')]"),
+        string.from("[true,1,true,true]"))
+    // JSON + structuredClone (with cycle!)
+    assert_js(string.from(
+        "const o = { a: 1, toJSON() { return { ok: this.a + 1 }; } }; return JSON.stringify(o)"),
+        string.from("\"{\\\"ok\\\":2}\""))
+    assert_js(string.from(
+        "const a = { x: 1 }; a.self = a; const b = structuredClone(a); b.x = 2; return [a.x, b.x, b.self === b, b.self !== a]"),
+        string.from("[1,2,true,true]"))
+    assert_js_fails(string.from("const a = {}; a.self = a; return JSON.stringify(a)"), string.from(
+        "TypeError"))
+    // RegExp: linear (std.regex) + lookahead + lookbehind + backreference!
+    assert_js(string.from(
+        "return ['abc123def'.match(/\\d+/)[0], 'a1 b2 c3'.match(/\\w\\d/g), 'foo123'.replace(/(\\w+?)(\\d+)/, '$2-$1')]"),
+        string.from("[\"123\",[\"a1\",\"b2\",\"c3\"],\"123-foo\"]"))
+    assert_js(string.from(
+        "return ['foo1 bar2'.match(/\\w+(?=2)/)[0], 'foo1 bar2'.match(/(?<=foo)\\d+/)[0], /(\\w+) \\1/.test('hi hi'), /(\\w+) \\1/.test('hi bye')]"),
+        string.from("[\"bar\",\"1\",true,false]"))
+    // Date (logical clock), URL, URLSearchParams, Uint8Array, TextEncoder/Decoder, base64, URI
+    assert_js(string.from(
+        "return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"), string.from(
+        "[1700000000000,\"2025-01-02T03:04:05.000Z\"]"))
+    assert_js(string.from(
+        "const u = new URL('https://example.com:8443/a/b?x=1&y=2'); return [u.protocol, u.hostname, u.port, u.pathname, u.searchParams.get('y')]"),
+        string.from("[\"https:\",\"example.com\",\"8443\",\"/a/b\",\"2\"]"))
+    assert_js(string.from(
+        "const enc = new TextEncoder().encode('hello'); const dec = new TextDecoder().decode(enc.slice(1, 4)); return [enc.length, dec, btoa('hi!'), atob('aGkh'), decodeURIComponent(encodeURIComponent('a b&c=1'))]"),
+        string.from("[5,\"ell\",\"aGkh\",\"hi!\",\"a b&c=1\"]"))
+    // Function call/apply/bind + console.log
+    let (v, logs) = eval_ok_logs(string.from(
+        "console.log('hi', 42); function add(a, b) { return this.k + a + b; } const b = add.bind({ k: 10 }, 5); return [add.call({ k: 1 }, 2, 3), add.apply({ k: 2 }, [3, 4]), b(7)]"))
+    if v != "[6,9,22]" {
+        fail(clone(v))
+    }
+    if list.len(logs) != 1u64 || logs[0u64].text != "hi 42" {
+        fail("console.log mismatch")
+    }
+    // Clear diagnostics for unsupported syntax
+    assert_js_fails(string.from("import x from 'y'"), string.from("SyntaxError"))
+    assert_js_fails(string.from("with (a) {}"), string.from("SyntaxError"))
+    assert_js_fails(string.from("@dec class A {}"), string.from("SyntaxError"))
+    Ok(())
+}
+
+// ---- Engine Law: REGEX-DIFF (backtracker agrees with std.regex on linear patterns) ----
+@test
+fn law_regex_diff() -> Result[(), ()] {
+    let mut cases: List[(String, String)] = list.new()
+    list.push(mut cases, (string.from("(\\w+)-(\\d+)"), string.from("abc-123 xyz-456")))
+    list.push(mut cases, (string.from("foo|bar|baz"), string.from("zzzbarqqq")))
+    list.push(mut cases, (string.from("a+b*c?"), string.from("xaaabbc")))
+    list.push(mut cases, (string.from("^hello.*world$"), string.from("hello wide world")))
+    list.push(mut cases, (string.from("[a-z]{2,4}\\d+"), string.from("123 abcd99")))
+    for (pat, text) in cases {
+        let mut c_lin = result.unwrap(re_js.compile(clone(pat), string.new()))
+        let mut fuel1: u64 = 100000u64
+        let r_lin = result.unwrap(re_js.exec(mut c_lin, clone(text), 0u64, mut fuel1))
+        // Force backtracker by appending a trivial always-true lookahead (?=)
+        let mut bt_pat: String = clone(pat)
+        string.push(mut bt_pat, "(?=)")
+        let mut c_bt = result.unwrap(re_js.compile(take bt_pat, string.new()))
+        let mut fuel2: u64 = 100000u64
+        let r_bt = result.unwrap(re_js.exec(mut c_bt, clone(text), 0u64, mut fuel2))
+        match (r_lin, r_bt) {
+            (Some(a), Some(b)) => {
+                if a.full.start != b.full.start || a.full.end != b.full.end {
+                    fail("REGEX-DIFF span mismatch")
+                }
+            },
+            (None, None) => (),
+            _ => fail("REGEX-DIFF match/nomatch mismatch"),
+        }
+    }
+    Ok(())
+}
+
+@test
+fn law_tool_delivery_and_replay() -> Result[(), ()] {
+    let mut bindings: List[String] = list.new()
+    list.push(mut bindings, string.from("fetch-id"))
+    list.push(mut bindings, string.from("echo"))
+    let source = string.from(
+        "const [id, word] = await Promise.all([tools['fetch-id'](), tools.echo({n:2})]); return {id:id.value.toString(),word,alias:typeof echo,timer:typeof setTimeout};")
+    let mut first = start_cell(source, bindings, cell_limits())
+    let first_intents = wait_for_issue(mut first)
+    if list.len(first_intents) != 2 || first_intents[0].id != 1 || first_intents[0].name !=
+        "fetch-id" || first_intents[0].args_json != b"{}" || first_intents[1].id != 2 ||
+        first_intents[1].name != "echo" || first_intents[1].args_json != b"{\"n\":2}" {
+        fail("wrong intent batch")
+    }
+    let mut replay = start_cell(source, bindings, cell_limits())
+    let replay_intents = wait_for_issue(mut replay)
+    if replay_intents[0].id != first_intents[0].id || replay_intents[0].args_json !=
+        first_intents[0].args_json || replay_intents[1].id != first_intents[1].id ||
+        replay_intents[1].args_json != first_intents[1].args_json {
+        fail("intent replay diverged")
+    }
+    check_deliveries(mut first)
+    check_deliveries(mut replay)
+    let first_result = finish_cell(mut first)
+    let replay_result = finish_cell(mut replay)
+    let expected: Bytes = clone(
+        b"{\"id\":\"9007199254740993\",\"word\":\"done\",\"alias\":\"undefined\",\"timer\":\"undefined\"}")
+    if first_result.value_json != Some(clone(expected)) || replay_result.value_json != Some(
+        take expected) || first_result.usage.steps != replay_result.usage.steps ||
+        first_result.usage.calls != 2 {
+        fail("delivery changed the result or replay usage")
+    }
+    match js.codemode_deliver(mut first, 2, Text(string.from("late")), 31) {
+        Error(Finished) => (),
+        _ => fail("finished cell accepted a delivery"),
+    }
+    let mut detached = start_cell(string.from("tools.echo({n:3}); return 9"), bindings,
+        cell_limits())
+    let ended = finish_cell(mut detached)
+    if ended.value_json != Some(clone(b"9")) || ended.usage.calls != 0 {
+        fail("an abandoned child left the completed cell")
+    }
+    Ok(())
+}
+
+fn wait_for_issue(mut cell: js.CellVm) -> List[js.Intent] {
+    loop {
+        match js.codemode_poll(mut cell, 7) {
+            Yield => (),
+            Issue(take intents) => return take intents,
+            _ => fail("expected tool intents"),
+        }
+    }
+}
+
+fn check_deliveries(mut cell: js.CellVm) {
+    match js.codemode_deliver(mut cell, 7, Text(string.from("unexpected")), 99) {
+        Error(UnknownIntent) => (),
+        _ => fail("unknown ID accepted"),
+    }
+    result.unwrap(js.codemode_deliver(mut cell, 2, Text(string.from("done")), 10))
+    match js.codemode_deliver(mut cell, 2, Text(string.from("duplicate")), 100) {
+        Error(UnknownIntent) => (),
+        _ => fail("duplicate ID accepted"),
+    }
+    match js.codemode_poll(mut cell, 2048) {
+        Waiting => (),
+        _ => fail("pending first result did not park"),
+    }
+    result.unwrap(js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")),
+        20))
+}
+
+@test
+fn law_depth_and_gc() -> Result[(), ()] {
+    let mut limits = cell_limits()
+    limits.charged_bytes = 262144
+    let mut cell = start_cell(string.from(
+        "let live = {keep:123}; for (let i = 0; i < 4000; i++) { const tmp = {a:i,b:i+1}; } return live.keep"),
+        list.new(), limits)
+    let completed = finish_cell(mut cell)
+    if completed.value_json != Some(clone(b"123")) || completed.usage.peak_bytes >
+        limits.charged_bytes {
+        fail("GC did not preserve the live object within its byte budget")
+    }
+    let recurse = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
+    let Some(error) = view recurse.error else {
+        fail("recursion exceeded the frame budget")
+    }
+    if error.limit != Some(Depth) {
+        fail("expected frame limit")
+    }
+    let mut deep = string.from("return ")
+    for _ in 0u64 .. 120u64 {
+        string.push(mut deep, "(")
+    }
+    string.push(mut deep, "1")
+    for _ in 0u64 .. 120u64 {
+        string.push(mut deep, ")")
+    }
+    match js.codemode_compile(deep, list.new(), limits) {
+        Error(refusal) => if refusal.error.limit != Some(Depth) {
+            fail("wrong parse limit")
+        },
+        Ok(_) => fail("excessively nested input compiled"),
+    }
+    Ok(())
+}
+
+// ---- Performance Benchmark Test ----
+@test
+fn law_perf_bench() -> Result[(), ()] {
+    // 1. Recursive fib(22) = 17711
+    assert_js(string.from(
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib(22)"),
+        string.from("17711"))
+    // 2. Monomorphic IC property loop (50,000 iterations)
+    assert_js(string.from(
+        "const o = { a: 1, b: 2 }; let s = 0; for (let i = 0; i < 50000; i++) { s = s + o.a + o.b; o.a = (i & 7); } return s"),
+        string.from("274994"))
+    // 3. Filter + map + reduce over 2,000 objects
+    assert_js(string.from(
+        "const xs = []; for (let i = 0; i < 2000; i++) xs.push({ id: i, ok: (i & 1) === 0, v: i * 3 }); return xs.filter(x => x.ok).map(x => x.v).reduce((a, b) => a + b, 0)"),
+        string.from("2997000"))
+    Ok(())
+}
+
+fn cell_limits() -> js.CellLimits {
+    js.CellLimits(
+        steps: 20000000,
+        charged_bytes: 4194304,
+        source_bytes: 8192,
+        depth: 64,
+        calls: 8,
+        wire_bytes: 16384,
+        result_bytes: 16384,
+        log_bytes: 8192,
+        log_count: 64,
+        diagnostic_bytes: 4096,
+        diagnostic_frames: 12,
+    )
+}
+
+fn start_cell(source: String, bindings: List[String], limits: js.CellLimits) -> js.CellVm {
+    let program = result.unwrap(js.codemode_compile(source, bindings, limits))
+    result.unwrap(js.codemode_start(take program, 42u64, 1700000000000u64))
+}
+
+fn finish_cell(mut cell: js.CellVm) -> js.CellOutcome {
+    loop {
+        match js.codemode_poll(mut cell, 2048u32) {
+            Yield => (),
+            Finished(take outcome) => return take outcome,
+            _ => fail("pure cell requested host work"),
+        }
+    }
+}
+
+@test
+fn law_codemode_metering_and_output() -> Result[(), ()] {
+    let mut limits = cell_limits()
+    limits.steps = 4096
+    let mut cell = start_cell(string.from("try { while (true) {} } catch (_) { return 99; }"),
+        list.new(), limits)
+    let stopped = finish_cell(mut cell)
+    let Some(e) = view stopped.error else {
+        fail("guest caught a hard limit")
+    }
+    if e.kind != Limit || e.limit != Some(Steps) || stopped.usage.steps != limits.steps ||
+        stopped.usage.result_bytes != 0 {
+        fail("step exhaustion did not settle the cell")
+    }
+    limits = cell_limits()
+    limits.steps = 64
+    match js.codemode_compile(string.from("let total = 0; for (const x of [1]) {}"), list.new(),
+        limits) {
+        Error(refused) => if refused.error.kind != Limit || refused.error.limit != Some(Steps) ||
+            refused.usage.steps != 64 {
+            fail("compile step exhaustion was not a typed limit")
+        },
+        Ok(_) => fail("compile ran past its step limit"),
+    }
+    limits = cell_limits()
+    limits.log_count = 2
+    limits.log_bytes = 63
+    let mut log_cell = start_cell(string.from(
+        "console.info(''); console.warn('ééééé'); console.error('discard'); throw new Error('failed');"),
+        list.new(), limits)
+    let logged = finish_cell(mut log_cell)
+    if !logged.truncation.logs || list.len(logged.logs) != 2 || logged.logs[0].level != "info" ||
+        logged.logs[0].text != "" || logged.logs[1].level != "warn" || logged.logs[1].text !=
+        "éééé" || logged.usage.log_bytes != 8 {
+        fail("encoded log budget or UTF-8 clipping was wrong")
+    }
+    let Some(log_error) = view logged.error else {
+        fail("expected guest exception")
+    }
+    if log_error.kind != Runtime || log_error.message != "failed" {
+        fail("clipping hid the guest exception")
+    }
+    limits.result_bytes = 4
+    let mut result_cell = start_cell(string.from("console.log(1); return 'abcdef'"), list.new(),
+        limits)
+    let clipped = finish_cell(mut result_cell)
+    let Some(result_error) = view clipped.error else {
+        fail("oversize JSON was returned")
+    }
+    if result_error.limit != Some(ResultBytes) || clipped.value_json != None ||
+        clipped.usage.result_bytes != 0 || list.len(clipped.logs) != 1 || clipped.logs[0].text !=
+        "1" {
+        fail("result limit published partial JSON or lost preceding console")
+    }
+    let mut working = start_cell(string.from("return 'é'.repeat(1000).length"), list.new(),
+        cell_limits())
+    let mut yields: u64 = 0
+    loop {
+        let before = js.codemode_usage(working).steps
+        let next = js.codemode_poll(mut working, 32)
+        let after = js.codemode_usage(working).steps
+        if after - before > 32 + vm.SLICE_OVERRUN {
+            let mut detail = string.from("native string construction ran past its work quantum: ")
+            string.push_u64(mut detail, after - before)
+            string.push(mut detail, " after yields ")
+            string.push_u64(mut detail, yields)
+            fail(take detail)
+        }
+        match take next {
+            Yield => {
+                yields += 1
+            },
+            Finished(result) => {
+                if result.value_json != Some(clone(b"1000")) || yields < 2 {
+                    fail("native string construction did not resume with its complete value")
+                }
+                break
+            },
+            _ => fail("pure native work requested a host operation"),
+        }
+    }
+    let mut queued = start_cell(string.from(
+        "return await Promise.resolve(0).then(() => { let n=0; for(let i=0;i<100;i++) n+=i; return n; })"),
+        list.new(), cell_limits())
+    let settled = check_slices(mut queued, 32)
+    if settled.value_json != Some(clone(b"4950")) {
+        fail("resumed Promise reaction did not settle its caller")
+    }
+    let mut iterating = start_cell(string.from(
+        "let r = 0; try { [1,2,3].forEach(x => { if (x == 2) throw new Error('stop'); r += x; }); } catch (e) { r += 10; } const sums = [0,1].map(() => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }); return [1,2,3].map(x => [x].reduce((a, b) => a + b * 2, 0)).concat(sums, [r, [3,4].findLast(x => x < 4)])"),
+        list.new(), cell_limits())
+    let iterated = check_slices(mut iterating, 32)
+    if iterated.value_json != Some(clone(b"[2,4,6,1225,1225,11,3]")) {
+        fail("array callbacks did not resume between slices")
+    }
+    Ok(())
+}
+
+fn check_slices(mut cell: js.CellVm, quantum: u32) -> js.CellOutcome {
+    loop {
+        let before = js.codemode_usage(cell).steps
+        let event = js.codemode_poll(mut cell, quantum)
+        if js.codemode_usage(cell).steps - before > (int.widen(quantum) : u64) + vm.SLICE_OVERRUN {
+            fail("Promise reaction ran past its work quantum")
+        }
+        match take event {
+            Yield => (),
+            Finished(take outcome) => return take outcome,
+            _ => fail("pure reaction requested host work"),
+        }
+    }
+}
+
+@test
+fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
+    let limits = cell_limits()
+    match js.codemode_compile(string.from("const s = 'é';\r\n\r\nreturn )"), list.new(), limits) {
+        Error(e) => {
+            let Some(site) = view e.error.site else {
+                fail("missing syntax site")
+            }
+            if e.error.kind != Syntax || site.line != 3 || site.column != 8 || site.start_byte !=
+                26 || site.end_byte != 27 || list.len(e.error.stack) != 0 {
+                fail("wrong syntax diagnostic site")
+            }
+        },
+        Ok(_) => fail("invalid JavaScript compiled"),
+    }
+    let mut bindings: List[String] = list.new()
+    list.push(mut bindings, string.from("pause"))
+    let mut cell = start_cell(string.from(
+        "async function f() { await tools.pause(); const s = 'é'; throw new RangeError(s); }\r\nawait f();"),
+        bindings, limits)
+    let intents = wait_for_issue(mut cell)
+    result.unwrap(js.codemode_deliver(mut cell, intents[0].id, Json(clone(b"null")), 100))
+    let raised = finish_cell(mut cell)
+    let Some(e) = view raised.error else {
+        fail("unhandled exception succeeded")
+    }
+    let Some(site) = view e.site else {
+        fail("missing throw site")
+    }
+    if e.kind != Runtime || e.name != "RangeError" || e.message != "é" || site.line != 1 ||
+        site.column != 59 || site.start_byte != 58 || site.end_byte != 63 || list.len(e.stack) <
+        2 || e.stack[0].function != "f" || e.stack[1].site.line != 2 {
+        fail("wrong async throw diagnostic")
+    }
+    let mut cycle_cell = start_cell(string.from("const a = {}; a.self = a; return a"), list.new(),
+        limits)
+    let circular = finish_cell(mut cycle_cell)
+    let Some(cycle_error) = view circular.error else {
+        fail("a cycle crossed the output boundary")
+    }
+    if cycle_error.kind != Serialization || circular.value_json != None {
+        fail("cycle did not produce a serialization error")
+    }
+    let mut value_cell = start_cell(string.from("return {ok:true, value:null, usage:{steps:0}}"),
+        list.new(), limits)
+    let forged = finish_cell(mut value_cell)
+    if let Some(_) = view forged.error {
+        fail("guest value was treated as an error")
+    }
+    if forged.value_json != Some(clone(b"{\"ok\":true,\"value\":null,\"usage\":{\"steps\":0}}")) ||
+        forged.usage.steps == 0 {
+        fail("guest value was confused with the cell outcome")
+    }
+    let mut child_bindings: List[String] = list.new()
+    list.push(mut child_bindings, string.from("read note"))
+    let mut rejected = start_cell(string.from("await tools['read note']({}); return null"),
+        child_bindings, limits)
+    let asked = wait_for_issue(mut rejected)
+    let rejection = js.ChildError(id: asked[0].id, name: string.from("read note"), status: Denied,
+        message: string.from("access denied"))
+    result.unwrap(js.codemode_deliver(mut rejected, asked[0].id, Rejected(take rejection), 90))
+    let denied = finish_cell(mut rejected)
+    let Some(denial) = view denied.error else {
+        fail("child denial disappeared")
+    }
+    let Some(child) = view denial.child else {
+        fail("child identity disappeared")
+    }
+    let Some(child_site) = view denial.site else {
+        fail("child call site disappeared")
+    }
+    if denial.kind != Tool || child.status != Denied || child.id != 1 || child.name !=
+        "read note" || child_site.start_byte != asked[0].site.start_byte || denial.message !=
+        "access denied" {
+        fail("child denial lost its trusted identity or original call site")
+    }
+    let spoofed = js.evaluate(string.from(
+        "const e = new Error('user text'); e.name = 'ToolError'; throw e"), limits)
+    let Some(spoof) = view spoofed.error else {
+        fail("spoofed error unexpectedly succeeded")
+    }
+    if spoof.kind != Runtime {
+        fail("guest-created error impersonated a child rejection")
+    }
+    if let Some(_) = view spoof.child {
+        fail("guest-created error acquired a child identity")
+    }
+    let unsupported = js.evaluate(string.from("return {get value() {return 7}}"), limits)
+    let Some(accessor) = view unsupported.error else {
+        fail("result serializer invoked a getter")
+    }
+    if accessor.kind != Serialization {
+        fail("unsupported result escaped as a runtime error")
+    }
+    let null_value = js.evaluate(string.from("return null"), limits)
+    if null_value.value_json != Some(clone(b"null")) {
+        fail("successful null became an error")
+    }
+    Ok(())
+}

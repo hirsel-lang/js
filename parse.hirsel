@@ -1,0 +1,1965 @@
+// Recursive-descent + Pratt parser for our converged large JS/TS subset.
+// Supports TS type-stripping, TS enum & parameter-property desugars, var/function hoisting,
+// async/await, generators, classes (#private, static, getters/setters), destructuring,
+// optional chaining, template literals, and clear LLM-oriented diagnostics on refused syntax.
+scoped type Parser {
+    meter: val.CompileMeter,
+    src: Bytes,
+    toks: List[lex.Token],
+    pos: u64,
+    exprs: List[ast.ExprNode],
+    stmts: List[ast.StmtNode],
+    pats: List[ast.PatNode],
+    fns: List[ast.FnDef],
+    classes: List[ast.ClassDef],
+    depth: u32,
+    max_depth: u32
+}
+
+fn cur(p: Parser) -> lex.Token {
+    if p.pos < list.len(p.toks) && !val.compile_refused(p.meter) {
+        clone(p.toks[p.pos])
+    } else {
+        clone(p.toks[list.len(p.toks) - 1u64])
+    }
+}
+
+fn peek_at(p: Parser, off: u64) -> lex.Token {
+    let idx = p.pos + off
+    if idx < list.len(p.toks) {
+        clone(p.toks[idx])
+    } else {
+        clone(p.toks[list.len(p.toks) - 1u64])
+    }
+}
+
+fn cur_kind(p: Parser) -> lex.TokKind {
+    clone(cur(p).kind)
+}
+
+fn cur_span(p: Parser) -> val.Span {
+    cur(p).span
+}
+
+fn advance(mut p: Parser) -> lex.Token {
+    val.compile_charge(mut p.meter, 1, 0)
+    let t = cur(p)
+    if p.pos + 1u64 < list.len(p.toks) {
+        p.pos += 1u64
+    }
+    take t
+}
+
+fn err_at(p: Parser, sp: val.Span, take msg: String) -> val.Diagnostic {
+    let (line, col) = lex.line_col(p.src, sp.start)
+    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg, span: sp, line: line,
+        col: col)
+}
+
+fn err_here(p: Parser, take msg: String) -> val.Diagnostic {
+    err_at(p, cur_span(p), take msg)
+}
+
+fn expect(mut p: Parser, want: lex.TokKind, msg: String) -> Result[val.Span, val.Diagnostic] {
+    if cur_kind(p) == want {
+        Ok(advance(mut p).span)
+    } else {
+        Error(err_here(p, clone(msg)))
+    }
+}
+
+fn eat(mut p: Parser, want: lex.TokKind) -> bool {
+    if cur_kind(p) == want {
+        let _ = advance(mut p)
+        true
+    } else {
+        false
+    }
+}
+
+fn eat_semi(mut p: Parser) {
+    let _ = eat(mut p, Semi)
+}
+
+fn add_expr(mut p: Parser, take kind: ast.ExprKind, span: val.Span) -> u32 {
+    val.compile_charge(mut p.meter, 1, bytes[ast.ExprNode])
+    let id: u32 = int.narrow(list.len(p.exprs))
+    list.push(mut p.exprs, ast.ExprNode(kind: take kind, span: span))
+    id
+}
+
+fn add_stmt(mut p: Parser, take kind: ast.StmtKind, span: val.Span) -> u32 {
+    val.compile_charge(mut p.meter, 1, bytes[ast.StmtNode])
+    let id: u32 = int.narrow(list.len(p.stmts))
+    list.push(mut p.stmts, ast.StmtNode(kind: take kind, span: span))
+    id
+}
+
+fn add_pat(mut p: Parser, take kind: ast.PatKind, span: val.Span) -> u32 {
+    val.compile_charge(mut p.meter, 1, bytes[ast.PatNode])
+    let id: u32 = int.narrow(list.len(p.pats))
+    list.push(mut p.pats, ast.PatNode(kind: take kind, span: span))
+    id
+}
+
+fn add_fn(mut p: Parser, take f: ast.FnDef) -> u32 {
+    val.compile_charge(mut p.meter, 1, bytes[ast.FnDef])
+    let id: u32 = int.narrow(list.len(p.fns))
+    list.push(mut p.fns, take f)
+    id
+}
+
+fn add_class(mut p: Parser, take c: ast.ClassDef) -> u32 {
+    val.compile_charge(mut p.meter, 1, bytes[ast.ClassDef])
+    let id: u32 = int.narrow(list.len(p.classes))
+    list.push(mut p.classes, take c)
+    id
+}
+
+fn enter(mut p: Parser) -> Result[(), val.Diagnostic] {
+    if p.depth >= p.max_depth {
+        val.refuse_compile(mut p.meter, Depth)
+        return Error(err_here(p, string.from("nesting depth exhausted")))
+    }
+    p.depth += 1u32
+    Ok(())
+}
+
+// Contextual identifier names (TS & soft keywords allowed as normal JS identifiers).
+fn as_ident(k: lex.TokKind) -> Option[String] {
+    match k {
+        Ident(s) => Some(clone(s)),
+        KwType => Some(string.from("type")),
+        KwInterface => Some(string.from("interface")),
+        KwAs => Some(string.from("as")),
+        KwSatisfies => Some(string.from("satisfies")),
+        KwReadonly => Some(string.from("readonly")),
+        KwPublic => Some(string.from("public")),
+        KwPrivate => Some(string.from("private")),
+        KwProtected => Some(string.from("protected")),
+        KwImplements => Some(string.from("implements")),
+        KwDeclare => Some(string.from("declare")),
+        KwAbstract => Some(string.from("abstract")),
+        KwFrom => Some(string.from("from")),
+        KwOf => Some(string.from("of")),
+        KwGet => Some(string.from("get")),
+        KwSet => Some(string.from("set")),
+        KwAsync => Some(string.from("async")),
+        KwStatic => Some(string.from("static")),
+        KwNamespace => Some(string.from("namespace")),
+        _ => None,
+    }
+}
+
+// Property names allow ANY keyword as well (e.g. `obj.default`, `obj.return`, `obj.in`).
+fn as_prop_name(k: lex.TokKind) -> Option[String] {
+    if let Some(take s) = as_ident(clone(k)) {
+        return Some(take s)
+    }
+    match k {
+        KwLet => Some(string.from("let")),
+        KwConst => Some(string.from("const")),
+        KwVar => Some(string.from("var")),
+        KwFunction => Some(string.from("function")),
+        KwReturn => Some(string.from("return")),
+        KwIf => Some(string.from("if")),
+        KwElse => Some(string.from("else")),
+        KwWhile => Some(string.from("while")),
+        KwDo => Some(string.from("do")),
+        KwFor => Some(string.from("for")),
+        KwIn => Some(string.from("in")),
+        KwBreak => Some(string.from("break")),
+        KwContinue => Some(string.from("continue")),
+        KwSwitch => Some(string.from("switch")),
+        KwCase => Some(string.from("case")),
+        KwDefault => Some(string.from("default")),
+        KwTry => Some(string.from("try")),
+        KwCatch => Some(string.from("catch")),
+        KwFinally => Some(string.from("finally")),
+        KwThrow => Some(string.from("throw")),
+        KwNew => Some(string.from("new")),
+        KwThis => Some(string.from("this")),
+        KwSuper => Some(string.from("super")),
+        KwClass => Some(string.from("class")),
+        KwExtends => Some(string.from("extends")),
+        KwAwait => Some(string.from("await")),
+        KwYield => Some(string.from("yield")),
+        KwTypeof => Some(string.from("typeof")),
+        KwVoid => Some(string.from("void")),
+        KwDelete => Some(string.from("delete")),
+        KwInstanceof => Some(string.from("instanceof")),
+        KwTrue => Some(string.from("true")),
+        KwFalse => Some(string.from("false")),
+        KwNull => Some(string.from("null")),
+        KwEnum => Some(string.from("enum")),
+        KwImport => Some(string.from("import")),
+        KwExport => Some(string.from("export")),
+        KwWith => Some(string.from("with")),
+        _ => None,
+    }
+}
+
+// ---- TypeScript type-annotation skipping ----
+fn skip_ts_type_params(mut p: Parser) -> bool {
+    if cur_kind(p) != Lt {
+        return false
+    }
+    let save = p.pos
+    let _ = advance(mut p)
+    let mut angle: u32 = 1u32
+    let mut paren: u32 = 0u32
+    let mut brace: u32 = 0u32
+    let mut bracket: u32 = 0u32
+    while angle > 0u32 {
+        match cur_kind(p) {
+            Eof => {
+                p.pos = save;
+                return false
+            },
+            Semi => {
+                p.pos = save;
+                return false
+            },
+            Lt => {
+                angle += 1u32;
+                let _ = advance(mut p)
+            },
+            Gt => {
+                if paren == 0u32 && brace == 0u32 && bracket == 0u32 {
+                    angle -= 1u32
+                }
+                let _ = advance(mut p)
+            },
+            GtGt => {
+                if paren == 0u32 && brace == 0u32 && bracket == 0u32 {
+                    if angle >= 2u32 {
+                        angle -= 2u32
+                    } else {
+                        p.pos = save;
+                        return false
+                    }
+                }
+                let _ = advance(mut p)
+            },
+            LParen => {
+                paren += 1u32;
+                let _ = advance(mut p)
+            },
+            RParen => {
+                if paren > 0u32 {
+                    paren -= 1u32
+                } else {
+                    p.pos = save;
+                    return false
+                };
+                let _ = advance(mut p)
+            },
+            LBrace => {
+                brace += 1u32;
+                let _ = advance(mut p)
+            },
+            RBrace => {
+                if brace > 0u32 {
+                    brace -= 1u32
+                } else {
+                    p.pos = save;
+                    return false
+                };
+                let _ = advance(mut p)
+            },
+            LBracket => {
+                bracket += 1u32;
+                let _ = advance(mut p)
+            },
+            RBracket => {
+                if bracket > 0u32 {
+                    bracket -= 1u32
+                } else {
+                    p.pos = save;
+                    return false
+                };
+                let _ = advance(mut p)
+            },
+            _ => {
+                let _ = advance(mut p)
+            },
+        }
+    }
+    true
+}
+
+// Skip a TS type expression starting after `:`, `as`, `satisfies`, `=`.
+fn skip_ts_type(mut p: Parser) -> Result[(), val.Diagnostic] {
+    enter(mut p)?
+    skip_ts_type_inner(mut p, 0u32)
+    p.depth -= 1u32
+    Ok(())
+}
+
+fn skip_ts_type_inner(mut p: Parser, min_nest: u32) {
+    let mut paren: u32 = 0u32
+    let mut brace: u32 = 0u32
+    let mut bracket: u32 = 0u32
+    let mut angle: u32 = 0u32
+    let _ = min_nest
+    // Consume leading `|` or `&`
+    if cur_kind(p) == Pipe || cur_kind(p) == Amp {
+        let _ = advance(mut p)
+    }
+    let mut expect_atom = true
+    loop {
+        let k = cur_kind(p)
+        if paren == 0u32 && brace == 0u32 && bracket == 0u32 && angle == 0u32 {
+            if k == Eof || k == Semi || k == Comma || k == RParen || k == RBracket || k == RBrace ||
+                k == Eq {
+                break
+            }
+            if (k == KwOf || k == KwIn || k == LBrace) && !expect_atom {
+                break
+            }
+            if !expect_atom && cur(p).line_before {
+                if k != Pipe && k != Amp && k != Question && k != Colon && k != LBracket && k !=
+                    Dot && k != Lt {
+                    break
+                }
+            }
+        }
+        match k {
+            Eof => break,
+            LParen => {
+                paren += 1u32;
+                let _ = advance(mut p);
+                expect_atom = true
+            },
+            RParen => {
+                if paren > 0u32 {
+                    paren -= 1u32
+                };
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            LBrace => {
+                brace += 1u32;
+                let _ = advance(mut p);
+                expect_atom = true
+            },
+            RBrace => {
+                if brace > 0u32 {
+                    brace -= 1u32
+                };
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            LBracket => {
+                bracket += 1u32;
+                let _ = advance(mut p);
+                expect_atom = true
+            },
+            RBracket => {
+                if bracket > 0u32 {
+                    bracket -= 1u32
+                };
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            Lt => {
+                angle += 1u32;
+                let _ = advance(mut p);
+                expect_atom = true
+            },
+            Gt => {
+                if angle > 0u32 {
+                    angle -= 1u32
+                };
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            GtGt => {
+                if angle >= 2u32 {
+                    angle -= 2u32
+                } else {
+                    angle = 0u32
+                }
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            GtGtGt => {
+                if angle >= 3u32 {
+                    angle -= 3u32
+                } else {
+                    angle = 0u32
+                }
+                let _ = advance(mut p);
+                expect_atom = false
+            },
+            _ => {
+                if k == Pipe || k == Amp || k == Arrow || k == Question || k == Colon || k ==
+                    KwExtends || k == KwAs || k == KwReadonly || k == KwTypeof {
+                    let _ = advance(mut p);
+                    expect_atom = true
+                } else if !expect_atom && paren == 0u32 && brace == 0u32 && bracket == 0u32 &&
+                    angle == 0u32 {
+                    match k {
+                        Dot => {
+                            let _ = advance(mut p);
+                            expect_atom = true
+                        },
+                        KwExtends => {
+                            let _ = advance(mut p);
+                            expect_atom = true
+                        },
+                        Ident(s) if s == "is" => {
+                            let _ = advance(mut p);
+                            expect_atom = true
+                        },
+                        _ => break,
+                    }
+                } else {
+                    let _ = advance(mut p)
+                    expect_atom = false
+                }
+            },
+        }
+    }
+}
+
+fn skip_balanced_braces(mut p: Parser) -> Result[(), val.Diagnostic] {
+    let _ = expect(mut p, LBrace, string.from("expected '{'"))?
+    let mut depth: u32 = 1u32
+    while depth > 0u32 {
+        match cur_kind(p) {
+            Eof => return Error(err_here(p, string.from("unclosed '{'"))),
+            LBrace => {
+                depth += 1u32;
+                let _ = advance(mut p)
+            },
+            RBrace => {
+                depth -= 1u32;
+                let _ = advance(mut p)
+            },
+            _ => {
+                let _ = advance(mut p)
+            },
+        }
+    }
+    Ok(())
+}
+
+// ---- Entry point ----
+pkg fn parse(source: String, mut meter: val.CompileMeter, max_depth: u32) -> Result[ast.Ast,
+    val.Diagnostic] {
+    let toks = lex.tokenize(source, mut meter)?
+    let token_bytes = list.len(toks) * bytes[lex.Token]
+    val.compile_charge(mut meter, 0, string.byte_len(source))
+    let mut p = Parser(
+        meter: meter,
+        src: clone(string.as_bytes(source)),
+        toks: take toks,
+        pos: 0u64,
+        exprs: list.new(),
+        stmts: list.new(),
+        pats: list.new(),
+        fns: list.new(),
+        classes: list.new(),
+        depth: 0u32,
+        max_depth: max_depth,
+    )
+    let parsed = parse_body(mut p)
+    meter = p.meter
+    let body = parsed?
+    val.compile_refund(mut meter, token_bytes)
+    let Parser(src: take p_src, exprs: take p_exprs, stmts: take p_stmts, pats: take p_pats,
+        fns: take p_fns, classes: take p_classes, ..) = take p
+    Ok(ast.Ast(source: take p_src, exprs: take p_exprs, stmts: take p_stmts, pats: take p_pats,
+        fns: take p_fns, classes: take p_classes, body: take body))
+}
+
+fn parse_body(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
+    let mut body: List[u32] = list.new()
+    while cur_kind(p) != Eof {
+        let s = parse_stmt(mut p)?
+        val.compile_charge(mut p.meter, 0, bytes[u32])
+        list.push(mut body, s)
+    }
+    Ok(take body)
+}
+
+// ---- Statements ----
+fn parse_stmt(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    enter(mut p)?
+    let res = parse_stmt_inner(mut p)
+    p.depth -= 1u32
+    take res
+}
+
+fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    match cur_kind(p) {
+        Semi => {
+            let _ = advance(mut p)
+            Ok(add_stmt(mut p, SEmpty, sp))
+        },
+        At => Error(err_here(p, string.from(
+            "TypeScript decorators (@...) are not supported; wrap the function or class directly"))),
+        KwWith => Error(err_here(p, string.from(
+            "'with' statements are not supported; use destructuring instead"))),
+        KwImport => Error(err_here(p, string.from(
+            "'import' declarations are not supported; tools and builtins are available directly as globals"))),
+        KwNamespace => Error(err_here(p, string.from(
+            "TypeScript 'namespace' is not supported; use a plain object literal instead"))),
+        KwExport => {
+            // Strip `export` / `export default` gracefully if a model writes it in a snippet
+            let _ = advance(mut p)
+            let _ = eat(mut p, KwDefault)
+            parse_stmt(mut p)
+        },
+        KwDeclare => {
+            // Skip ambient TS `declare ...` statement
+            let _ = advance(mut p)
+            skip_ts_decl(mut p, sp)
+        },
+        KwInterface => {
+            // `interface Foo ... { ... }` (only if followed by identifier)
+            if let Some(_) = as_ident(peek_at(p, 1u64).kind) {
+                let _ = advance(mut p)
+                let _ = advance(mut p)
+                let _ = skip_ts_type_params(mut p)
+                while cur_kind(p) != LBrace && cur_kind(p) != Eof {
+                    let _ = advance(mut p)
+                }
+                skip_balanced_braces(mut p)?
+                return Ok(add_stmt(mut p, SEmpty, sp))
+            }
+            parse_expr_stmt(mut p)
+        },
+        KwType => {
+            // `type Foo<T> = ...` (only when followed by ident + `<` or `=`)
+            let next1 = peek_at(p, 1u64)
+            let next2 = peek_at(p, 2u64)
+            if !next1.line_before && as_ident(next1.kind) != None && (next2.kind == Eq ||
+                next2.kind == Lt) {
+                let _ = advance(mut p)
+                let _ = advance(mut p)
+                let _ = skip_ts_type_params(mut p)
+                let _ = expect(mut p, Eq, string.from("expected '=' in type alias"))?
+                skip_ts_type(mut p)?
+                eat_semi(mut p)
+                return Ok(add_stmt(mut p, SEmpty, sp))
+            }
+            parse_expr_stmt(mut p)
+        },
+        KwEnum => parse_ts_enum(mut p, false),
+        KwConst => {
+            if peek_at(p, 1u64).kind == KwEnum {
+                let _ = advance(mut p)
+                return parse_ts_enum(mut p, true)
+            }
+            let items = parse_var_decl(mut p, VConst)?
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SVar(VConst, take items), sp))
+        },
+        KwLet => {
+            let items = parse_var_decl(mut p, VLet)?
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SVar(VLet, take items), sp))
+        },
+        KwVar => {
+            let items = parse_var_decl(mut p, VVar)?
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SVar(VVar, take items), sp))
+        },
+        LBrace => parse_block(mut p),
+        KwFunction => {
+            let fidx = parse_fn(mut p, false, true)?
+            Ok(add_stmt(mut p, SFn(fidx), sp))
+        },
+        KwAsync => {
+            if peek_at(p, 1u64).kind == KwFunction && !peek_at(p, 1u64).line_before {
+                let _ = advance(mut p)
+                let fidx = parse_fn(mut p, true, true)?
+                return Ok(add_stmt(mut p, SFn(fidx), sp))
+            }
+            parse_expr_stmt(mut p)
+        },
+        KwAbstract => {
+            if peek_at(p, 1u64).kind == KwClass {
+                let _ = advance(mut p)
+                let cidx = parse_class(mut p, true)?
+                return Ok(add_stmt(mut p, SClass(cidx), sp))
+            }
+            parse_expr_stmt(mut p)
+        },
+        KwClass => {
+            let cidx = parse_class(mut p, true)?
+            Ok(add_stmt(mut p, SClass(cidx), sp))
+        },
+        KwIf => parse_if(mut p),
+        KwWhile => parse_while(mut p),
+        KwDo => parse_do_while(mut p),
+        KwFor => parse_for(mut p),
+        KwSwitch => parse_switch(mut p),
+        KwTry => parse_try(mut p),
+        KwReturn => {
+            let _ = advance(mut p)
+            let val_expr: Option[u32] = if cur_kind(p) == Semi || cur_kind(p) == RBrace || cur_kind(
+                p) == Eof || cur(p).line_before {
+                None
+            } else {
+                Some(parse_expr(mut p)?)
+            }
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SReturn(val_expr), sp))
+        },
+        KwThrow => {
+            let _ = advance(mut p)
+            if cur(p).line_before {
+                return Error(err_here(p, string.from("illegal newline after throw")))
+            }
+            let e = parse_expr(mut p)?
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SThrow(e), sp))
+        },
+        KwBreak => {
+            let _ = advance(mut p)
+            let label = if !cur(p).line_before {
+                if let Some(take id) = as_ident(cur_kind(p)) {
+                    let _ = advance(mut p)
+                    Some(take id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SBreak(take label), sp))
+        },
+        KwContinue => {
+            let _ = advance(mut p)
+            let label = if !cur(p).line_before {
+                if let Some(take id) = as_ident(cur_kind(p)) {
+                    let _ = advance(mut p)
+                    Some(take id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+            eat_semi(mut p)
+            Ok(add_stmt(mut p, SContinue(take label), sp))
+        },
+        _ => {
+            // Check labeled statement: `ident : stmt`
+            if peek_at(p, 1u64).kind == Colon {
+                if let Some(take lbl) = as_ident(cur_kind(p)) {
+                    let _ = advance(mut p)
+                    let _ = advance(mut p)
+                    let body = parse_stmt(mut p)?
+                    return Ok(add_stmt(mut p, SLabeled(take lbl, body), sp))
+                }
+            }
+            parse_expr_stmt(mut p)
+        },
+    }
+}
+
+fn skip_ts_decl(mut p: Parser, sp: val.Span) -> Result[u32, val.Diagnostic] {
+    while cur_kind(p) != Eof {
+        match cur_kind(p) {
+            Semi => {
+                let _ = advance(mut p);
+                break
+            },
+            LBrace => {
+                skip_balanced_braces(mut p)?;
+                break
+            },
+            _ => {
+                let _ = advance(mut p)
+                if cur(p).line_before && cur_kind(p) != LBrace {
+                    break
+                }
+            },
+        }
+    }
+    Ok(add_stmt(mut p, SEmpty, sp))
+}
+
+// Desugar `enum E { A, B = 2, C = "hi" }` into `const E = { A: 0, B: 2, C: "hi", "0": "A", "2": "B" }`
+fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnostic] {
+    let _ = is_const_enum
+    let sp = advance(mut p).span // enum
+    let Some(take name) = as_ident(cur_kind(p)) else {
+        return Error(err_here(p, string.from("expected enum name")))
+    }
+    let _ = advance(mut p)
+    let _ = expect(mut p, LBrace, string.from("expected '{' in enum"))?
+    let mut props: List[ast.ObjProp] = list.new()
+    let mut next_num: i64 = 0i64
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        let msp = cur_span(p)
+        let mname = match as_prop_name(cur_kind(p)) {
+            Some(take s) => {
+                let _ = advance(mut p);
+                take s
+            },
+            None => match cur_kind(p) {
+                Str(bs) => {
+                    let _ = advance(mut p);
+                    result.unwrap(string.from_utf8(clone(bs)))
+                },
+                _ => return Error(err_here(p, string.from("expected enum member name"))),
+            },
+        }
+        let val_e = if eat(mut p, Eq) {
+            let e = parse_assign(mut p)?
+            // Track auto-increment if numeric literal
+            match p.exprs[int.widen(e)].kind {
+                ENum(ns) => {
+                    if let Ok(iv) = std.int.parse_int(ns, 10u32) {
+                        next_num = iv + 1i64
+                    }
+                },
+                _ => (),
+            }
+            e
+        } else {
+            let mut ns = string.new()
+            std.string.push_i64(mut ns, next_num)
+            next_num += 1i64
+            add_expr(mut p, ENum(take ns), msp)
+        }
+        list.push(mut props, PField(PInit, KIdent(take mname), val_e))
+        let _ = eat(mut p, Comma)
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}' after enum"))?
+    let obj_e = add_expr(mut p, EObject(take props), sp)
+    let pat = add_pat(mut p, PIdent(take name), sp)
+    let mut items: List[ast.VarDeclItem] = list.new()
+    list.push(mut items, ast.VarDeclItem(pat: pat, init: Some(obj_e)))
+    Ok(add_stmt(mut p, SVar(VConst, take items), sp))
+}
+
+fn parse_expr_stmt(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    let e = parse_expr(mut p)?
+    eat_semi(mut p)
+    Ok(add_stmt(mut p, SExpr(e), sp))
+}
+
+fn parse_block(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = expect(mut p, LBrace, string.from("expected '{'"))?
+    let mut items: List[u32] = list.new()
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        list.push(mut items, parse_stmt(mut p)?)
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}'"))?
+    Ok(add_stmt(mut p, SBlock(take items), sp))
+}
+
+fn parse_var_decl(mut p: Parser, kind: ast.VarKind) -> Result[List[ast.VarDeclItem],
+    val.Diagnostic] {
+    let _ = kind
+    let _ = advance(mut p) // let / const / var
+    let mut items: List[ast.VarDeclItem] = list.new()
+    loop {
+        let pat = parse_pat(mut p)?
+        let _ = eat(mut p, Bang) // TS definite assignment `let x!: T`
+        if eat(mut p, Colon) {
+            skip_ts_type(mut p)?
+        }
+        let init = if eat(mut p, Eq) {
+            Some(parse_assign(mut p)?)
+        } else {
+            None
+        }
+        list.push(mut items, ast.VarDeclItem(pat: pat, init: init))
+        if !eat(mut p, Comma) {
+            break
+        }
+    }
+    Ok(take items)
+}
+
+fn parse_if(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let _ = expect(mut p, LParen, string.from("expected '(' after if"))?
+    let test = parse_expr(mut p)?
+    let _ = expect(mut p, RParen, string.from("expected ')' after if condition"))?
+    let cons = parse_stmt(mut p)?
+    let alt = if eat(mut p, KwElse) {
+        Some(parse_stmt(mut p)?)
+    } else {
+        None
+    }
+    Ok(add_stmt(mut p, SIf(test, cons, alt), sp))
+}
+
+fn parse_while(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let _ = expect(mut p, LParen, string.from("expected '(' after while"))?
+    let test = parse_expr(mut p)?
+    let _ = expect(mut p, RParen, string.from("expected ')' after while condition"))?
+    let body = parse_stmt(mut p)?
+    Ok(add_stmt(mut p, SWhile(test, body), sp))
+}
+
+fn parse_do_while(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let body = parse_stmt(mut p)?
+    let _ = expect(mut p, KwWhile, string.from("expected 'while' after do body"))?
+    let _ = expect(mut p, LParen, string.from("expected '('"))?
+    let test = parse_expr(mut p)?
+    let _ = expect(mut p, RParen, string.from("expected ')'"))?
+    eat_semi(mut p)
+    Ok(add_stmt(mut p, SDoWhile(body, test), sp))
+}
+
+fn parse_for(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let is_await = eat(mut p, KwAwait)
+    let _ = expect(mut p, LParen, string.from("expected '(' after for"))?
+    if cur_kind(p) == Semi {
+        let _ = advance(mut p)
+        return parse_for_rest(mut p, sp, FNone)
+    }
+    // Check var/let/const declaration
+    let vk: Option[ast.VarKind] = match cur_kind(p) {
+        KwLet => Some(VLet),
+        KwConst => Some(VConst),
+        KwVar => Some(VVar),
+        _ => None,
+    }
+    if let Some(kind) = vk {
+        let save = p.pos
+        let _ = advance(mut p)
+        let pat = parse_pat(mut p)?
+        if eat(mut p, Colon) {
+            skip_ts_type(mut p)?
+        }
+        if eat(mut p, KwOf) {
+            let rhs = parse_assign(mut p)?
+            let _ = expect(mut p, RParen, string.from("expected ')' in for..of"))?
+            let body = parse_stmt(mut p)?
+            return Ok(add_stmt(mut p, SForOf(is_await, Some(kind), pat, rhs, body), sp))
+        }
+        if eat(mut p, KwIn) {
+            let rhs = parse_expr(mut p)?
+            let _ = expect(mut p, RParen, string.from("expected ')' in for..in"))?
+            let body = parse_stmt(mut p)?
+            return Ok(add_stmt(mut p, SForIn(Some(kind), pat, rhs, body), sp))
+        }
+        // Standard C-style for loop with var decl
+        p.pos = save
+        let items = parse_var_decl(mut p, kind)?
+        let _ = expect(mut p, Semi, string.from("expected ';' in for header"))?
+        return parse_for_rest(mut p, sp, FVar(kind, take items))
+    }
+    // Expression init OR `for (x of xs)` / `for (x in obj)`
+    let e = parse_expr_no_in(mut p)?
+    if eat(mut p, KwOf) {
+        let pat = expr_to_pat(mut p, e)?
+        let rhs = parse_assign(mut p)?
+        let _ = expect(mut p, RParen, string.from("expected ')' in for..of"))?
+        let body = parse_stmt(mut p)?
+        return Ok(add_stmt(mut p, SForOf(is_await, None, pat, rhs, body), sp))
+    }
+    if eat(mut p, KwIn) {
+        let pat = expr_to_pat(mut p, e)?
+        let rhs = parse_expr(mut p)?
+        let _ = expect(mut p, RParen, string.from("expected ')' in for..in"))?
+        let body = parse_stmt(mut p)?
+        return Ok(add_stmt(mut p, SForIn(None, pat, rhs, body), sp))
+    }
+    let _ = expect(mut p, Semi, string.from("expected ';' in for header"))?
+    parse_for_rest(mut p, sp, FExpr(e))
+}
+
+fn parse_for_rest(mut p: Parser, sp: val.Span, take init: ast.ForInit) -> Result[u32,
+    val.Diagnostic] {
+    let test: Option[u32] = if cur_kind(p) == Semi {
+        None
+    } else {
+        Some(parse_expr(mut p)?)
+    }
+    let _ = expect(mut p, Semi, string.from("expected ';' in for header"))?
+    let update: Option[u32] = if cur_kind(p) == RParen {
+        None
+    } else {
+        Some(parse_expr(mut p)?)
+    }
+    let _ = expect(mut p, RParen, string.from("expected ')' after for header"))?
+    let body = parse_stmt(mut p)?
+    Ok(add_stmt(mut p, SFor(take init, test, update, body), sp))
+}
+
+fn parse_switch(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let _ = expect(mut p, LParen, string.from("expected '(' after switch"))?
+    let disc = parse_expr(mut p)?
+    let _ = expect(mut p, RParen, string.from("expected ')'"))?
+    let _ = expect(mut p, LBrace, string.from("expected '{'"))?
+    let mut cases: List[ast.SwitchCase] = list.new()
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        let test = if eat(mut p, KwCase) {
+            let e = parse_expr(mut p)?
+            let _ = expect(mut p, Colon, string.from("expected ':' after case"))?
+            Some(e)
+        } else if eat(mut p, KwDefault) {
+            let _ = expect(mut p, Colon, string.from("expected ':' after default"))?
+            None
+        } else {
+            return Error(err_here(p, string.from("expected 'case' or 'default' in switch")))
+        }
+        let mut stmts: List[u32] = list.new()
+        while cur_kind(p) != KwCase && cur_kind(p) != KwDefault && cur_kind(p) != RBrace &&
+            cur_kind(p) != Eof {
+            list.push(mut stmts, parse_stmt(mut p)?)
+        }
+        list.push(mut cases, ast.SwitchCase(test: test, body: take stmts))
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}' after switch"))?
+    Ok(add_stmt(mut p, SSwitch(disc, take cases), sp))
+}
+
+fn parse_try(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let body = parse_block_stmts(mut p)?
+    let catch_clause: Option[(Option[u32], List[u32])] = if eat(mut p, KwCatch) {
+        let param = if eat(mut p, LParen) {
+            let pat = parse_pat(mut p)?
+            if eat(mut p, Colon) {
+                skip_ts_type(mut p)?
+            }
+            let _ = expect(mut p, RParen, string.from("expected ')' after catch parameter"))?
+            Some(pat)
+        } else {
+            None
+        }
+        let cbody = parse_block_stmts(mut p)?
+        Some((param, take cbody))
+    } else {
+        None
+    }
+    let fin_clause: Option[List[u32]] = if eat(mut p, KwFinally) {
+        Some(parse_block_stmts(mut p)?)
+    } else {
+        None
+    }
+    if catch_clause == None && fin_clause == None {
+        return Error(err_at(p, sp, string.from("try statement requires catch or finally")))
+    }
+    Ok(add_stmt(mut p, STry(take body, take catch_clause, take fin_clause), sp))
+}
+
+fn parse_block_stmts(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
+    let _ = expect(mut p, LBrace, string.from("expected '{'"))?
+    let mut items: List[u32] = list.new()
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        list.push(mut items, parse_stmt(mut p)?)
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}'"))?
+    Ok(take items)
+}
+
+// ---- Functions & Classes ----
+fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, val.Diagnostic] {
+    let sp = expect(mut p, KwFunction, string.from("expected 'function'"))?
+    let is_gen = eat(mut p, Star)
+    let name = match as_ident(cur_kind(p)) {
+        Some(take s) => {
+            let _ = advance(mut p);
+            Some(take s)
+        },
+        None => if require_name {
+            return Error(err_here(p, string.from("expected function name")))
+        } else {
+            None
+        },
+    }
+    let _ = skip_ts_type_params(mut p)
+    let params = parse_params(mut p, false)?
+    if eat(mut p, Colon) {
+        skip_ts_type(mut p)?
+    }
+    let body = parse_block_stmts(mut p)?
+    Ok(add_fn(mut p, ast.FnDef(name: take name, params: take params, body: BBlock(take body),
+        is_async: is_async, is_generator: is_gen, is_arrow: false, span: sp)))
+}
+
+fn parse_params(mut p: Parser, is_ctor: bool) -> Result[List[ast.Param], val.Diagnostic] {
+    let _ = expect(mut p, LParen, string.from("expected '('"))?
+    let mut params: List[ast.Param] = list.new()
+    while cur_kind(p) != RParen && cur_kind(p) != Eof {
+        // Skip TS `this: T` fake parameter
+        if cur_kind(p) == KwThis && peek_at(p, 1u64).kind == Colon {
+            let _ = advance(mut p)
+            let _ = advance(mut p)
+            skip_ts_type(mut p)?
+            let _ = eat(mut p, Comma)
+            continue
+        }
+        // TS constructor parameter properties (`public`/`private`/`protected`/`readonly`)
+        let mut is_prop_param = false
+        while is_ctor && (cur_kind(p) == KwPublic || cur_kind(p) == KwPrivate || cur_kind(p) ==
+            KwProtected || cur_kind(p) == KwReadonly) {
+            is_prop_param = true
+            let _ = advance(mut p)
+        }
+        let is_rest = eat(mut p, DotDotDot)
+        let pat = parse_pat(mut p)?
+        let _ = eat(mut p, Question) // TS optional param `x?: T`
+        if eat(mut p, Colon) {
+            skip_ts_type(mut p)?
+        }
+        let def_val = if !is_rest && eat(mut p, Eq) {
+            Some(parse_assign(mut p)?)
+        } else {
+            None
+        }
+        let prop_assign: Option[String] = if is_prop_param {
+            match p.pats[int.widen(pat)].kind {
+                PIdent(s) => Some(clone(s)),
+                _ => None,
+            }
+        } else {
+            None
+        }
+        list.push(mut params, ast.Param(pat: pat, default_val: def_val, is_rest: is_rest,
+            prop_assign: take prop_assign))
+        if !eat(mut p, Comma) {
+            break
+        }
+    }
+    let _ = expect(mut p, RParen, string.from("expected ')'"))?
+    Ok(take params)
+}
+
+fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic] {
+    let sp = expect(mut p, KwClass, string.from("expected 'class'"))?
+    let name = match as_ident(cur_kind(p)) {
+        Some(take s) => {
+            let _ = advance(mut p);
+            Some(take s)
+        },
+        None => if require_name {
+            return Error(err_here(p, string.from("expected class name")))
+        } else {
+            None
+        },
+    }
+    let _ = skip_ts_type_params(mut p)
+    let super_expr = if eat(mut p, KwExtends) {
+        let se = parse_lhs_no_call(mut p)?
+        let _ = skip_ts_type_params(mut p)
+        Some(se)
+    } else {
+        None
+    }
+    if eat(mut p, KwImplements) {
+        while cur_kind(p) != LBrace && cur_kind(p) != Eof {
+            let _ = advance(mut p)
+        }
+    }
+    let _ = expect(mut p, LBrace, string.from("expected '{' in class"))?
+    let mut members: List[ast.ClassMember] = list.new()
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        if eat(mut p, Semi) {
+            continue
+        }
+        if cur_kind(p) == At {
+            return Error(err_here(p, string.from("class decorators (@...) are not supported")))
+        }
+        let msp = cur_span(p)
+        // TS modifiers
+        let mut is_static = false
+        loop {
+            let ck = cur_kind(p)
+            if ck == KwStatic {
+                is_static = true;
+                let _ = advance(mut p)
+            } else if ck == KwPublic || ck == KwPrivate || ck == KwProtected || ck == KwReadonly ||
+                ck == KwAbstract || ck == KwDeclare {
+                let _ = advance(mut p)
+            } else {
+                match ck {
+                    Ident(s) if s == "override" => {
+                        let _ = advance(mut p)
+                    },
+                    _ => break,
+                }
+            }
+        }
+        let mut is_async = false
+        let mut is_gen = false
+        let mut pkind: ast.PropKind = PMethod
+        if cur_kind(p) == KwAsync && peek_at(p, 1u64).kind != LParen && peek_at(p, 1u64).kind !=
+            Eq && peek_at(p, 1u64).kind != Semi && peek_at(p, 1u64).kind != Colon && !peek_at(p,
+            1u64).line_before {
+            is_async = true
+            let _ = advance(mut p)
+        }
+        if cur_kind(p) == KwGet && peek_at(p, 1u64).kind != LParen && peek_at(p, 1u64).kind != Eq &&
+            peek_at(p, 1u64).kind != Semi && peek_at(p, 1u64).kind != Colon {
+            pkind = PGet
+            let _ = advance(mut p)
+        } else if cur_kind(p) == KwSet && peek_at(p, 1u64).kind != LParen && peek_at(p,
+            1u64).kind != Eq && peek_at(p, 1u64).kind != Semi && peek_at(p, 1u64).kind != Colon {
+            pkind = PSet
+            let _ = advance(mut p)
+        }
+        if eat(mut p, Star) {
+            is_gen = true
+        }
+        let key = parse_prop_key(mut p)?
+        let _ = eat(mut p, Question)
+        let _ = eat(mut p, Bang)
+        let _ = skip_ts_type_params(mut p)
+        if cur_kind(p) == LParen {
+            let is_ctor = !is_static && match key {
+                KIdent(s) => s == "constructor",
+                _ => false
+            }
+            let params = parse_params(mut p, is_ctor)?
+            if eat(mut p, Colon) {
+                skip_ts_type(mut p)?
+            }
+            if eat(mut p, Semi) {
+                // TS overload / abstract signature: ignore
+                continue
+            }
+            let body = parse_block_stmts(mut p)?
+            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(
+                take body), is_async: is_async, is_generator: is_gen, is_arrow: false, span: msp))
+            list.push(mut members, CMethod(is_static, pkind, take key, fidx))
+        } else {
+            if eat(mut p, Colon) {
+                skip_ts_type(mut p)?
+            }
+            let init = if eat(mut p, Eq) {
+                Some(parse_assign(mut p)?)
+            } else {
+                None
+            }
+            eat_semi(mut p)
+            list.push(mut members, CField(is_static, take key, init))
+        }
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}' after class"))?
+    Ok(add_class(mut p, ast.ClassDef(name: take name, super_expr: super_expr, members: take members,
+        span: sp)))
+}
+
+fn parse_prop_key(mut p: Parser) -> Result[ast.PropKey, val.Diagnostic] {
+    match cur_kind(p) {
+        LBracket => {
+            let _ = advance(mut p)
+            let e = parse_assign(mut p)?
+            let _ = expect(mut p, RBracket, string.from("expected ']' after computed property"))?
+            Ok(KComputed(e))
+        },
+        PrivIdent(s) => {
+            let _ = advance(mut p);
+            Ok(KPriv(clone(s)))
+        },
+        Str(bs) => {
+            let _ = advance(mut p);
+            Ok(KStr(clone(bs)))
+        },
+        Num(s) => {
+            let _ = advance(mut p);
+            Ok(KNum(clone(s)))
+        },
+        other => match as_prop_name(other) {
+            Some(take s) => {
+                let _ = advance(mut p);
+                Ok(KIdent(take s))
+            },
+            None => Error(err_here(p, string.from("expected property name"))),
+        },
+    }
+}
+
+// ---- Patterns (destructuring) ----
+fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    enter(mut p)?
+    let sp = cur_span(p)
+    let res: Result[u32, val.Diagnostic] = match cur_kind(p) {
+        LBracket => {
+            let _ = advance(mut p)
+            let mut elems: List[ast.PatElem] = list.new()
+            while cur_kind(p) != RBracket && cur_kind(p) != Eof {
+                if eat(mut p, Comma) {
+                    list.push(mut elems, PatHole)
+                    continue
+                }
+                if eat(mut p, DotDotDot) {
+                    let rest = parse_pat(mut p)?
+                    list.push(mut elems, PatElemRest(rest))
+                    let _ = eat(mut p, Comma)
+                    break
+                }
+                let item = parse_pat(mut p)?
+                let def_v = if eat(mut p, Eq) {
+                    Some(parse_assign(mut p)?)
+                } else {
+                    None
+                }
+                list.push(mut elems, PatItem(item, def_v))
+                if !eat(mut p, Comma) {
+                    break
+                }
+            }
+            let _ = expect(mut p, RBracket, string.from("expected ']' in array pattern"))?
+            Ok(add_pat(mut p, PArray(take elems), sp))
+        },
+        LBrace => {
+            let _ = advance(mut p)
+            let mut props: List[ast.PatProp] = list.new()
+            while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+                if eat(mut p, DotDotDot) {
+                    let rest = parse_pat(mut p)?
+                    list.push(mut props, PatRest(rest))
+                    let _ = eat(mut p, Comma)
+                    break
+                }
+                let ksp = cur_span(p)
+                let key = parse_prop_key(mut p)?
+                if eat(mut p, Colon) {
+                    let target = parse_pat(mut p)?
+                    let def_v = if eat(mut p, Eq) {
+                        Some(parse_assign(mut p)?)
+                    } else {
+                        None
+                    }
+                    list.push(mut props, PatKey(take key, target, def_v))
+                } else {
+                    let id_name: String = match key {
+                        KIdent(s) => clone(s),
+                        _ => return Error(err_at(p, ksp, string.from(
+                            "expected ':' in object destructuring pattern"))),
+                    }
+                    let target = add_pat(mut p, PIdent(take id_name), ksp)
+                    let def_v: Option[u32] = if eat(mut p, Eq) {
+                        Some(parse_assign(mut p)?)
+                    } else {
+                        None
+                    }
+                    list.push(mut props, PatKey(take key, target, def_v))
+                }
+                if !eat(mut p, Comma) {
+                    break
+                }
+            }
+            let _ = expect(mut p, RBrace, string.from("expected '}' in object pattern"))?
+            Ok(add_pat(mut p, PObject(take props), sp))
+        },
+        other => match as_ident(other) {
+            Some(take s) => {
+                let _ = advance(mut p);
+                Ok(add_pat(mut p, PIdent(take s), sp))
+            },
+            None => Error(err_here(p, string.from(
+                "expected binding identifier or destructuring pattern"))),
+        },
+    }
+    p.depth -= 1u32
+    take res
+}
+
+fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
+    let sp = p.exprs[int.widen(eid)].span
+    let ekind: ast.ExprKind = clone(p.exprs[int.widen(eid)].kind)
+    match take ekind {
+        EIdent(take s) => Ok(add_pat(mut p, PIdent(take s), sp)),
+        EMember(_, _, false) => Ok(add_pat(mut p, PExpr(eid), sp)),
+        EIndex(_, _, false) => Ok(add_pat(mut p, PExpr(eid), sp)),
+        EPrivMember(_, _, false) => Ok(add_pat(mut p, PExpr(eid), sp)),
+        EArray(take elems) => {
+            let mut pe: List[ast.PatElem] = list.new()
+            for el in elems {
+                match el {
+                    ElemHole => list.push(mut pe, PatHole),
+                    ElemSpread(e) => list.push(mut pe, PatElemRest(expr_to_pat(mut p, e)?)),
+                    ElemExpr(e) => {
+                        let e_assign: Option[(u32, u32)] = match p.exprs[int.widen(e)].kind {
+                            EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
+                            _ => None,
+                        }
+                        match e_assign {
+                            Some((lhs, rhs)) => list.push(mut pe, PatItem(expr_to_pat(mut p, lhs)?,
+                                Some(rhs))),
+                            None => list.push(mut pe, PatItem(expr_to_pat(mut p, e)?, None)),
+                        }
+                    },
+                }
+            }
+            Ok(add_pat(mut p, PArray(take pe), sp))
+        },
+        EObject(take props) => {
+            let mut pp: List[ast.PatProp] = list.new()
+            for pr in props {
+                match pr {
+                    PSpread(e) => list.push(mut pp, PatRest(expr_to_pat(mut p, e)?)),
+                    PField(PInit, k, v) => {
+                        let v_assign: Option[(u32, u32)] = match p.exprs[int.widen(v)].kind {
+                            EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
+                            _ => None,
+                        }
+                        match v_assign {
+                            Some((lhs, rhs)) => list.push(mut pp, PatKey(clone(k), expr_to_pat(
+                                mut p, lhs)?, Some(rhs))),
+                            None => list.push(mut pp, PatKey(clone(k), expr_to_pat(mut p, v)?,
+                                None)),
+                        }
+                    },
+                    _ => return Error(err_at(p, sp, string.from(
+                        "invalid destructuring assignment target"))),
+                }
+            }
+            Ok(add_pat(mut p, PObject(take pp), sp))
+        },
+        _ => Error(err_at(p, sp, string.from("invalid assignment target"))),
+    }
+}
+
+// ---- Expressions ----
+fn parse_expr(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    let first = parse_assign(mut p)?
+    if cur_kind(p) != Comma {
+        return Ok(first)
+    }
+    let mut seq: List[u32] = list.new()
+    list.push(mut seq, first)
+    while eat(mut p, Comma) {
+        list.push(mut seq, parse_assign(mut p)?)
+    }
+    Ok(add_expr(mut p, ESeq(take seq), sp))
+}
+
+fn parse_expr_no_in(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    parse_assign_impl(mut p, false)
+}
+
+fn parse_assign(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    parse_assign_impl(mut p, true)
+}
+
+fn assign_op_of(k: lex.TokKind) -> Option[ast.AssignOp] {
+    match k {
+        Eq => Some(AEq),
+        PlusEq => Some(AAdd),
+        MinusEq => Some(ASub),
+        StarEq => Some(AMul),
+        SlashEq => Some(ADiv),
+        PercentEq => Some(AMod),
+        StarStarEq => Some(APow),
+        LtLtEq => Some(AShl),
+        GtGtEq => Some(AShr),
+        GtGtGtEq => Some(AUshr),
+        AmpEq => Some(AAnd),
+        PipeEq => Some(AOr),
+        CaretEq => Some(AXor),
+        AmpAmpEq => Some(ALogAnd),
+        PipePipeEq => Some(ALogOr),
+        QuestionQuestionEq => Some(ANullish),
+        _ => None,
+    }
+}
+
+fn parse_assign_impl(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
+    enter(mut p)?
+    let res = parse_assign_body(mut p, allow_in)
+    p.depth -= 1u32
+    take res
+}
+
+fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    // yield / yield*
+    if cur_kind(p) == KwYield {
+        let _ = advance(mut p)
+        if cur(p).line_before || cur_kind(p) == Semi || cur_kind(p) == RBrace || cur_kind(p) ==
+            RParen || cur_kind(p) == RBracket || cur_kind(p) == Comma || cur_kind(p) == Colon ||
+            cur_kind(p) == Eof {
+            return Ok(add_expr(mut p, EYield(None, false), sp))
+        }
+        let is_del = eat(mut p, Star)
+        let e = parse_assign_impl(mut p, allow_in)?
+        return Ok(add_expr(mut p, EYield(Some(e), is_del), sp))
+    }
+    // Speculative arrow function check:
+    // 1. `async (params) =>` or `async x =>`
+    // 2. `<T>(params) =>`
+    // 3. `(params) =>` or `x =>`
+    if let Some(arrow_e) = try_parse_arrow(mut p)? {
+        return Ok(arrow_e)
+    }
+    let lhs = parse_cond(mut p, allow_in)?
+    if let Some(op) = assign_op_of(cur_kind(p)) {
+        let _ = advance(mut p)
+        let rhs = parse_assign_impl(mut p, allow_in)?
+        if op == AEq {
+            let is_destr = match p.exprs[int.widen(lhs)].kind {
+                EArray(_) => true,
+                EObject(_) => true,
+                _ => false,
+            }
+            if is_destr {
+                let pat = expr_to_pat(mut p, lhs)?
+                return Ok(add_expr(mut p, EAssignPat(pat, rhs), sp))
+            }
+        }
+        return Ok(add_expr(mut p, EAssign(op, lhs, rhs), sp))
+    }
+    Ok(lhs)
+}
+
+fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
+    let save_pos = p.pos
+    let sp = cur_span(p)
+    let mut is_async = false
+    if cur_kind(p) == KwAsync && !peek_at(p, 1u64).line_before {
+        let n1 = peek_at(p, 1u64).kind
+        if n1 == LParen || n1 == Lt || (as_ident(n1) != None && peek_at(p, 2u64).kind == Arrow) {
+            is_async = true
+            let _ = advance(mut p)
+        }
+    }
+    // Single unparenthesized parameter: `x => ...`
+    if peek_at(p, 1u64).kind == Arrow && !peek_at(p, 1u64).line_before {
+        if let Some(take id) = as_ident(cur_kind(p)) {
+            let _ = advance(mut p)
+            let _ = advance(mut p) // =>
+            let pat = add_pat(mut p, PIdent(take id), sp)
+            let mut params: List[ast.Param] = list.new()
+            list.push(mut params, ast.Param(pat: pat, default_val: None, is_rest: false,
+                prop_assign: None))
+            let body = parse_arrow_body(mut p)?
+            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: take body,
+                is_async: is_async, is_generator: false, is_arrow: true, span: sp))
+            return Ok(Some(add_expr(mut p, EFn(fidx), sp)))
+        }
+    }
+    // Generic arrow `<T>(...) =>` or parenthesized `(...) =>`
+    let has_tp = if cur_kind(p) == Lt {
+        skip_ts_type_params(mut p)
+    } else {
+        false
+    }
+    if cur_kind(p) != LParen {
+        p.pos = save_pos
+        return Ok(None)
+    }
+    // Quick scan to matching ')' and check for `=>` (optionally after `: ReturnType`)
+    let scan_save = p.pos
+    let _ = advance(mut p)
+    let mut depth: u32 = 1u32
+    while depth > 0u32 && cur_kind(p) != Eof {
+        if cur_kind(p) == LParen {
+            depth += 1u32
+        } else if cur_kind(p) == RParen {
+            depth -= 1u32
+        }
+        let _ = advance(mut p)
+    }
+    if depth != 0u32 {
+        p.pos = save_pos
+        return Ok(None)
+    }
+    if cur_kind(p) == Colon {
+        let _ = advance(mut p)
+        skip_ts_type_inner(mut p, 0u32)
+    }
+    let is_arrow = cur_kind(p) == Arrow && !cur(p).line_before
+    if !is_arrow {
+        let _ = has_tp
+        p.pos = save_pos
+        return Ok(None)
+    }
+    // Confirmed arrow! Parse params properly from scan_save.
+    p.pos = scan_save
+    let params = parse_params(mut p, false)?
+    if eat(mut p, Colon) {
+        skip_ts_type(mut p)?
+    }
+    let _ = expect(mut p, Arrow, string.from("expected '=>'"))?
+    let body = parse_arrow_body(mut p)?
+    let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: take body,
+        is_async: is_async, is_generator: false, is_arrow: true, span: sp))
+    Ok(Some(add_expr(mut p, EFn(fidx), sp)))
+}
+
+fn parse_arrow_body(mut p: Parser) -> Result[ast.FnBody, val.Diagnostic] {
+    if cur_kind(p) == LBrace {
+        Ok(BBlock(parse_block_stmts(mut p)?))
+    } else {
+        Ok(BExpr(parse_assign(mut p)?))
+    }
+}
+
+fn parse_cond(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    let test = parse_bin(mut p, 1u8, allow_in)?
+    if eat(mut p, Question) {
+        let cons = parse_assign(mut p)?
+        let _ = expect(mut p, Colon, string.from("expected ':' in conditional expression"))?
+        let alt = parse_assign_impl(mut p, allow_in)?
+        return Ok(add_expr(mut p, ECond(test, cons, alt), sp))
+    }
+    Ok(test)
+}
+
+fn bin_prec(k: lex.TokKind, allow_in: bool) -> (u8, Option[ast.BinOp]) {
+    match k {
+        QuestionQuestion => (1u8, Some(BNullish)),
+        PipePipe => (2u8, Some(BOr)),
+        AmpAmp => (3u8, Some(BAnd)),
+        Pipe => (4u8, Some(BBitOr)),
+        Caret => (5u8, Some(BBitXor)),
+        Amp => (6u8, Some(BBitAnd)),
+        EqEq => (7u8, Some(BEq)),
+        BangEq => (7u8, Some(BNeq)),
+        EqEqEq => (7u8, Some(BStrictEq)),
+        BangEqEq => (7u8, Some(BStrictNeq)),
+        Lt => (8u8, Some(BLt)),
+        Le => (8u8, Some(BLe)),
+        Gt => (8u8, Some(BGt)),
+        Ge => (8u8, Some(BGe)),
+        KwInstanceof => (8u8, Some(BInstanceof)),
+        KwIn => if allow_in {
+            (8u8, Some(BIn))
+        } else {
+            (0u8, None)
+        },
+        LtLt => (9u8, Some(BShl)),
+        GtGt => (9u8, Some(BShr)),
+        GtGtGt => (9u8, Some(BUshr)),
+        Plus => (10u8, Some(BAdd)),
+        Minus => (10u8, Some(BSub)),
+        Star => (11u8, Some(BMul)),
+        Slash => (11u8, Some(BDiv)),
+        Percent => (11u8, Some(BMod)),
+        StarStar => (12u8, Some(BPow)),
+        _ => (0u8, None),
+    }
+}
+
+fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    let mut lhs = parse_unary(mut p)?
+    loop {
+        // Handle TS `expr as Type` / `expr satisfies Type` at relational/postfix level
+        if !cur(p).line_before && (cur_kind(p) == KwAs || cur_kind(p) == KwSatisfies) {
+            let _ = advance(mut p)
+            if cur_kind(p) == KwConst {
+                let _ = advance(mut p)
+            } else {
+                skip_ts_type(mut p)?
+            }
+            continue
+        }
+        let (prec, maybe_op) = bin_prec(cur_kind(p), allow_in)
+        let Some(op) = maybe_op else {
+            break
+        }
+        if prec < min_prec {
+            break
+        }
+        let _ = advance(mut p)
+        let next_min = if op == BPow {
+            prec
+        } else {
+            prec + 1u8
+        }
+        let rhs = parse_bin(mut p, next_min, allow_in)?
+        lhs = add_expr(mut p, EBinary(op, lhs, rhs), sp)
+    }
+    Ok(lhs)
+}
+
+fn parse_unary(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    match cur_kind(p) {
+        Plus => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UPlus, e), sp))
+        },
+        Minus => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UMinus, e), sp))
+        },
+        Bang => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UNot, e), sp))
+        },
+        Tilde => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UBitNot, e), sp))
+        },
+        KwTypeof => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UTypeof, e), sp))
+        },
+        KwVoid => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UVoid, e), sp))
+        },
+        KwDelete => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUnary(UDelete, e), sp))
+        },
+        KwAwait => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EAwait(e), sp))
+        },
+        PlusPlus => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUpdate(true, true, e), sp))
+        },
+        MinusMinus => {
+            let _ = advance(mut p);
+            let e = parse_unary(mut p)?;
+            Ok(add_expr(mut p, EUpdate(false, true, e), sp))
+        },
+        _ => {
+            let mut e = parse_lhs(mut p, true)?
+            // Postfix `++` / `--` (no newline before) and TS non-null `!`
+            loop {
+                if !cur(p).line_before && cur_kind(p) == PlusPlus {
+                    let _ = advance(mut p)
+                    e = add_expr(mut p, EUpdate(true, false, e), sp)
+                } else if !cur(p).line_before && cur_kind(p) == MinusMinus {
+                    let _ = advance(mut p)
+                    e = add_expr(mut p, EUpdate(false, false, e), sp)
+                } else if !cur(p).line_before && cur_kind(p) == Bang {
+                    let _ = advance(mut p) // TS non-null assertion `x!`
+                } else {
+                    break
+                }
+            }
+            Ok(e)
+        },
+    }
+}
+
+fn parse_lhs_no_call(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    parse_lhs(mut p, false)
+}
+
+fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    let mut e = if cur_kind(p) == KwNew {
+        let _ = advance(mut p)
+        let callee = parse_lhs(mut p, false)?
+        let args = if cur_kind(p) == LParen {
+            parse_call_args(mut p)?
+        } else {
+            list.new()
+        }
+        add_expr(mut p, ENew(callee, take args), sp)
+    } else {
+        parse_primary(mut p)?
+    }
+    loop {
+        match cur_kind(p) {
+            Dot => {
+                let _ = advance(mut p)
+                match cur_kind(p) {
+                    PrivIdent(s) => {
+                        let _ = advance(mut p);
+                        e = add_expr(mut p, EPrivMember(e, clone(s), false), sp)
+                    },
+                    other => match as_prop_name(other) {
+                        Some(take name) => {
+                            let _ = advance(mut p);
+                            e = add_expr(mut p, EMember(e, take name, false), sp)
+                        },
+                        None => return Error(err_here(p, string.from(
+                            "expected property name after '.'"))),
+                    },
+                }
+            },
+            QuestionDot => {
+                let _ = advance(mut p)
+                if cur_kind(p) == LBracket {
+                    let _ = advance(mut p)
+                    let idx = parse_expr(mut p)?
+                    let _ = expect(mut p, RBracket, string.from("expected ']'"))?
+                    e = add_expr(mut p, EIndex(e, idx, true), sp)
+                } else if allow_call && cur_kind(p) == LParen {
+                    let args = parse_call_args(mut p)?
+                    e = add_expr(mut p, ECall(e, take args, true), sp)
+                } else {
+                    match cur_kind(p) {
+                        PrivIdent(s) => {
+                            let _ = advance(mut p);
+                            e = add_expr(mut p, EPrivMember(e, clone(s), true), sp)
+                        },
+                        other => match as_prop_name(other) {
+                            Some(take name) => {
+                                let _ = advance(mut p);
+                                e = add_expr(mut p, EMember(e, take name, true), sp)
+                            },
+                            None => return Error(err_here(p, string.from(
+                                "expected property name after '?.'"))),
+                        },
+                    }
+                }
+            },
+            LBracket => {
+                let _ = advance(mut p)
+                let idx = parse_expr(mut p)?
+                let _ = expect(mut p, RBracket, string.from("expected ']'"))?
+                e = add_expr(mut p, EIndex(e, idx, false), sp)
+            },
+            LParen if allow_call => {
+                let args = parse_call_args(mut p)?
+                e = add_expr(mut p, ECall(e, take args, false), sp)
+            },
+            // TS generic call `fn<T>(...)`
+            Lt if allow_call => {
+                let save = p.pos
+                if skip_ts_type_params(mut p) && cur_kind(p) == LParen {
+                    let args = parse_call_args(mut p)?
+                    e = add_expr(mut p, ECall(e, take args, false), sp)
+                } else {
+                    p.pos = save
+                    break
+                }
+            },
+            // TS non-null before `.` / `[` / `(`: `x!.foo`
+            Bang if !cur(p).line_before && (peek_at(p, 1u64).kind == Dot || peek_at(p, 1u64).kind ==
+                LBracket || peek_at(p, 1u64).kind == LParen) => {
+                let _ = advance(mut p)
+            },
+            _ => break,
+        }
+    }
+    Ok(e)
+}
+
+fn parse_call_args(mut p: Parser) -> Result[List[ast.CallArg], val.Diagnostic] {
+    let _ = expect(mut p, LParen, string.from("expected '('"))?
+    let mut args: List[ast.CallArg] = list.new()
+    while cur_kind(p) != RParen && cur_kind(p) != Eof {
+        if eat(mut p, DotDotDot) {
+            list.push(mut args, ArgSpread(parse_assign(mut p)?))
+        } else {
+            list.push(mut args, ArgExpr(parse_assign(mut p)?))
+        }
+        if !eat(mut p, Comma) {
+            break
+        }
+    }
+    let _ = expect(mut p, RParen, string.from("expected ')'"))?
+    Ok(take args)
+}
+
+fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = cur_span(p)
+    match cur_kind(p) {
+        KwNull => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, ENull, sp))
+        },
+        KwTrue => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, EBool(true), sp))
+        },
+        KwFalse => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, EBool(false), sp))
+        },
+        KwThis => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, EThis, sp))
+        },
+        KwSuper => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, ESuper, sp))
+        },
+        Num(s) => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, ENum(clone(s)), sp))
+        },
+        BigIntLit(s) => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, EBigInt(clone(s)), sp))
+        },
+        Str(bs) => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, EStr(clone(bs)), sp))
+        },
+        Regex(pat, fl) => {
+            let _ = advance(mut p);
+            Ok(add_expr(mut p, ERegex(clone(pat), clone(fl)), sp))
+        },
+        TplNoSub(bs) => {
+            let _ = advance(mut p)
+            let mut qs: List[Bytes] = list.new()
+            list.push(mut qs, clone(bs))
+            Ok(add_expr(mut p, ETemplate(take qs, list.new()), sp))
+        },
+        TplHead(bs) => {
+            let _ = advance(mut p)
+            let mut qs: List[Bytes] = list.new()
+            let mut es: List[u32] = list.new()
+            list.push(mut qs, clone(bs))
+            loop {
+                list.push(mut es, parse_expr(mut p)?)
+                match cur_kind(p) {
+                    TplMid(mbs) => {
+                        let _ = advance(mut p);
+                        list.push(mut qs, clone(mbs))
+                    },
+                    TplTail(tbs) => {
+                        let _ = advance(mut p);
+                        list.push(mut qs, clone(tbs));
+                        break
+                    },
+                    _ => return Error(err_here(p, string.from("unterminated template expression"))),
+                }
+            }
+            Ok(add_expr(mut p, ETemplate(take qs, take es), sp))
+        },
+        LParen => {
+            let _ = advance(mut p)
+            let e = parse_expr(mut p)?
+            let _ = expect(mut p, RParen, string.from("expected ')'"))?
+            Ok(e)
+        },
+        LBracket => parse_array_lit(mut p),
+        LBrace => parse_object_lit(mut p),
+        KwFunction => {
+            let fidx = parse_fn(mut p, false, false)?
+            Ok(add_expr(mut p, EFn(fidx), sp))
+        },
+        KwAsync if peek_at(p, 1u64).kind == KwFunction && !peek_at(p, 1u64).line_before => {
+            let _ = advance(mut p)
+            let fidx = parse_fn(mut p, true, false)?
+            Ok(add_expr(mut p, EFn(fidx), sp))
+        },
+        KwClass => {
+            let cidx = parse_class(mut p, false)?
+            Ok(add_expr(mut p, EClass(cidx), sp))
+        },
+        other => match as_ident(other) {
+            Some(take s) => {
+                let _ = advance(mut p);
+                Ok(add_expr(mut p, EIdent(take s), sp))
+            },
+            None => Error(err_here(p, string.from("unexpected token in expression"))),
+        },
+    }
+}
+
+fn parse_array_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let mut elems: List[ast.ArrElem] = list.new()
+    while cur_kind(p) != RBracket && cur_kind(p) != Eof {
+        if eat(mut p, Comma) {
+            list.push(mut elems, ElemHole)
+            continue
+        }
+        if eat(mut p, DotDotDot) {
+            list.push(mut elems, ElemSpread(parse_assign(mut p)?))
+        } else {
+            list.push(mut elems, ElemExpr(parse_assign(mut p)?))
+        }
+        if !eat(mut p, Comma) {
+            break
+        }
+    }
+    let _ = expect(mut p, RBracket, string.from("expected ']'"))?
+    Ok(add_expr(mut p, EArray(take elems), sp))
+}
+
+fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let sp = advance(mut p).span
+    let mut props: List[ast.ObjProp] = list.new()
+    while cur_kind(p) != RBrace && cur_kind(p) != Eof {
+        let psp = cur_span(p)
+        if eat(mut p, DotDotDot) {
+            list.push(mut props, PSpread(parse_assign(mut p)?))
+            if !eat(mut p, Comma) {
+                break
+            }
+            continue
+        }
+        let mut is_async = false
+        let mut is_gen = false
+        let mut pkind: ast.PropKind = PInit
+        if cur_kind(p) == KwAsync && peek_at(p, 1u64).kind != Colon && peek_at(p, 1u64).kind !=
+            Comma && peek_at(p, 1u64).kind != RBrace && peek_at(p, 1u64).kind != LParen && !peek_at(
+            p, 1u64).line_before {
+            is_async = true
+            let _ = advance(mut p)
+        }
+        if !is_async && cur_kind(p) == KwGet && peek_at(p, 1u64).kind != Colon && peek_at(p,
+            1u64).kind != Comma && peek_at(p, 1u64).kind != RBrace && peek_at(p, 1u64).kind !=
+            LParen {
+            pkind = PGet
+            let _ = advance(mut p)
+        } else if !is_async && cur_kind(p) == KwSet && peek_at(p, 1u64).kind != Colon && peek_at(p,
+            1u64).kind != Comma && peek_at(p, 1u64).kind != RBrace && peek_at(p, 1u64).kind !=
+            LParen {
+            pkind = PSet
+            let _ = advance(mut p)
+        }
+        if eat(mut p, Star) {
+            is_gen = true
+        }
+        let key = parse_prop_key(mut p)?
+        let _ = skip_ts_type_params(mut p)
+        if cur_kind(p) == LParen {
+            let params = parse_params(mut p, false)?
+            if eat(mut p, Colon) {
+                skip_ts_type(mut p)?
+            }
+            let body = parse_block_stmts(mut p)?
+            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(
+                take body), is_async: is_async, is_generator: is_gen, is_arrow: false, span: psp))
+            let fe = add_expr(mut p, EFn(fidx), psp)
+            let mk: ast.PropKind = if pkind == PInit {
+                PMethod
+            } else {
+                pkind
+            }
+            list.push(mut props, PField(mk, take key, fe))
+        } else if eat(mut p, Colon) {
+            let val_e = parse_assign(mut p)?
+            list.push(mut props, PField(PInit, take key, val_e))
+        } else {
+            // Shorthand `{ x }` or `{ x = 1 }` (for assignment destructuring)
+            let id_name: String = match key {
+                KIdent(s) => clone(s),
+                _ => return Error(err_at(p, psp, string.from("expected ':' in object literal"))),
+            }
+            let id_e = add_expr(mut p, EIdent(take id_name), psp)
+            let val_e = if eat(mut p, Eq) {
+                let rhs = parse_assign(mut p)?
+                add_expr(mut p, EAssign(AEq, id_e, rhs), psp)
+            } else {
+                id_e
+            }
+            list.push(mut props, PField(PInit, take key, val_e))
+        }
+        if !eat(mut p, Comma) {
+            break
+        }
+    }
+    let _ = expect(mut p, RBrace, string.from("expected '}'"))?
+    Ok(add_expr(mut p, EObject(take props), sp))
+}

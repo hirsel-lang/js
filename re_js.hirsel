@@ -1,0 +1,912 @@
+// Hybrid JS RegExp engine:
+// 1. Linear patterns (no lookarounds, no backreferences) compile straight to Hirsel's std.regex.
+// 2. Patterns with lookarounds (?=...), (?!...), (?<=...), (?<!...) or backreferences (\1..\9)
+//    compile to a compact AST executed by a fuel-charged bounded backtracker (ReDoS-proof!).
+pkg type Flags: send {
+    global: bool,
+    ignore_case: bool,
+    multiline: bool,
+    dot_all: bool,
+    sticky: bool,
+    unicode: bool
+}
+
+pkg fn parse_flags(s: String) -> Result[Flags, String] {
+    let mut f = Flags(global: false, ignore_case: false, multiline: false, dot_all: false,
+        sticky: false, unicode: false)
+    for b in string.as_bytes(s) {
+        match b {
+            b'g' => if f.global {
+                return Error(string.from("duplicate regex flag g"))
+            } else {
+                f.global = true
+            },
+            b'i' => if f.ignore_case {
+                return Error(string.from("duplicate regex flag i"))
+            } else {
+                f.ignore_case = true
+            },
+            b'm' => if f.multiline {
+                return Error(string.from("duplicate regex flag m"))
+            } else {
+                f.multiline = true
+            },
+            b's' => if f.dot_all {
+                return Error(string.from("duplicate regex flag s"))
+            } else {
+                f.dot_all = true
+            },
+            b'y' => if f.sticky {
+                return Error(string.from("duplicate regex flag y"))
+            } else {
+                f.sticky = true
+            },
+            b'u' => if f.unicode {
+                return Error(string.from("duplicate regex flag u"))
+            } else {
+                f.unicode = true
+            },
+            b'd' => (), // indices flag ignored cleanly
+            b'v' => return Error(string.from(
+                "regex flag 'v' (unicodeSets) is not supported; use 'u'")),
+            _ => return Error(string.from("invalid regex flag")),
+        }
+    }
+    Ok(take f)
+}
+
+pkg type MatchSpan: send {
+    start: u64,
+    end: u64
+}
+
+pkg type ExecResult: send {
+    full: MatchSpan,
+    groups: List[Option[MatchSpan]]
+}
+
+// ---- Backtracker AST for patterns std.regex rejects ----
+type CharRange: send {
+    lo: u8,
+    hi: u8
+}
+
+type Node: send = Lit(u8) | Any | Digit(bool) | Word(bool) | Space(bool) | Class(bool, List[
+    CharRange]) | AnchorStart | AnchorEnd | WordBound(bool) | BackRef(u32) | Seq(List[u32]) | Alt(
+    u32, u32) | Group(u32, u32) // group_idx (1-based; 0 = non-capturing), child
+    | Repeat(u32, u32, u32, bool) // child, min, max (0xffffffff = inf), greedy
+    | LookAhead(bool, u32) // positive, child
+    | LookBehind(bool, u32) // positive, child
+
+type BtProg: send {
+    nodes: List[Node],
+    root: u32,
+    num_groups: u32,
+    flags: Flags
+}
+
+pkg opaque type Compiled: send = Linear(std.regex.Regex, std.regex.Cache, Flags, String)
+    | Backtrack(BtProg, String)
+
+pkg fn flags_of(c: Compiled) -> Flags {
+    match c {
+        Linear(_, _, f, _) => f,
+        Backtrack(p, _) => p.flags,
+    }
+}
+
+pkg fn source_of(c: Compiled) -> String {
+    match c {
+        Linear(_, _, _, s) => clone(s),
+        Backtrack(_, s) => clone(s),
+    }
+}
+
+// Translate JS regex pattern + flags into Rust-regex syntax for std.regex.
+fn to_std_pattern(pat: String, f: Flags) -> String {
+    let mut out = string.new()
+    if f.ignore_case || f.multiline || f.dot_all {
+        string.push(mut out, "(?")
+        if f.ignore_case {
+            string.push(mut out, "i")
+        }
+        if f.multiline {
+            string.push(mut out, "m")
+        }
+        if f.dot_all {
+            string.push(mut out, "s")
+        }
+        string.push(mut out, ")")
+    }
+    // Translate JS-specific escapes (e.g. `\/` -> `/`, empty class `[]` -> `[^\s\S]`)
+    let raw = string.as_bytes(pat)
+    let n = list.len(raw)
+    let mut i: u64 = 0u64
+    let mut in_class = false
+    while i < n {
+        let b = raw[i]
+        if b == b'\\' && i + 1u64 < n {
+            let nxt = raw[i + 1u64]
+            if nxt == b'/' {
+                string.push(mut out, "/")
+            } else {
+                let mut pair: Bytes = list.with_capacity(2u64)
+                list.push(mut pair, b)
+                list.push(mut pair, nxt)
+                if let Ok(take s) = string.from_utf8(take pair) {
+                    string.push(mut out, s)
+                }
+            }
+            i += 2u64
+        } else {
+            if b == b'[' && !in_class {
+                in_class = true
+            } else if b == b']' && in_class {
+                in_class = false
+            }
+            if b < 128u8 {
+                let mut one: Bytes = list.with_capacity(1u64)
+                list.push(mut one, b)
+                string.push(mut out, result.unwrap(string.from_utf8(take one)))
+                i += 1u64
+            } else {
+                // Copy UTF-8 code point intact
+                let clen: u64 = if (b & 0xe0u8) == 0xc0u8 {
+                    2u64
+                } else if (b & 0xf0u8) == 0xe0u8 {
+                    3u64
+                } else {
+                    4u64
+                }
+                let end = order.min(i + clen, n)
+                let slice: Bytes = clone(list.slice(raw, i, end))
+                if let Ok(take s) = string.from_utf8(take slice) {
+                    string.push(mut out, s)
+                }
+                i = end
+            }
+        }
+    }
+    take out
+}
+
+// ---- Backtracker parser ----
+type BtParser {
+    src: Bytes,
+    pos: u64,
+    nodes: List[Node],
+    groups: u32
+}
+
+fn bt_add(mut p: BtParser, take node: Node) -> u32 {
+    let id: u32 = int.narrow(list.len(p.nodes))
+    list.push(mut p.nodes, take node)
+    id
+}
+
+fn bt_peek(p: BtParser) -> Option[u8] {
+    if p.pos < list.len(p.src) {
+        Some(p.src[p.pos])
+    } else {
+        None
+    }
+}
+
+fn bt_parse_alt(mut p: BtParser, depth: u32) -> Result[u32, String] {
+    if depth > 64u32 {
+        return Error(string.from("regex nesting too deep"))
+    }
+    let mut left = bt_parse_seq(mut p, depth + 1u32)?
+    while bt_peek(p) == Some(b'|') {
+        p.pos += 1u64
+        let right = bt_parse_seq(mut p, depth + 1u32)?
+        left = bt_add(mut p, Alt(left, right))
+    }
+    Ok(left)
+}
+
+fn bt_parse_seq(mut p: BtParser, depth: u32) -> Result[u32, String] {
+    let mut items: List[u32] = list.new()
+    loop {
+        match bt_peek(p) {
+            None => break,
+            Some(b'|') => break,
+            Some(b')') => break,
+            Some(_) => {
+                let item = bt_parse_quant(mut p, depth)?
+                list.push(mut items, item)
+            },
+        }
+    }
+    if list.len(items) == 1u64 {
+        return Ok(items[0u64])
+    }
+    Ok(bt_add(mut p, Seq(take items)))
+}
+
+fn bt_parse_uint(mut p: BtParser) -> Option[u32] {
+    let mut any = false
+    let mut acc: u32 = 0u32
+    while let Some(b) = bt_peek(p) {
+        if b >= b'0' && b <= b'9' {
+            any = true
+            let d: u32 = int.widen(b - b'0')
+            if acc < 100000u32 {
+                acc = acc * 10u32 + d
+            }
+            p.pos += 1u64
+        } else {
+            break
+        }
+    }
+    if any {
+        Some(acc)
+    } else {
+        None
+    }
+}
+
+fn bt_parse_quant(mut p: BtParser, depth: u32) -> Result[u32, String] {
+    let atom = bt_parse_atom(mut p, depth)?
+    let Some(b) = bt_peek(p) else {
+        return Ok(atom)
+    }
+    let (min_r, max_r) = match b {
+        b'*' => {
+            p.pos += 1u64;
+            (0u32, 0xffffffffu32)
+        },
+        b'+' => {
+            p.pos += 1u64;
+            (1u32, 0xffffffffu32)
+        },
+        b'?' => {
+            p.pos += 1u64;
+            (0u32, 1u32)
+        },
+        b'{' => {
+            let save = p.pos
+            p.pos += 1u64
+            let Some(lo) = bt_parse_uint(mut p) else {
+                p.pos = save
+                return Ok(atom)
+            }
+            let hi = if bt_peek(p) == Some(b',') {
+                p.pos += 1u64
+                if bt_peek(p) == Some(b'}') {
+                    0xffffffffu32
+                } else {
+                    let Some(h) = bt_parse_uint(mut p) else {
+                        p.pos = save
+                        return Ok(atom)
+                    }
+                    h
+                }
+            } else {
+                lo
+            }
+            if bt_peek(p) != Some(b'}') {
+                p.pos = save
+                return Ok(atom)
+            }
+            p.pos += 1u64
+            (lo, hi)
+        },
+        _ => return Ok(atom),
+    }
+    let greedy = if bt_peek(p) == Some(b'?') {
+        p.pos += 1u64
+        false
+    } else {
+        true
+    }
+    Ok(bt_add(mut p, Repeat(atom, min_r, max_r, greedy)))
+}
+
+fn bt_parse_class(mut p: BtParser) -> Result[u32, String] {
+    p.pos += 1u64 // skip '['
+    let neg = if bt_peek(p) == Some(b'^') {
+        p.pos += 1u64;
+        true
+    } else {
+        false
+    }
+    let mut ranges: List[CharRange] = list.new()
+    let mut first = true
+    while let Some(b) = bt_peek(p) {
+        if b == b']' && !first {
+            p.pos += 1u64
+            return Ok(bt_add(mut p, Class(neg, take ranges)))
+        }
+        first = false
+        let c = bt_read_class_char(mut p)?
+        if bt_peek(p) == Some(b'-') && p.pos + 1u64 < list.len(p.src) && p.src[p.pos + 1u64] !=
+            b']' {
+            p.pos += 1u64
+            let hi = bt_read_class_char(mut p)?
+            list.push(mut ranges, CharRange(lo: c, hi: hi))
+        } else {
+            list.push(mut ranges, CharRange(lo: c, hi: c))
+        }
+    }
+    Error(string.from("unterminated character class"))
+}
+
+fn bt_read_class_char(mut p: BtParser) -> Result[u8, String] {
+    let Some(b) = bt_peek(p) else {
+        return Error(string.from("unexpected end of regex"))
+    }
+    p.pos += 1u64
+    if b != b'\\' {
+        return Ok(b)
+    }
+    let Some(e) = bt_peek(p) else {
+        return Error(string.from("trailing backslash in regex"))
+    }
+    p.pos += 1u64
+    Ok(match e {
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        b'f' => 12u8,
+        b'v' => 11u8,
+        b'0' => 0u8,
+        other => other,
+    })
+}
+
+fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
+    let Some(b) = bt_peek(p) else {
+        return Error(string.from("unexpected end of regex"))
+    }
+    match b {
+        b'.' => {
+            p.pos += 1u64;
+            Ok(bt_add(mut p, Any))
+        },
+        b'^' => {
+            p.pos += 1u64;
+            Ok(bt_add(mut p, AnchorStart))
+        },
+        b'$' => {
+            p.pos += 1u64;
+            Ok(bt_add(mut p, AnchorEnd))
+        },
+        b'[' => bt_parse_class(mut p),
+        b'(' => {
+            p.pos += 1u64
+            if bt_peek(p) == Some(b'?') {
+                p.pos += 1u64
+                let Some(k) = bt_peek(p) else {
+                    return Error(string.from("invalid regex group"))
+                }
+                if k == b':' {
+                    p.pos += 1u64
+                    let inner = bt_parse_alt(mut p, depth + 1u32)?
+                    if bt_peek(p) != Some(b')') {
+                        return Error(string.from("unclosed group"))
+                    }
+                    p.pos += 1u64
+                    return Ok(inner)
+                } else if k == b'=' || k == b'!' {
+                    p.pos += 1u64
+                    let inner = bt_parse_alt(mut p, depth + 1u32)?
+                    if bt_peek(p) != Some(b')') {
+                        return Error(string.from("unclosed lookahead"))
+                    }
+                    p.pos += 1u64
+                    return Ok(bt_add(mut p, LookAhead(k == b'=', inner)))
+                } else if k == b'<' {
+                    p.pos += 1u64
+                    let Some(k2) = bt_peek(p) else {
+                        return Error(string.from("invalid group"))
+                    }
+                    if k2 == b'=' || k2 == b'!' {
+                        p.pos += 1u64
+                        let inner = bt_parse_alt(mut p, depth + 1u32)?
+                        if bt_peek(p) != Some(b')') {
+                            return Error(string.from("unclosed lookbehind"))
+                        }
+                        p.pos += 1u64
+                        return Ok(bt_add(mut p, LookBehind(k2 == b'=', inner)))
+                    }
+                    // Named capturing group (?<name>...)
+                    while let Some(nc) = bt_peek(p) {
+                        p.pos += 1u64
+                        if nc == b'>' {
+                            break
+                        }
+                    }
+                    p.groups += 1u32
+                    let gid = p.groups
+                    let inner = bt_parse_alt(mut p, depth + 1u32)?
+                    if bt_peek(p) != Some(b')') {
+                        return Error(string.from("unclosed named group"))
+                    }
+                    p.pos += 1u64
+                    return Ok(bt_add(mut p, Group(gid, inner)))
+                }
+                return Error(string.from("unsupported regex group syntax"))
+            }
+            p.groups += 1u32
+            let gid = p.groups
+            let inner = bt_parse_alt(mut p, depth + 1u32)?
+            if bt_peek(p) != Some(b')') {
+                return Error(string.from("unclosed group"))
+            }
+            p.pos += 1u64
+            Ok(bt_add(mut p, Group(gid, inner)))
+        },
+        b'\\' => {
+            p.pos += 1u64
+            let Some(e) = bt_peek(p) else {
+                return Error(string.from("trailing backslash"))
+            }
+            p.pos += 1u64
+            Ok(match e {
+                b'd' => bt_add(mut p, Digit(false)),
+                b'D' => bt_add(mut p, Digit(true)),
+                b'w' => bt_add(mut p, Word(false)),
+                b'W' => bt_add(mut p, Word(true)),
+                b's' => bt_add(mut p, Space(false)),
+                b'S' => bt_add(mut p, Space(true)),
+                b'b' => bt_add(mut p, WordBound(false)),
+                b'B' => bt_add(mut p, WordBound(true)),
+                b'n' => bt_add(mut p, Lit(b'\n')),
+                b'r' => bt_add(mut p, Lit(b'\r')),
+                b't' => bt_add(mut p, Lit(b'\t')),
+                b'1' => bt_add(mut p, BackRef(1u32)),
+                b'2' => bt_add(mut p, BackRef(2u32)),
+                b'3' => bt_add(mut p, BackRef(3u32)),
+                b'4' => bt_add(mut p, BackRef(4u32)),
+                b'5' => bt_add(mut p, BackRef(5u32)),
+                b'6' => bt_add(mut p, BackRef(6u32)),
+                b'7' => bt_add(mut p, BackRef(7u32)),
+                b'8' => bt_add(mut p, BackRef(8u32)),
+                b'9' => bt_add(mut p, BackRef(9u32)),
+                other => bt_add(mut p, Lit(other)),
+            })
+        },
+        other => {
+            p.pos += 1u64
+            Ok(bt_add(mut p, Lit(other)))
+        },
+    }
+}
+
+pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
+    let f = parse_flags(flags_str)?
+    let std_pat = to_std_pattern(pat, f)
+    match std.regex.new(std_pat) {
+        Ok(take re) => {
+            let cache = std.regex.cache(re, 65536u64)
+            Ok(Linear(take re, take cache, f, clone(pat)))
+        },
+        Error(Syntax(se)) => {
+            // Fall back to fuel-charged backtracker for lookarounds & backreferences!
+            let mut p = BtParser(src: clone(string.as_bytes(pat)), pos: 0u64, nodes: list.new(),
+                groups: 0u32)
+            let root = bt_parse_alt(mut p, 0u32)?
+            if p.pos != list.len(p.src) {
+                return Error(string.from("unexpected token in regex"))
+            }
+            let BtParser(nodes: take bt_nodes, groups: bt_groups, ..) = take p
+            Ok(Backtrack(BtProg(nodes: take bt_nodes, root: root, num_groups: bt_groups, flags: f),
+                clone(pat)))
+        },
+        Error(TooBig(_)) => Error(string.from("regular expression too large")),
+    }
+}
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= b'A' && b <= b'Z' {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
+}
+
+fn is_space_byte(b: u8) -> bool {
+    b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 11u8 || b == 12u8
+}
+
+fn eq_byte(a: u8, b: u8, ci: bool) -> bool {
+    if ci {
+        ascii_lower(a) == ascii_lower(b)
+    } else {
+        a == b
+    }
+}
+
+// Fuel-charged bounded backtracking matcher.
+fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: List[Option[
+    MatchSpan]], mut fuel: u64, depth: u32) -> Result[Option[u64], String] {
+    if fuel == 0u64 {
+        return Error(string.from("RegExp exceeded step budget"))
+    }
+    fuel -= 1u64
+    if depth > 96u32 {
+        return Error(string.from("RegExp recursion limit exceeded"))
+    }
+    let n = list.len(text)
+    let ci = prog.flags.ignore_case
+    match prog.nodes[int.widen(node_id)] {
+        Lit(ch) => {
+            if pos < n && eq_byte(text[pos], ch, ci) {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        Any => {
+            if pos < n && (prog.flags.dot_all || (text[pos] != b'\n' && text[pos] != b'\r')) {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        Digit(neg) => {
+            if pos >= n {
+                return Ok(None)
+            }
+            let ok = text[pos] >= b'0' && text[pos] <= b'9'
+            if ok != neg {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        Word(neg) => {
+            if pos >= n {
+                return Ok(None)
+            }
+            let ok = is_word_byte(text[pos])
+            if ok != neg {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        Space(neg) => {
+            if pos >= n {
+                return Ok(None)
+            }
+            let ok = is_space_byte(text[pos])
+            if ok != neg {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        Class(neg, ranges) => {
+            if pos >= n {
+                return Ok(None)
+            }
+            let b = if ci {
+                ascii_lower(text[pos])
+            } else {
+                text[pos]
+            }
+            let mut matched = false
+            for r in ranges {
+                let lo = if ci {
+                    ascii_lower(r.lo)
+                } else {
+                    r.lo
+                }
+                let hi = if ci {
+                    ascii_lower(r.hi)
+                } else {
+                    r.hi
+                }
+                if b >= lo && b <= hi {
+                    matched = true;
+                    break
+                }
+            }
+            if matched != neg {
+                Ok(Some(pos + 1u64))
+            } else {
+                Ok(None)
+            }
+        },
+        AnchorStart => {
+            if pos == 0u64 || (prog.flags.multiline && pos > 0u64 && text[pos - 1u64] == b'\n') {
+                Ok(Some(pos))
+            } else {
+                Ok(None)
+            }
+        },
+        AnchorEnd => {
+            if pos == n || (prog.flags.multiline && pos < n && text[pos] == b'\n') {
+                Ok(Some(pos))
+            } else {
+                Ok(None)
+            }
+        },
+        WordBound(neg) => {
+            let left = pos > 0u64 && is_word_byte(text[pos - 1u64])
+            let right = pos < n && is_word_byte(text[pos])
+            let is_b = left != right
+            if is_b != neg {
+                Ok(Some(pos))
+            } else {
+                Ok(None)
+            }
+        },
+        BackRef(gid) => {
+            let idx: u64 = int.widen(gid)
+            if idx >= list.len(caps) {
+                return Ok(Some(pos))
+            }
+            let Some(sp) = caps[idx] else {
+                return Ok(Some(pos))
+            }
+            let len = sp.end - sp.start
+            if pos + len > n {
+                return Ok(None)
+            }
+            let mut k: u64 = 0u64
+            while k < len {
+                if !eq_byte(text[pos + k], text[sp.start + k], ci) {
+                    return Ok(None)
+                }
+                k += 1u64
+            }
+            Ok(Some(pos + len))
+        },
+        Seq(items) => bt_match_seq(prog, items, 0u64, text, pos, mut caps, mut fuel, depth + 1u32),
+        Alt(l, r) => {
+            let saved: List[Option[MatchSpan]] = clone(caps)
+            if let Some(end) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth +
+                1u32)? {
+                return Ok(Some(end))
+            }
+            caps = take saved
+            bt_match_node(prog, r, text, pos, mut caps, mut fuel, depth + 1u32)
+        },
+        Group(gid, child) => {
+            let saved: List[Option[MatchSpan]] = clone(caps)
+            if let Some(end) = bt_match_node(prog, child, text, pos, mut caps, mut fuel, depth +
+                1u32)? {
+                let gidx: u64 = int.widen(gid)
+                if gid > 0u32 && gidx < list.len(caps) {
+                    caps[gidx] = Some(MatchSpan(start: pos, end: end))
+                }
+                Ok(Some(end))
+            } else {
+                caps = take saved
+                Ok(None)
+            }
+        },
+        Repeat(child, min_r, max_r, greedy) => {
+            // Standalone repeat (continuation handled inside bt_match_seq when inside Seq)
+            let mut cur = pos
+            let mut count: u32 = 0u32
+            while count < max_r {
+                let saved: List[Option[MatchSpan]] = clone(caps)
+                match bt_match_node(prog, child, text, cur, mut caps, mut fuel, depth + 1u32)? {
+                    Some(next_p) => {
+                        if next_p == cur && count >= min_r {
+                            break
+                        }
+                        cur = next_p
+                        count += 1u32
+                        if !greedy && count >= min_r {
+                            return Ok(Some(cur))
+                        }
+                    },
+                    None => {
+                        caps = take saved
+                        break
+                    },
+                }
+            }
+            if count >= min_r {
+                Ok(Some(cur))
+            } else {
+                Ok(None)
+            }
+        },
+        LookAhead(positive, child) => {
+            let mut sub_caps: List[Option[MatchSpan]] = clone(caps)
+            let matched = match bt_match_node(prog, child, text, pos, mut sub_caps, mut fuel,
+                depth + 1u32)? {
+                Some(_) => true,
+                None => false,
+            }
+            if matched == positive {
+                if positive {
+                    caps = take sub_caps
+                }
+                Ok(Some(pos))
+            } else {
+                Ok(None)
+            }
+        },
+        LookBehind(positive, child) => {
+            // Scan backwards from pos for any start <= pos where child matches ending exactly at pos.
+            let mut matched = false
+            let mut s: i64 = int.narrow(pos)
+            while s >= 0i64 {
+                let mut sub_caps: List[Option[MatchSpan]] = clone(caps)
+                let su: u64 = int.narrow(s)
+                if let Some(end) = bt_match_node(prog, child, text, su, mut sub_caps, mut fuel,
+                    depth + 1u32)? {
+                    if end == pos {
+                        matched = true
+                        if positive {
+                            caps = take sub_caps
+                        }
+                        break
+                    }
+                }
+                s -= 1i64
+            }
+            if matched == positive {
+                Ok(Some(pos))
+            } else {
+                Ok(None)
+            }
+        },
+    }
+}
+
+// Sequence matcher with full backtracking over Repeat and Alt items!
+fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64, mut caps: List[
+    Option[MatchSpan]], mut fuel: u64, depth: u32) -> Result[Option[u64], String] {
+    if idx >= list.len(items) {
+        return Ok(Some(pos))
+    }
+    let item_id = items[idx]
+    match prog.nodes[int.widen(item_id)] {
+        Repeat(child, min_r, max_r, greedy) => {
+            // Collect match positions up to max_r, then backtrack in greedy or lazy order.
+            let mut positions: List[(u64, List[Option[MatchSpan]])] = list.new()
+            list.push(mut positions, (pos, clone(caps)))
+            let mut cur = pos
+            let mut count: u32 = 0u32
+            let mut cur_caps: List[Option[MatchSpan]] = clone(caps)
+            while count < max_r {
+                let saved: List[Option[MatchSpan]] = clone(cur_caps)
+                match bt_match_node(prog, child, text, cur, mut cur_caps, mut fuel, depth + 1u32)? {
+                    Some(next_p) => {
+                        if next_p == cur && count >= min_r {
+                            break
+                        }
+                        cur = next_p
+                        count += 1u32
+                        list.push(mut positions, (cur, clone(cur_caps)))
+                    },
+                    None => {
+                        cur_caps = take saved
+                        break
+                    },
+                }
+            }
+            let min_u: u64 = int.widen(min_r)
+            let plen = list.len(positions)
+            if plen <= min_u {
+                return Ok(None)
+            }
+            if greedy {
+                let mut k = plen
+                while k > min_u {
+                    k -= 1u64
+                    let (p_try, c_try) = view positions[k]
+                    let mut next_caps: List[Option[MatchSpan]] = clone(c_try)
+                    if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, p_try,
+                        mut next_caps, mut fuel, depth + 1u32)? {
+                        caps = take next_caps
+                        return Ok(Some(end))
+                    }
+                }
+                Ok(None)
+            } else {
+                let mut k = min_u
+                while k < plen {
+                    let (p_try, c_try) = view positions[k]
+                    let mut next_caps: List[Option[MatchSpan]] = clone(c_try)
+                    if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, p_try,
+                        mut next_caps, mut fuel, depth + 1u32)? {
+                        caps = take next_caps
+                        return Ok(Some(end))
+                    }
+                    k += 1u64
+                }
+                Ok(None)
+            }
+        },
+        Alt(l, r) => {
+            let saved: List[Option[MatchSpan]] = clone(caps)
+            if let Some(mid) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth +
+                1u32)? {
+                if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps,
+                    mut fuel, depth + 1u32)? {
+                    return Ok(Some(end))
+                }
+            }
+            caps = take saved
+            if let Some(mid) = bt_match_node(prog, r, text, pos, mut caps, mut fuel, depth +
+                1u32)? {
+                return bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps, mut fuel, depth +
+                    1u32)
+            }
+            Ok(None)
+        },
+        _ => {
+            if let Some(mid) = bt_match_node(prog, item_id, text, pos, mut caps, mut fuel, depth +
+                1u32)? {
+                bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps, mut fuel, depth + 1u32)
+            } else {
+                Ok(None)
+            }
+        },
+    }
+}
+
+pkg fn exec(mut c: Compiled, text: String, start_byte: u64, mut fuel: u64) -> Result[Option[
+    ExecResult], String] {
+    let raw = string.as_bytes(text)
+    let n = list.len(raw)
+    if start_byte > n {
+        return Ok(None)
+    }
+    match c {
+        Linear(re, mut cache, f, _) => {
+            let mut g = std.regex.groups(re)
+            if !std.regex.captures(re, mut cache, text, start_byte, mut g) {
+                return Ok(None)
+            }
+            let Some(m0) = std.regex.group(g, 0u64) else {
+                return Ok(None)
+            }
+            if f.sticky && m0.start != start_byte {
+                return Ok(None)
+            }
+            let glen = std.regex.group_len(re)
+            let mut gs: List[Option[MatchSpan]] = list.with_capacity(glen)
+            let mut i: u64 = 1u64
+            while i < glen {
+                let sp = match std.regex.group(g, i) {
+                    Some(m) => Some(MatchSpan(start: m.start, end: m.end)),
+                    None => None,
+                }
+                list.push(mut gs, take sp)
+                i += 1u64
+            }
+            Ok(Some(ExecResult(full: MatchSpan(start: m0.start, end: m0.end), groups: take gs)))
+        },
+        Backtrack(prog, _) => {
+            let max_start = if prog.flags.sticky {
+                start_byte
+            } else {
+                n
+            }
+            let mut p = start_byte
+            while p <= max_start {
+                let cap_len: u64 = (int.widen(prog.num_groups) : u64) + 1u64
+                let mut caps: List[Option[MatchSpan]] = list.with_capacity(cap_len)
+                list.fill(mut caps, cap_len, None)
+                if let Some(end) = bt_match_node(prog, prog.root, raw, p, mut caps, mut fuel,
+                    0u32)? {
+                    let mut gs: List[Option[MatchSpan]] = list.with_capacity(int.widen(
+                        prog.num_groups))
+                    let mut i: u64 = 1u64
+                    while i < list.len(caps) {
+                        list.push(mut gs, caps[i])
+                        i += 1u64
+                    }
+                    return Ok(Some(ExecResult(full: MatchSpan(start: p, end: end),
+                        groups: take gs)))
+                }
+                p += 1u64
+            }
+            Ok(None)
+        },
+    }
+}

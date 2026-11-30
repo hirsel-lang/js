@@ -1,0 +1,88 @@
+type RepeatWork: send {
+    source: String,
+    output: String,
+    offset: u64,
+    copies: u64,
+    reserved: u64,
+    destination: u64
+}
+
+fn prepare_repeat(mut vm: Vm, receiver: u64, args: List[u64], destination: u64) -> Result[
+    RepeatWork, u64] {
+    let source = to_string_native(mut vm, receiver)?
+    let count = to_number(mut vm, arg_or(args, 0))?
+    if !std.float.is_finite(count) || float.lt(count, 0.0) {
+        return Err_range(mut vm, string.from("Invalid count value"))
+    }
+    let width = string.byte_len(source)
+    let copies: u64 = if width == 0 {
+        0
+    } else {
+        let Ok(value) = (float.to_int(float.trunc(count)) : Result[u64, FloatError]) else {
+            vm.stop = Some(js.limit_error(ChargedBytes))
+            return Error(val.UNDEFINED)
+        }
+        value
+    }
+    let Some(size) = int.checked_mul(width, copies) else {
+        vm.stop = Some(js.limit_error(ChargedBytes))
+        return Error(val.UNDEFINED)
+    }
+    let overhead = if size <= 48 {
+        64 + size
+    } else {
+        32
+    }
+    let reserved = int.saturating_add(size, overhead + width + bytes[RepeatWork])
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    Ok(RepeatWork(source: take source, output: string.new(), offset: 0, copies: copies,
+        reserved: reserved, destination: destination))
+}
+
+fn advance_repeat(mut vm: Vm, mut work: RepeatWork, can_yield: bool) -> Result[bool, u64] {
+    let width = string.byte_len(work.source)
+    while work.copies != 0 {
+        if can_yield && slice_ended(vm) {
+            return Ok(false)
+        }
+        take_work(mut vm, 1)?
+        let (scalar, offset) = option.unwrap(string.next_scalar(work.source, work.offset))
+        string.push_char(mut work.output, scalar)
+        if offset == width {
+            work.offset = 0
+            work.copies -= 1
+        } else {
+            work.offset = offset
+        }
+    }
+    Ok(true)
+}
+
+fn complete_repeat(mut vm: Vm, take work: RepeatWork) -> Result[u64, u64] {
+    let RepeatWork(output: take output, reserved: reserved, ..) = take work
+    vm.h.heap_bytes -= reserved
+    alloc_str_val(mut vm, take output)
+}
+
+fn repeat_now(mut vm: Vm, receiver: u64, args: List[u64]) -> Result[u64, u64] {
+    let mut work = prepare_repeat(mut vm, receiver, args, 0)?
+    let _ = advance_repeat(mut vm, mut work, false)?
+    complete_repeat(mut vm, take work)
+}
+
+fn finish_pending_repeat(mut vm: Vm, can_yield: bool) -> Result[bool, u64] {
+    let Some(take pending) = replace(mut vm.repeat, None) else {
+        return Ok(true)
+    }
+    let mut work = take pending
+    if !advance_repeat(mut vm, mut work, can_yield)? {
+        vm.repeat = Some(take work)
+        return Ok(false)
+    }
+    let destination = work.destination
+    let value = complete_repeat(mut vm, take work)?
+    vm.regs[destination] = value
+    Ok(true)
+}

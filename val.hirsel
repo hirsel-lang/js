@@ -1,0 +1,253 @@
+// NaN-boxed u64 JS value representation + sans-IO host boundary types.
+//
+// Canonical f64 NaN in Hirsel SEM-2 is 0x7ff8_0000_0000_0000 (sign bit 0).
+// Every non-f64 value lives in the negative quiet-NaN space (top 13 bits all 1):
+//   0xfff8_0000_0000_0000 | u32        -> signed i32 fast path
+//   0xfff9_0000_0000_0000 | tag        -> undefined(0), null(1), false(2), true(3), hole(4)
+//   0xfffa_0000_0000_0000 | u32        -> string arena handle
+//   0xfffb_00kk_hhhh_hhhh              -> heap object handle (kk = kind u8, h = u32)
+// Every other bit pattern is an IEEE-754 f64 (NaN canonicalised on box).
+pkg const NAN_CANON: u64 = 0x7ff8000000000000u64
+
+pkg const POS_INF_BITS: u64 = 0x7ff0000000000000u64
+
+pkg const NEG_INF_BITS: u64 = 0xfff0000000000000u64
+
+pkg const NEG_ZERO_BITS: u64 = 0x8000000000000000u64
+
+pkg const TAG_SPACE_MASK: u64 = 0xfff8000000000000u64
+
+pkg const TAG_MASK: u64 = 0xffff000000000000u64
+
+pkg const TAG_INT: u64 = 0xfff8000000000000u64
+
+pkg const TAG_SPEC: u64 = 0xfff9000000000000u64
+
+pkg const TAG_STR: u64 = 0xfffa000000000000u64
+
+pkg const TAG_OBJ: u64 = 0xfffb000000000000u64
+
+pkg const UNDEFINED: u64 = 0xfff9000000000000u64
+
+pkg const NULL: u64 = 0xfff9000000000001u64
+
+pkg const FALSE: u64 = 0xfff9000000000002u64
+
+pkg const TRUE: u64 = 0xfff9000000000003u64
+
+pkg const HOLE: u64 = 0xfff9000000000004u64
+
+pkg const KIND_OBJ: u8 = 0u8
+
+pkg const KIND_ARR: u8 = 1u8
+
+pkg const KIND_CLOSURE: u8 = 2u8
+
+pkg const KIND_NATIVE: u8 = 3u8
+
+pkg const KIND_BOUND: u8 = 4u8
+
+pkg const KIND_PROMISE: u8 = 5u8
+
+pkg const KIND_MAP: u8 = 6u8
+
+pkg const KIND_SET: u8 = 7u8
+
+pkg const KIND_REGEX: u8 = 8u8
+
+pkg const KIND_BIGINT: u8 = 9u8
+
+pkg const KIND_SYMBOL: u8 = 10u8
+
+pkg const KIND_BYTES: u8 = 11u8
+
+pkg const KIND_GEN: u8 = 13u8
+
+pkg fn is_f64(v: u64) -> bool {
+    (v & TAG_SPACE_MASK) != TAG_SPACE_MASK
+}
+
+pkg fn is_i32(v: u64) -> bool {
+    (v & TAG_MASK) == TAG_INT
+}
+
+pkg fn is_number(v: u64) -> bool {
+    is_f64(v) || is_i32(v)
+}
+
+pkg fn is_spec(v: u64) -> bool {
+    (v & TAG_MASK) == TAG_SPEC
+}
+
+pkg fn is_bool(v: u64) -> bool {
+    v == FALSE || v == TRUE
+}
+
+pkg fn is_str(v: u64) -> bool {
+    (v & TAG_MASK) == TAG_STR
+}
+
+pkg fn is_obj(v: u64) -> bool {
+    (v & TAG_MASK) == TAG_OBJ
+}
+
+pkg fn obj_kind(v: u64) -> u8 {
+    int.truncate((v >> 32u64) & 255u64)
+}
+
+pkg fn is_kind(v: u64, kind: u8) -> bool {
+    is_obj(v) && obj_kind(v) == kind
+}
+
+pkg fn box_i32(n: i32) -> u64 {
+    let bits: u32 = int.truncate(n)
+    TAG_INT | int.widen(bits)
+}
+
+pkg fn unbox_i32(v: u64) -> i32 {
+    let bits: u32 = int.truncate(v)
+    int.truncate(bits)
+}
+
+pkg fn widen_i64(n: i32) -> i64 {
+    int.widen(n)
+}
+
+pkg fn box_f64(x: f64) -> u64 {
+    // Canonicalise any NaN (including negative NaN) so it never enters TAG_SPACE_MASK.
+    if std.float.is_nan(x) {
+        return NAN_CANON
+    }
+    float.to_bits64(x)
+}
+
+pkg fn box_num(x: f64) -> u64 {
+    let bits = float.to_bits64(x)
+    if bits == NEG_ZERO_BITS {
+        return NEG_ZERO_BITS
+    }
+    if std.float.is_finite(x) {
+        if float.eq(float.trunc(x), x) && float.ge(x, -2147483648.0) && float.le(x, 2147483647.0) {
+            if let Ok(n) = (float.to_int(x) : Result[i32, FloatError]) {
+                return box_i32(n)
+            }
+        }
+    }
+    box_f64(x)
+}
+
+pkg fn unbox_f64(v: u64) -> f64 {
+    if is_i32(v) {
+        float.from_int(unbox_i32(v))
+    } else {
+        float.from_bits64(v)
+    }
+}
+
+pkg fn box_bool(b: bool) -> u64 {
+    if b {
+        TRUE
+    } else {
+        FALSE
+    }
+}
+
+pkg fn box_str(h: u32) -> u64 {
+    TAG_STR | int.widen(h)
+}
+
+pkg fn unbox_str(v: u64) -> u32 {
+    int.truncate(v)
+}
+
+pkg fn box_obj(kind: u8, h: u32) -> u64 {
+    let k: u64 = int.widen(kind)
+    let id: u64 = int.widen(h)
+    TAG_OBJ | (k << 32u64) | id
+}
+
+pkg fn unbox_handle(v: u64) -> u32 {
+    int.truncate(v)
+}
+
+pkg fn to_int32(x: f64) -> i32 {
+    if !std.float.is_finite(x) || float.eq(x, 0.0) {
+        return 0i32
+    }
+    let t = float.trunc(x)
+    let two32: f64 = 4294967296.0
+    let mut m = t - float.floor(t / two32) * two32
+    if float.ge(m, 2147483648.0) {
+        m = m - two32
+    }
+    match (float.to_int(m) : Result[i64, FloatError]) {
+        Ok(n) => int.truncate(n),
+        Error(_) => 0i32,
+    }
+}
+
+pkg fn to_uint32(x: f64) -> u32 {
+    int.truncate(to_int32(x))
+}
+
+// ---- Public sans-IO boundary types ----
+pkg type Span: codec + send + key {
+    start: u32,
+    end: u32
+}
+
+pkg type Diagnostic: codec + send {
+    kind: String,
+    message: String,
+    span: Span,
+    line: u32,
+    col: u32
+}
+
+pkg type CompileMeter {
+    step_limit: u64,
+    byte_limit: u64,
+    steps: u64,
+    live: u64,
+    peak: u64,
+    failure: Option[js.LimitKind]
+}
+
+/// Records a hard compile limit. Exhaustion is sticky: later charges are ignored and the
+/// lexer, parser and compiler stop at their next boundary.
+pkg fn refuse_compile(mut meter: CompileMeter, limit: js.LimitKind) {
+    if let None = meter.failure {
+        meter.failure = Some(limit)
+    }
+}
+
+pkg fn compile_refused(meter: CompileMeter) -> bool {
+    match meter.failure {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pkg fn compile_charge(mut meter: CompileMeter, work: u64, storage: u64) {
+    if compile_refused(meter) {
+        return
+    }
+    if work > meter.step_limit - meter.steps {
+        meter.steps = meter.step_limit
+        refuse_compile(mut meter, Steps)
+        return
+    }
+    meter.steps += work
+    if storage > meter.byte_limit - meter.live {
+        refuse_compile(mut meter, ChargedBytes)
+        return
+    }
+    meter.live += storage
+    meter.peak = order.max(meter.peak, meter.live)
+}
+
+pkg fn compile_refund(mut meter: CompileMeter, storage: u64) {
+    if !compile_refused(meter) {
+        meter.live -= storage
+    }
+}

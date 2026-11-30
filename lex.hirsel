@@ -1,0 +1,924 @@
+// Full JS/TS lexer with template-literal interpolation stack, context-aware regex literals,
+// #private identifiers, BigInt literals (123n), numeric separators, and byte spans.
+pkg type TokKind: key + send = Eof | Num(String) | BigIntLit(String) | Str(Bytes) | TplNoSub(Bytes)
+    | TplHead(Bytes) | TplMid(Bytes) | TplTail(Bytes) | Regex(String, String) | Ident(String)
+    | PrivIdent(String)
+// Keywords
+    | KwLet | KwConst | KwVar | KwFunction | KwReturn | KwIf | KwElse | KwWhile | KwDo | KwFor
+    | KwOf | KwIn | KwBreak | KwContinue | KwSwitch | KwCase | KwDefault | KwTry | KwCatch
+    | KwFinally | KwThrow | KwNew | KwThis | KwSuper | KwClass | KwExtends | KwStatic | KwGet
+    | KwSet | KwAsync | KwAwait | KwYield | KwTypeof | KwVoid | KwDelete | KwInstanceof | KwTrue
+    | KwFalse | KwNull | KwUndefined
+// TS keywords (contextual in JS, handled cleanly by parser)
+    | KwType | KwInterface | KwEnum | KwAs | KwSatisfies | KwReadonly | KwPublic | KwPrivate
+    | KwProtected | KwImplements | KwDeclare | KwAbstract | KwImport | KwExport | KwFrom | KwWith
+    | KwNamespace
+// Punctuation & operators
+    | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Semi | Comma | Colon | Dot
+    | DotDotDot | Question | QuestionDot | QuestionQuestion | Arrow | Plus | Minus | Star | StarStar
+    | Slash | Percent | PlusPlus | MinusMinus | Eq | EqEq | EqEqEq | BangEq | BangEqEq | Lt | Le
+    | Gt | Ge | LtLt | GtGt | GtGtGt | Amp | Pipe | Caret | Tilde | Bang | AmpAmp | PipePipe
+    | PlusEq | MinusEq | StarEq | StarStarEq | SlashEq | PercentEq | LtLtEq | GtGtEq | GtGtGtEq
+    | AmpEq | PipeEq | CaretEq | AmpAmpEq | PipePipeEq | QuestionQuestionEq | At
+
+pkg type Token: send {
+    kind: TokKind,
+    span: val.Span,
+    line_before: bool
+}
+
+scoped type Lexer {
+    src: Bytes,
+    pos: u64,
+    line_before: bool,
+    brace_depth: List[u32], // Tracks `${ ... }` template nesting!
+    prev_allows_regex: bool
+}
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' || b == b'$' || b >= 128u8
+}
+
+fn is_ident_part(b: u8) -> bool {
+    is_ident_start(b) || (b >= b'0' && b <= b'9')
+}
+
+fn hex_val(b: u8) -> Option[u32] {
+    let d = int.ascii_digit(b, 16u32)?
+    Some(int.widen(d))
+}
+
+fn keyword_of(s: String) -> TokKind {
+    if s == "let" {
+        return KwLet
+    }
+    if s == "const" {
+        return KwConst
+    }
+    if s == "var" {
+        return KwVar
+    }
+    if s == "function" {
+        return KwFunction
+    }
+    if s == "return" {
+        return KwReturn
+    }
+    if s == "if" {
+        return KwIf
+    }
+    if s == "else" {
+        return KwElse
+    }
+    if s == "while" {
+        return KwWhile
+    }
+    if s == "do" {
+        return KwDo
+    }
+    if s == "for" {
+        return KwFor
+    }
+    if s == "of" {
+        return KwOf
+    }
+    if s == "in" {
+        return KwIn
+    }
+    if s == "break" {
+        return KwBreak
+    }
+    if s == "continue" {
+        return KwContinue
+    }
+    if s == "switch" {
+        return KwSwitch
+    }
+    if s == "case" {
+        return KwCase
+    }
+    if s == "default" {
+        return KwDefault
+    }
+    if s == "try" {
+        return KwTry
+    }
+    if s == "catch" {
+        return KwCatch
+    }
+    if s == "finally" {
+        return KwFinally
+    }
+    if s == "throw" {
+        return KwThrow
+    }
+    if s == "new" {
+        return KwNew
+    }
+    if s == "this" {
+        return KwThis
+    }
+    if s == "super" {
+        return KwSuper
+    }
+    if s == "class" {
+        return KwClass
+    }
+    if s == "extends" {
+        return KwExtends
+    }
+    if s == "static" {
+        return KwStatic
+    }
+    if s == "get" {
+        return KwGet
+    }
+    if s == "set" {
+        return KwSet
+    }
+    if s == "async" {
+        return KwAsync
+    }
+    if s == "await" {
+        return KwAwait
+    }
+    if s == "yield" {
+        return KwYield
+    }
+    if s == "typeof" {
+        return KwTypeof
+    }
+    if s == "void" {
+        return KwVoid
+    }
+    if s == "delete" {
+        return KwDelete
+    }
+    if s == "instanceof" {
+        return KwInstanceof
+    }
+    if s == "true" {
+        return KwTrue
+    }
+    if s == "false" {
+        return KwFalse
+    }
+    if s == "null" {
+        return KwNull
+    }
+    if s == "type" {
+        return KwType
+    }
+    if s == "interface" {
+        return KwInterface
+    }
+    if s == "enum" {
+        return KwEnum
+    }
+    if s == "as" {
+        return KwAs
+    }
+    if s == "satisfies" {
+        return KwSatisfies
+    }
+    if s == "readonly" {
+        return KwReadonly
+    }
+    if s == "public" {
+        return KwPublic
+    }
+    if s == "private" {
+        return KwPrivate
+    }
+    if s == "protected" {
+        return KwProtected
+    }
+    if s == "implements" {
+        return KwImplements
+    }
+    if s == "declare" {
+        return KwDeclare
+    }
+    if s == "abstract" {
+        return KwAbstract
+    }
+    if s == "import" {
+        return KwImport
+    }
+    if s == "export" {
+        return KwExport
+    }
+    if s == "from" {
+        return KwFrom
+    }
+    if s == "with" {
+        return KwWith
+    }
+    if s == "namespace" {
+        return KwNamespace
+    }
+    Ident(clone(s))
+}
+
+fn allows_regex_after(k: TokKind) -> bool {
+    match k {
+        Num(_) => false,
+        BigIntLit(_) => false,
+        Str(_) => false,
+        TplNoSub(_) => false,
+        TplTail(_) => false,
+        Regex(_, _) => false,
+        Ident(_) => false,
+        PrivIdent(_) => false,
+        KwTrue => false,
+        KwFalse => false,
+        KwNull => false,
+        KwThis => false,
+        KwSuper => false,
+        RParen => false,
+        RBracket => false,
+        RBrace => false,
+        PlusPlus => false,
+        MinusMinus => false,
+        _ => true,
+    }
+}
+
+pkg fn line_col(src: Bytes, byte_pos: u32) -> (u32, u32) {
+    let limit: u64 = order.min(int.widen(byte_pos), list.len(src))
+    let mut line: u32 = 1u32
+    let mut col: u32 = 1u32
+    let mut i: u64 = 0u64
+    while i < limit {
+        if src[i] == b'\n' {
+            line += 1u32
+            col = 1u32
+        } else {
+            col += 1u32
+        }
+        i += 1u64
+    }
+    (line, col)
+}
+
+fn lex_err(src: Bytes, pos: u64, take msg: String) -> val.Diagnostic {
+    let sp: u32 = int.narrow(pos)
+    let (line, col) = line_col(src, sp)
+    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg, span: val.Span(start: sp,
+        end: sp), line: line, col: col)
+}
+
+fn skip_ws_comments(mut lx: Lexer) -> Result[(), val.Diagnostic] {
+    let n = list.len(lx.src)
+    lx.line_before = false
+    // Skip hashbang at start of file
+    if lx.pos == 0u64 && n >= 2u64 && lx.src[0u64] == b'#' && lx.src[1u64] == b'!' {
+        while lx.pos < n && lx.src[lx.pos] != b'\n' {
+            lx.pos += 1u64
+        }
+    }
+    loop {
+        if lx.pos >= n {
+            break
+        }
+        let b = lx.src[lx.pos]
+        if b == b' ' || b == b'\t' || b == 11u8 || b == 12u8 || b == b'\r' {
+            lx.pos += 1u64
+        } else if b == b'\n' {
+            lx.line_before = true
+            lx.pos += 1u64
+        } else if b == b'/' && lx.pos + 1u64 < n && lx.src[lx.pos + 1u64] == b'/' {
+            lx.pos += 2u64
+            while lx.pos < n && lx.src[lx.pos] != b'\n' {
+                lx.pos += 1u64
+            }
+        } else if b == b'/' && lx.pos + 1u64 < n && lx.src[lx.pos + 1u64] == b'*' {
+            let start = lx.pos
+            lx.pos += 2u64
+            let mut closed = false
+            while lx.pos + 1u64 < n {
+                if lx.src[lx.pos] == b'\n' {
+                    lx.line_before = true
+                }
+                if lx.src[lx.pos] == b'*' && lx.src[lx.pos + 1u64] == b'/' {
+                    lx.pos += 2u64
+                    closed = true
+                    break
+                }
+                lx.pos += 1u64
+            }
+            if !closed {
+                return Error(lex_err(lx.src, start, string.from("unterminated block comment")))
+            }
+        } else {
+            break
+        }
+    }
+    Ok(())
+}
+
+fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
+    let n = list.len(lx.src)
+    if lx.pos >= n {
+        return Error(lex_err(lx.src, lx.pos, string.from("unexpected end of escape sequence")))
+    }
+    let e = lx.src[lx.pos]
+    lx.pos += 1u64
+    match e {
+        b'n' => list.push(mut out, b'\n'),
+        b'r' => list.push(mut out, b'\r'),
+        b't' => list.push(mut out, b'\t'),
+        b'b' => list.push(mut out, 8u8),
+        b'f' => list.push(mut out, 12u8),
+        b'v' => list.push(mut out, 11u8),
+        b'0' => list.push(mut out, 0u8),
+        b'\n' => (),
+        b'\r' => if lx.pos < n && lx.src[lx.pos] == b'\n' {
+            lx.pos += 1u64
+        },
+        b'x' => {
+            if lx.pos + 2u64 > n {
+                return Error(lex_err(lx.src, lx.pos, string.from("invalid hex escape")))
+            }
+            let Some(h1) = hex_val(lx.src[lx.pos]) else {
+                return Error(lex_err(lx.src, lx.pos, string.from("invalid hex escape")))
+            }
+            let Some(h2) = hex_val(lx.src[lx.pos + 1u64]) else {
+                return Error(lex_err(lx.src, lx.pos, string.from("invalid hex escape")))
+            }
+            lx.pos += 2u64
+            str_js.push_codepoint_wtf8(mut out, (h1 << 4u32) | h2)
+        },
+        b'u' => {
+            if lx.pos < n && lx.src[lx.pos] == b'{' {
+                lx.pos += 1u64
+                let mut cp: u32 = 0u32
+                let mut any = false
+                while lx.pos < n && lx.src[lx.pos] != b'}' {
+                    let Some(h) = hex_val(lx.src[lx.pos]) else {
+                        return Error(lex_err(lx.src, lx.pos, string.from("invalid unicode escape")))
+                    }
+                    cp = (cp << 4u32) | h
+                    if cp > 0x10ffffu32 {
+                        return Error(lex_err(lx.src, lx.pos, string.from(
+                            "unicode code point out of range")))
+                    }
+                    any = true
+                    lx.pos += 1u64
+                }
+                if !any || lx.pos >= n || lx.src[lx.pos] != b'}' {
+                    return Error(lex_err(lx.src, lx.pos, string.from(
+                        "unterminated unicode escape")))
+                }
+                lx.pos += 1u64
+                str_js.push_codepoint_wtf8(mut out, cp)
+            } else {
+                if lx.pos + 4u64 > n {
+                    return Error(lex_err(lx.src, lx.pos, string.from("invalid \\uXXXX escape")))
+                }
+                let mut cp: u32 = 0u32
+                let mut k: u64 = 0u64
+                while k < 4u64 {
+                    let Some(h) = hex_val(lx.src[lx.pos + k]) else {
+                        return Error(lex_err(lx.src, lx.pos, string.from("invalid \\uXXXX escape")))
+                    }
+                    cp = (cp << 4u32) | h
+                    k += 1u64
+                }
+                lx.pos += 4u64
+                // Combine surrogate pair \uD800..\uDBFF followed by \uDC00..\uDFFF
+                if cp >= 0xd800u32 && cp <= 0xdbffu32 && lx.pos + 6u64 <= n && lx.src[lx.pos] ==
+                    b'\\' && lx.src[lx.pos + 1u64] == b'u' {
+                    let mut lo: u32 = 0u32
+                    let mut ok_lo = true
+                    let mut j: u64 = 0u64
+                    while j < 4u64 {
+                        match hex_val(lx.src[lx.pos + 2u64 + j]) {
+                            Some(h) => {
+                                lo = (lo << 4u32) | h
+                            },
+                            None => {
+                                ok_lo = false
+                            },
+                        }
+                        j += 1u64
+                    }
+                    if ok_lo && lo >= 0xdc00u32 && lo <= 0xdfffu32 {
+                        lx.pos += 6u64
+                        let combined = 0x10000u32 + ((cp - 0xd800u32) << 10u32) + (lo - 0xdc00u32)
+                        str_js.push_codepoint_wtf8(mut out, combined)
+                        return Ok(())
+                    }
+                }
+                str_js.push_codepoint_wtf8(mut out, cp)
+            }
+        },
+        other => list.push(mut out, other),
+    }
+    Ok(())
+}
+
+fn read_string(mut lx: Lexer, quote: u8) -> Result[Bytes, val.Diagnostic] {
+    let start = lx.pos
+    lx.pos += 1u64
+    let n = list.len(lx.src)
+    let mut out: Bytes = list.new()
+    while lx.pos < n {
+        let b = lx.src[lx.pos]
+        if b == quote {
+            lx.pos += 1u64
+            return Ok(take out)
+        }
+        if b == b'\n' || b == b'\r' {
+            return Error(lex_err(lx.src, start, string.from("unterminated string literal")))
+        }
+        if b == b'\\' {
+            lx.pos += 1u64
+            read_escape(mut lx, mut out)?
+        } else {
+            list.push(mut out, b)
+            lx.pos += 1u64
+        }
+    }
+    Error(lex_err(lx.src, start, string.from("unterminated string literal")))
+}
+
+fn read_template(mut lx: Lexer, is_head: bool) -> Result[TokKind, val.Diagnostic] {
+    let start = lx.pos
+    lx.pos += 1u64 // skip '`' or '}'
+    let n = list.len(lx.src)
+    let mut out: Bytes = list.new()
+    while lx.pos < n {
+        let b = lx.src[lx.pos]
+        if b == b'`' {
+            lx.pos += 1u64
+            return Ok(if is_head {
+                TplNoSub(take out)
+            } else {
+                TplTail(take out)
+            })
+        }
+        if b == b'$' && lx.pos + 1u64 < n && lx.src[lx.pos + 1u64] == b'{' {
+            lx.pos += 2u64
+            list.push(mut lx.brace_depth, 0u32)
+            return Ok(if is_head {
+                TplHead(take out)
+            } else {
+                TplMid(take out)
+            })
+        }
+        if b == b'\\' {
+            lx.pos += 1u64
+            read_escape(mut lx, mut out)?
+        } else if b == b'\r' {
+            list.push(mut out, b'\n')
+            lx.pos += 1u64
+            if lx.pos < n && lx.src[lx.pos] == b'\n' {
+                lx.pos += 1u64
+            }
+        } else {
+            list.push(mut out, b)
+            lx.pos += 1u64
+        }
+    }
+    Error(lex_err(lx.src, start, string.from("unterminated template literal")))
+}
+
+fn read_regex(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
+    let start = lx.pos
+    lx.pos += 1u64 // skip '/'
+    let n = list.len(lx.src)
+    let mut pat: Bytes = list.new()
+    let mut in_class = false
+    let mut closed = false
+    while lx.pos < n {
+        let b = lx.src[lx.pos]
+        if b == b'\n' || b == b'\r' {
+            return Error(lex_err(lx.src, start, string.from("unterminated regex literal")))
+        }
+        if b == b'\\' && lx.pos + 1u64 < n {
+            list.push(mut pat, b)
+            list.push(mut pat, lx.src[lx.pos + 1u64])
+            lx.pos += 2u64
+        } else if b == b'[' {
+            in_class = true
+            list.push(mut pat, b)
+            lx.pos += 1u64
+        } else if b == b']' {
+            in_class = false
+            list.push(mut pat, b)
+            lx.pos += 1u64
+        } else if b == b'/' && !in_class {
+            lx.pos += 1u64
+            closed = true
+            break
+        } else {
+            list.push(mut pat, b)
+            lx.pos += 1u64
+        }
+    }
+    if !closed {
+        return Error(lex_err(lx.src, start, string.from("unterminated regex literal")))
+    }
+    let mut flags: Bytes = list.new()
+    while lx.pos < n && is_ident_part(lx.src[lx.pos]) {
+        list.push(mut flags, lx.src[lx.pos])
+        lx.pos += 1u64
+    }
+    let Ok(take pstr) = string.from_utf8(take pat) else {
+        return Error(lex_err(lx.src, start, string.from("invalid UTF-8 in regex")))
+    }
+    let Ok(take fstr) = string.from_utf8(take flags) else {
+        return Error(lex_err(lx.src, start, string.from("invalid UTF-8 in regex flags")))
+    }
+    Ok(Regex(take pstr, take fstr))
+}
+
+fn read_number(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
+    let start = lx.pos
+    let n = list.len(lx.src)
+    let mut raw: Bytes = list.new()
+    if lx.src[lx.pos] == b'0' && lx.pos + 1u64 < n {
+        let c1 = lx.src[lx.pos + 1u64]
+        if c1 == b'x' || c1 == b'X' || c1 == b'b' || c1 == b'B' || c1 == b'o' || c1 == b'O' {
+            list.push(mut raw, b'0')
+            list.push(mut raw, c1)
+            lx.pos += 2u64
+            while lx.pos < n {
+                let ch = lx.src[lx.pos]
+                if ch == b'_' {
+                    lx.pos += 1u64;
+                    continue
+                }
+                if (ch >= b'0' && ch <= b'9') || (ch >= b'a' && ch <= b'f') || (ch >= b'A' && ch <=
+                    b'F') {
+                    list.push(mut raw, ch)
+                    lx.pos += 1u64
+                } else {
+                    break
+                }
+            }
+            let s = result.unwrap(string.from_utf8(take raw))
+            if lx.pos < n && lx.src[lx.pos] == b'n' {
+                lx.pos += 1u64
+                return Ok(BigIntLit(take s))
+            }
+            return Ok(Num(take s))
+        }
+    }
+    while lx.pos < n {
+        let ch = lx.src[lx.pos]
+        if ch == b'_' {
+            lx.pos += 1u64;
+            continue
+        }
+        if ch >= b'0' && ch <= b'9' {
+            list.push(mut raw, ch)
+            lx.pos += 1u64
+        } else {
+            break
+        }
+    }
+    let mut is_float = false
+    if lx.pos < n && lx.src[lx.pos] == b'.' {
+        // Avoid eating `..` or `...`
+        if lx.pos + 1u64 >= n || lx.src[lx.pos + 1u64] != b'.' {
+            is_float = true
+            list.push(mut raw, b'.')
+            lx.pos += 1u64
+            while lx.pos < n {
+                let ch = lx.src[lx.pos]
+                if ch == b'_' {
+                    lx.pos += 1u64;
+                    continue
+                }
+                if ch >= b'0' && ch <= b'9' {
+                    list.push(mut raw, ch)
+                    lx.pos += 1u64
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    if lx.pos < n && (lx.src[lx.pos] == b'e' || lx.src[lx.pos] == b'E') {
+        is_float = true
+        list.push(mut raw, b'e')
+        lx.pos += 1u64
+        if lx.pos < n && (lx.src[lx.pos] == b'+' || lx.src[lx.pos] == b'-') {
+            list.push(mut raw, lx.src[lx.pos])
+            lx.pos += 1u64
+        }
+        while lx.pos < n {
+            let ch = lx.src[lx.pos]
+            if ch == b'_' {
+                lx.pos += 1u64;
+                continue
+            }
+            if ch >= b'0' && ch <= b'9' {
+                list.push(mut raw, ch)
+                lx.pos += 1u64
+            } else {
+                break
+            }
+        }
+    }
+    let s = result.unwrap(string.from_utf8(take raw))
+    if !is_float && lx.pos < n && lx.src[lx.pos] == b'n' {
+        lx.pos += 1u64
+        return Ok(BigIntLit(take s))
+    }
+    let _ = start
+    Ok(Num(take s))
+}
+
+pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Token],
+    val.Diagnostic] {
+    let input_bytes = string.byte_len(source)
+    // The lexer scans this input and retains a working copy during tokenization.
+    val.compile_charge(mut meter, input_bytes, input_bytes)
+    let raw: Bytes = clone(string.as_bytes(source))
+    let mut lx = Lexer(src: take raw, pos: 0u64, line_before: false, brace_depth: list.new(),
+        prev_allows_regex: true)
+    let mut out: List[Token] = list.new()
+    let n = list.len(lx.src)
+    loop {
+        skip_ws_comments(mut lx)?
+        let start = lx.pos
+        let lb = lx.line_before
+        val.compile_charge(mut meter, 1, bytes[Token])
+        if start >= n || val.compile_refused(meter) {
+            let end_u: u32 = int.narrow(start)
+            list.push(mut out, Token(kind: Eof, span: val.Span(start: end_u, end: end_u),
+                line_before: lb))
+            break
+        }
+        let b = lx.src[start]
+        let kind: TokKind = if b == b'\'' || b == b'"' {
+            Str(read_string(mut lx, b)?)
+        } else if b == b'`' {
+            read_template(mut lx, true)?
+        } else if b == b'}' && list.len(lx.brace_depth) > 0u64 && lx.brace_depth[list.len(
+            lx.brace_depth) - 1u64] == 0u32 {
+            let _ = list.pop(mut lx.brace_depth)
+            read_template(mut lx, false)?
+        } else if (b >= b'0' && b <= b'9') || (b == b'.' && start + 1u64 < n && lx.src[start +
+            1u64] >= b'0' && lx.src[start + 1u64] <= b'9') {
+            read_number(mut lx)?
+        } else if b == b'#' {
+            lx.pos += 1u64
+            let id_start = lx.pos
+            while lx.pos < n && is_ident_part(lx.src[lx.pos]) {
+                lx.pos += 1u64
+            }
+            if lx.pos == id_start {
+                return Error(lex_err(lx.src, start, string.from("invalid private identifier")))
+            }
+            let name = result.unwrap(string.from_utf8(clone(list.slice(lx.src, id_start, lx.pos))))
+            PrivIdent(take name)
+        } else if is_ident_start(b) {
+            lx.pos += 1u64
+            while lx.pos < n && is_ident_part(lx.src[lx.pos]) {
+                lx.pos += 1u64
+            }
+            let Ok(name) = string.from_utf8(clone(list.slice(lx.src, start, lx.pos))) else {
+                return Error(lex_err(lx.src, start, string.from("invalid UTF-8 in identifier")))
+            }
+            keyword_of(name)
+        } else if b == b'/' && lx.prev_allows_regex {
+            read_regex(mut lx)?
+        } else {
+            let b1: u8 = if start + 1u64 < n {
+                lx.src[start + 1u64]
+            } else {
+                0u8
+            }
+            let b2: u8 = if start + 2u64 < n {
+                lx.src[start + 2u64]
+            } else {
+                0u8
+            }
+            let b3: u8 = if start + 3u64 < n {
+                lx.src[start + 3u64]
+            } else {
+                0u8
+            }
+            match b {
+                b'(' => {
+                    lx.pos += 1u64;
+                    LParen
+                },
+                b')' => {
+                    lx.pos += 1u64;
+                    RParen
+                },
+                b'[' => {
+                    lx.pos += 1u64;
+                    LBracket
+                },
+                b']' => {
+                    lx.pos += 1u64;
+                    RBracket
+                },
+                b'{' => {
+                    lx.pos += 1u64
+                    let dlen = list.len(lx.brace_depth)
+                    if dlen > 0u64 {
+                        lx.brace_depth[dlen - 1u64] += 1u32
+                    }
+                    LBrace
+                },
+                b'}' => {
+                    lx.pos += 1u64
+                    let dlen = list.len(lx.brace_depth)
+                    if dlen > 0u64 && lx.brace_depth[dlen - 1u64] > 0u32 {
+                        lx.brace_depth[dlen - 1u64] -= 1u32
+                    }
+                    RBrace
+                },
+                b';' => {
+                    lx.pos += 1u64;
+                    Semi
+                },
+                b',' => {
+                    lx.pos += 1u64;
+                    Comma
+                },
+                b':' => {
+                    lx.pos += 1u64;
+                    Colon
+                },
+                b'~' => {
+                    lx.pos += 1u64;
+                    Tilde
+                },
+                b'@' => {
+                    lx.pos += 1u64;
+                    At
+                },
+                b'.' => if b1 == b'.' && b2 == b'.' {
+                    lx.pos += 3u64;
+                    DotDotDot
+                } else {
+                    lx.pos += 1u64;
+                    Dot
+                },
+                b'?' => if b1 == b'.' && !(b2 >= b'0' && b2 <= b'9') {
+                    lx.pos += 2u64;
+                    QuestionDot
+                } else if b1 == b'?' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    QuestionQuestionEq
+                } else if b1 == b'?' {
+                    lx.pos += 2u64;
+                    QuestionQuestion
+                } else {
+                    lx.pos += 1u64;
+                    Question
+                },
+                b'=' => if b1 == b'>' {
+                    lx.pos += 2u64;
+                    Arrow
+                } else if b1 == b'=' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    EqEqEq
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    EqEq
+                } else {
+                    lx.pos += 1u64;
+                    Eq
+                },
+                b'!' => if b1 == b'=' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    BangEqEq
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    BangEq
+                } else {
+                    lx.pos += 1u64;
+                    Bang
+                },
+                b'+' => if b1 == b'+' {
+                    lx.pos += 2u64;
+                    PlusPlus
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    PlusEq
+                } else {
+                    lx.pos += 1u64;
+                    Plus
+                },
+                b'-' => if b1 == b'-' {
+                    lx.pos += 2u64;
+                    MinusMinus
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    MinusEq
+                } else {
+                    lx.pos += 1u64;
+                    Minus
+                },
+                b'*' => if b1 == b'*' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    StarStarEq
+                } else if b1 == b'*' {
+                    lx.pos += 2u64;
+                    StarStar
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    StarEq
+                } else {
+                    lx.pos += 1u64;
+                    Star
+                },
+                b'/' => if b1 == b'=' {
+                    lx.pos += 2u64;
+                    SlashEq
+                } else {
+                    lx.pos += 1u64;
+                    Slash
+                },
+                b'%' => if b1 == b'=' {
+                    lx.pos += 2u64;
+                    PercentEq
+                } else {
+                    lx.pos += 1u64;
+                    Percent
+                },
+                b'<' => if b1 == b'<' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    LtLtEq
+                } else if b1 == b'<' {
+                    lx.pos += 2u64;
+                    LtLt
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    Le
+                } else {
+                    lx.pos += 1u64;
+                    Lt
+                },
+                b'>' => if b1 == b'>' && b2 == b'>' && b3 == b'=' {
+                    lx.pos += 4u64;
+                    GtGtGtEq
+                } else if b1 == b'>' && b2 == b'>' {
+                    lx.pos += 3u64;
+                    GtGtGt
+                } else if b1 == b'>' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    GtGtEq
+                } else if b1 == b'>' {
+                    lx.pos += 2u64;
+                    GtGt
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    Ge
+                } else {
+                    lx.pos += 1u64;
+                    Gt
+                },
+                b'&' => if b1 == b'&' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    AmpAmpEq
+                } else if b1 == b'&' {
+                    lx.pos += 2u64;
+                    AmpAmp
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    AmpEq
+                } else {
+                    lx.pos += 1u64;
+                    Amp
+                },
+                b'|' => if b1 == b'|' && b2 == b'=' {
+                    lx.pos += 3u64;
+                    PipePipeEq
+                } else if b1 == b'|' {
+                    lx.pos += 2u64;
+                    PipePipe
+                } else if b1 == b'=' {
+                    lx.pos += 2u64;
+                    PipeEq
+                } else {
+                    lx.pos += 1u64;
+                    Pipe
+                },
+                b'^' => if b1 == b'=' {
+                    lx.pos += 2u64;
+                    CaretEq
+                } else {
+                    lx.pos += 1u64;
+                    Caret
+                },
+                _ => return Error(lex_err(lx.src, start, string.from(
+                    "unexpected character in source"))),
+            }
+        }
+        lx.prev_allows_regex = allows_regex_after(kind)
+        let sp = val.Span(start: int.narrow(start), end: int.narrow(lx.pos))
+        list.push(mut out, Token(kind: take kind, span: sp, line_before: lb))
+    }
+    val.compile_refund(mut meter, input_bytes)
+    Ok(take out)
+}

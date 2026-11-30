@@ -1,0 +1,436 @@
+// WTF-8 string arena with ASCII fast path, stored UTF-16 length, and interning.
+//
+// Invariant: `bytes` stores WTF-8 (UTF-8 plus 3-byte CESU-8 surrogates 0xED 0xA0..0xBF 0x80..0xBF).
+// When `ascii == true`, every byte is < 0x80, so byte_len == utf16_len and all indexing/slicing
+// is O(1) directly on `bytes` without transcoding!
+pkg type StrEntry: send {
+    raw: Bytes,
+    ascii: bool,
+    utf16_len: u32,
+    hash: u64
+}
+
+pkg type StrArena: send {
+    entries: List[StrEntry],
+    intern: Map[Bytes, u32],
+    bytes_used: u64
+}
+
+pkg fn new_arena() -> StrArena {
+    let mut a = StrArena(entries: list.with_capacity(256u64), intern: map.new(), bytes_used: 0u64)
+    let _ = intern_bytes(mut a, list.new())
+    take a
+}
+
+// Compute ASCII flag and UTF-16 code unit count over WTF-8 bytes.
+pkg fn measure_wtf8(raw: Bytes) -> (bool, u32) {
+    let n = list.len(raw)
+    let mut i: u64 = 0u64
+    let mut ascii = true
+    let mut u16_len: u32 = 0u32
+    while i < n {
+        let b = raw[i]
+        if b < 128u8 {
+            u16_len += 1u32
+            i += 1u64
+        } else {
+            ascii = false
+            if (b & 0xe0u8) == 0xc0u8 {
+                u16_len += 1u32
+                i += 2u64
+            } else if (b & 0xf0u8) == 0xe0u8 {
+                u16_len += 1u32
+                i += 3u64
+            } else {
+                // 4-byte astral code point -> UTF-16 surrogate pair (2 units)
+                u16_len += 2u32
+                i += 4u64
+            }
+        }
+    }
+    (ascii, u16_len)
+}
+
+pkg fn existing(a: StrArena, raw: Bytes) -> Option[u32] {
+    option.copied(map.get(a.intern, raw))
+}
+
+pkg fn intern_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
+    if let Some(id) = map.get(a.intern, raw) {
+        return id
+    }
+    let id: u32 = int.narrow(list.len(a.entries))
+    let (ascii, u16_len) = measure_wtf8(raw)
+    let h = std.check.xxh3(raw, 0u64, list.len(raw))
+    a.bytes_used += list.len(raw) + 32u64
+    map.insert(mut a.intern, clone(raw), id)
+    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h))
+    id
+}
+
+pkg fn intern_str(mut a: StrArena, s: String) -> u32 {
+    intern_bytes(mut a, string.into_bytes(clone(s)))
+}
+
+// Non-interned allocation for ephemeral/large strings (avoids polluting intern table).
+pkg fn alloc_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
+    if list.len(raw) <= 48u64 {
+        return intern_bytes(mut a, take raw)
+    }
+    let id: u32 = int.narrow(list.len(a.entries))
+    let (ascii, u16_len) = measure_wtf8(raw)
+    let h = std.check.xxh3(raw, 0u64, list.len(raw))
+    a.bytes_used += list.len(raw) + 32u64
+    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h))
+    id
+}
+
+pkg fn alloc_str(mut a: StrArena, take s: String) -> u32 {
+    alloc_bytes(mut a, string.into_bytes(take s))
+}
+
+pkg fn utf16_len(a: StrArena, id: u32) -> u32 {
+    a.entries[int.widen(id)].utf16_len
+}
+
+pkg fn raw_bytes(a: StrArena, id: u32) -> View[Bytes] in a {
+    view a.entries[int.widen(id)].raw
+}
+
+pkg fn equal(a: StrArena, x: u32, y: u32) -> bool {
+    if x == y {
+        return true
+    }
+    let ex = view a.entries[int.widen(x)]
+    let ey = view a.entries[int.widen(y)]
+    if ex.hash != ey.hash || ex.utf16_len != ey.utf16_len {
+        return false
+    }
+    ex.raw == ey.raw
+}
+
+// Convert WTF-8 entry to valid UTF-8 String (replacing lone surrogates with U+FFFD).
+pkg fn to_utf8_string(a: StrArena, id: u32) -> String {
+    let e = view a.entries[int.widen(id)]
+    if e.ascii {
+        return result.unwrap(string.from_utf8(clone(e.raw)))
+    }
+    match string.from_utf8(clone(e.raw)) {
+        Ok(take s) => take s,
+        Error(_) => {
+            let mut out: Bytes = list.with_capacity(list.len(e.raw))
+            let n = list.len(e.raw)
+            let mut i: u64 = 0u64
+            while i < n {
+                let b = e.raw[i]
+                if b < 128u8 {
+                    list.push(mut out, b)
+                    i += 1u64
+                } else if (b & 0xe0u8) == 0xc0u8 && i + 1u64 < n {
+                    list.push(mut out, b)
+                    list.push(mut out, e.raw[i + 1u64])
+                    i += 2u64
+                } else if (b & 0xf0u8) == 0xe0u8 && i + 2u64 < n {
+                    let b1 = e.raw[i + 1u64]
+                    if b == 0xedu8 && b1 >= 0xa0u8 {
+                        // Lone surrogate -> U+FFFD (EF BF BD)
+                        list.push(mut out, 0xefu8)
+                        list.push(mut out, 0xbfu8)
+                        list.push(mut out, 0xbdu8)
+                    } else {
+                        list.push(mut out, b)
+                        list.push(mut out, b1)
+                        list.push(mut out, e.raw[i + 2u64])
+                    }
+                    i += 3u64
+                } else if i + 3u64 < n {
+                    list.push(mut out, b)
+                    list.push(mut out, e.raw[i + 1u64])
+                    list.push(mut out, e.raw[i + 2u64])
+                    list.push(mut out, e.raw[i + 3u64])
+                    i += 4u64
+                } else {
+                    list.push(mut out, 0xefu8)
+                    list.push(mut out, 0xbfu8)
+                    list.push(mut out, 0xbdu8)
+                    i += 1u64
+                }
+            }
+            result.unwrap(string.from_utf8(take out))
+        },
+    }
+}
+
+// Push a single Unicode code point (including lone surrogates 0xD800..0xDFFF) as WTF-8.
+pkg fn push_codepoint_wtf8(mut out: Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        list.push(mut out, int.truncate(cp))
+    } else if cp < 0x800u32 {
+        list.push(mut out, int.truncate(0xc0u32 | (cp >> 6u32)))
+        list.push(mut out, int.truncate(0x80u32 | (cp & 0x3fu32)))
+    } else if cp < 0x10000u32 {
+        list.push(mut out, int.truncate(0xe0u32 | (cp >> 12u32)))
+        list.push(mut out, int.truncate(0x80u32 | ((cp >> 6u32) & 0x3fu32)))
+        list.push(mut out, int.truncate(0x80u32 | (cp & 0x3fu32)))
+    } else {
+        list.push(mut out, int.truncate(0xf0u32 | (cp >> 18u32)))
+        list.push(mut out, int.truncate(0x80u32 | ((cp >> 12u32) & 0x3fu32)))
+        list.push(mut out, int.truncate(0x80u32 | ((cp >> 6u32) & 0x3fu32)))
+        list.push(mut out, int.truncate(0x80u32 | (cp & 0x3fu32)))
+    }
+}
+
+// Decode WTF-8 entry into UTF-16 code units (only used on non-ASCII slow paths).
+pkg fn to_utf16(a: StrArena, id: u32) -> List[u16] {
+    let e = view a.entries[int.widen(id)]
+    let mut out: List[u16] = list.with_capacity(int.widen(e.utf16_len))
+    let n = list.len(e.raw)
+    let mut i: u64 = 0u64
+    while i < n {
+        let b = e.raw[i]
+        if b < 128u8 {
+            list.push(mut out, int.widen(b))
+            i += 1u64
+        } else if (b & 0xe0u8) == 0xc0u8 && i + 1u64 < n {
+            let b0: u32 = int.widen(b & 0x1fu8)
+            let b1: u32 = int.widen(e.raw[i + 1u64] & 0x3fu8)
+            let cp: u32 = (b0 << 6u32) | b1
+            list.push(mut out, int.truncate(cp))
+            i += 2u64
+        } else if (b & 0xf0u8) == 0xe0u8 && i + 2u64 < n {
+            let b0: u32 = int.widen(b & 0x0fu8)
+            let b1: u32 = int.widen(e.raw[i + 1u64] & 0x3fu8)
+            let b2: u32 = int.widen(e.raw[i + 2u64] & 0x3fu8)
+            let cp: u32 = (b0 << 12u32) | (b1 << 6u32) | b2
+            list.push(mut out, int.truncate(cp))
+            i += 3u64
+        } else if i + 3u64 < n {
+            let b0: u32 = int.widen(b & 0x07u8)
+            let b1: u32 = int.widen(e.raw[i + 1u64] & 0x3fu8)
+            let b2: u32 = int.widen(e.raw[i + 2u64] & 0x3fu8)
+            let b3: u32 = int.widen(e.raw[i + 3u64] & 0x3fu8)
+            let cp: u32 = (b0 << 18u32) | (b1 << 12u32) | (b2 << 6u32) | b3
+            let adj = cp - 0x10000u32
+            list.push(mut out, int.truncate(0xd800u32 | (adj >> 10u32)))
+            list.push(mut out, int.truncate(0xdc00u32 | (adj & 0x3ffu32)))
+            i += 4u64
+        } else {
+            i += 1u64
+        }
+    }
+    take out
+}
+
+pkg fn from_utf16(mut a: StrArena, units: List[u16]) -> u32 {
+    let n = list.len(units)
+    let mut out: Bytes = list.with_capacity(n)
+    let mut i: u64 = 0u64
+    while i < n {
+        let u: u32 = int.widen(units[i])
+        if u >= 0xd800u32 && u <= 0xdbffu32 && i + 1u64 < n {
+            let u2: u32 = int.widen(units[i + 1u64])
+            if u2 >= 0xdc00u32 && u2 <= 0xdfffu32 {
+                let cp = 0x10000u32 + ((u - 0xd800u32) << 10u32) + (u2 - 0xdc00u32)
+                push_codepoint_wtf8(mut out, cp)
+                i += 2u64
+                continue
+            }
+        }
+        push_codepoint_wtf8(mut out, u)
+        i += 1u64
+    }
+    alloc_bytes(mut a, take out)
+}
+
+pkg fn concat(mut a: StrArena, x: u32, y: u32) -> u32 {
+    if utf16_len(a, x) == 0u32 {
+        return y
+    }
+    if utf16_len(a, y) == 0u32 {
+        return x
+    }
+    let bx: Bytes = clone(a.entries[int.widen(x)].raw)
+    let by: Bytes = clone(a.entries[int.widen(y)].raw)
+    let mut out: Bytes = list.with_capacity(list.len(bx) + list.len(by))
+    list.append(mut out, bx)
+    list.append(mut out, by)
+    alloc_bytes(mut a, take out)
+}
+
+pkg fn cmp(a: StrArena, x: u32, y: u32) -> i32 {
+    if x == y {
+        return 0i32
+    }
+    let ex = view a.entries[int.widen(x)]
+    let ey = view a.entries[int.widen(y)]
+    if ex.ascii && ey.ascii {
+        let lx = list.len(ex.raw)
+        let ly = list.len(ey.raw)
+        let m = order.min(lx, ly)
+        let mut i: u64 = 0u64
+        while i < m {
+            if ex.raw[i] < ey.raw[i] {
+                return -1i32
+            }
+            if ex.raw[i] > ey.raw[i] {
+                return 1i32
+            }
+            i += 1u64
+        }
+        return if lx < ly {
+            -1i32
+        } else if lx > ly {
+            1i32
+        } else {
+            0i32
+        }
+    }
+    // Exact UTF-16 code unit lexicographical order (JS `<`, `>`, `<=`, `>=`)
+    let ux = to_utf16(a, x)
+    let uy = to_utf16(a, y)
+    let lx = list.len(ux)
+    let ly = list.len(uy)
+    let m = order.min(lx, ly)
+    let mut i: u64 = 0u64
+    while i < m {
+        if ux[i] < uy[i] {
+            return -1i32
+        }
+        if ux[i] > uy[i] {
+            return 1i32
+        }
+        i += 1u64
+    }
+    if lx < ly {
+        -1i32
+    } else if lx > ly {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+pkg fn char_code_at(a: StrArena, id: u32, idx: u32) -> Option[u16] {
+    let e = view a.entries[int.widen(id)]
+    if idx >= e.utf16_len {
+        return None
+    }
+    if e.ascii {
+        return Some(int.widen(e.raw[int.widen(idx)]))
+    }
+    let units = to_utf16(a, id)
+    Some(units[int.widen(idx)])
+}
+
+pkg fn code_point_at(a: StrArena, id: u32, idx: u32) -> Option[u32] {
+    let e = view a.entries[int.widen(id)]
+    if idx >= e.utf16_len {
+        return None
+    }
+    if e.ascii {
+        return Some(int.widen(e.raw[int.widen(idx)]))
+    }
+    let units = to_utf16(a, id)
+    let u: u32 = int.widen(units[int.widen(idx)])
+    let idx_u: u64 = int.widen(idx)
+    let next: u64 = idx_u + 1u64
+    if u >= 0xd800u32 && u <= 0xdbffu32 && next < list.len(units) {
+        let u2: u32 = int.widen(units[next])
+        if u2 >= 0xdc00u32 && u2 <= 0xdfffu32 {
+            return Some(0x10000u32 + ((u - 0xd800u32) << 10u32) + (u2 - 0xdc00u32))
+        }
+    }
+    Some(u)
+}
+
+pkg fn slice_u16(mut a: StrArena, id: u32, start: u32, end: u32) -> u32 {
+    let len = utf16_len(a, id)
+    let s = order.min(start, len)
+    let e = order.min(end, len)
+    if s >= e {
+        return 0u32 // empty string is always id 0
+    }
+    if a.entries[int.widen(id)].ascii {
+        let su: u64 = int.widen(s)
+        let eu: u64 = int.widen(e)
+        let sub: Bytes = clone(list.slice(a.entries[int.widen(id)].raw, su, eu))
+        return alloc_bytes(mut a, take sub)
+    }
+    let units = to_utf16(a, id)
+    let sub: List[u16] = clone(list.slice(units, int.widen(s), int.widen(e)))
+    from_utf16(mut a, take sub)
+}
+
+pkg fn index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
+    let hlen = utf16_len(a, hay)
+    let nlen = utf16_len(a, needle)
+    let start = order.min(from, hlen)
+    if nlen == 0u32 {
+        return int.truncate(start)
+    }
+    if start + nlen > hlen {
+        return -1i32
+    }
+    let eh = view a.entries[int.widen(hay)]
+    let en = view a.entries[int.widen(needle)]
+    if eh.ascii && en.ascii {
+        let last: u64 = int.widen(hlen - nlen)
+        let nl: u64 = int.widen(nlen)
+        let mut i: u64 = int.widen(start)
+        while i <= last {
+            let mut j: u64 = 0u64
+            while j < nl && eh.raw[i + j] == en.raw[j] {
+                j += 1u64
+            }
+            if j == nl {
+                return int.truncate(i)
+            }
+            i += 1u64
+        }
+        return -1i32
+    }
+    let uh = to_utf16(a, hay)
+    let un = to_utf16(a, needle)
+    let last: u64 = int.widen(hlen - nlen)
+    let nl: u64 = int.widen(nlen)
+    let mut i: u64 = int.widen(start)
+    while i <= last {
+        let mut j: u64 = 0u64
+        while j < nl && uh[i + j] == un[j] {
+            j += 1u64
+        }
+        if j == nl {
+            return int.truncate(i)
+        }
+        i += 1u64
+    }
+    -1i32
+}
+
+pkg fn last_index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
+    let hlen = utf16_len(a, hay)
+    let nlen = utf16_len(a, needle)
+    if nlen > hlen {
+        return -1i32
+    }
+    let max_start = order.min(from, hlen - nlen)
+    if nlen == 0u32 {
+        return int.truncate(max_start)
+    }
+    let uh = to_utf16(a, hay)
+    let un = to_utf16(a, needle)
+    let nl: u64 = int.widen(nlen)
+    let mut i: i64 = int.widen(max_start)
+    while i >= 0i64 {
+        let iu: u64 = int.narrow(i)
+        let mut j: u64 = 0u64
+        while j < nl && uh[iu + j] == un[j] {
+            j += 1u64
+        }
+        if j == nl {
+            return int.truncate(iu)
+        }
+        i -= 1i64
+    }
+    -1i32
+}

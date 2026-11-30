@@ -1,0 +1,2042 @@
+// Register bytecode compiler (ast.Ast -> bc.CompiledProgram).
+//
+// Features:
+// - Top-level implicit async script supporting both explicit `return` and final expression result
+// - Function & `var` hoisting; `let`/`const` block scoping + TDZ checks
+// - Upvalue capture with per-iteration `OP_CLOSE_UPVALS` for `for (let ...)` loops
+// - Full destructuring (array, object, rest, defaults), spread, optional chaining `?.`
+// - Classes (`extends`, `super`, `#private` fields/methods, `static`, `get`/`set`, TS param props)
+// - `try`/`catch`/`finally`, `switch`, labeled `break`/`continue`, `for..of`, `for await..of`, `for..in`
+type Local: send {
+    name: String,
+    reg: u32,
+    depth: u32,
+    is_const: bool,
+    is_captured: bool
+}
+
+type LoopCtx: send {
+    label: Option[String],
+    scope_depth: u32,
+    continue_pc: Option[u32], // None for switch
+    break_patches: List[u32],
+    continue_patches: List[u32],
+    is_switch: bool
+}
+
+type FnCompiler: send {
+    name: String,
+    param_count: u32,
+    is_async: bool,
+    is_generator: bool,
+    is_arrow: bool,
+    code: List[u32],
+    spans: List[val.Span],
+    consts: List[bc.Const],
+    upvals: List[bc.UpvalDesc],
+    upval_names: List[String],
+    handlers: List[bc.TryHandler],
+    ics: List[bc.IcDesc],
+    locals: List[Local],
+    scope_depth: u32,
+    next_reg: u32,
+    max_regs: u32,
+    loops: List[LoopCtx],
+    class_id: u32 // >0 when compiling inside a class (for #private name mangling)
+}
+
+scoped type Compiler {
+    meter: val.CompileMeter,
+    tree: ast.Ast,
+    protos: List[bc.FnProto],
+    stack: List[FnCompiler],
+    next_class_id: u32
+}
+
+fn new_fn_comp(take name: String, is_async: bool, is_gen: bool, is_arrow: bool, class_id: u32) ->
+    FnCompiler {
+    FnCompiler(
+        name: take name,
+        param_count: 0u32,
+        is_async: is_async,
+        is_generator: is_gen,
+        is_arrow: is_arrow,
+        code: list.new(),
+        spans: list.new(),
+        consts: list.new(),
+        upvals: list.new(),
+        upval_names: list.new(),
+        handlers: list.new(),
+        ics: list.new(),
+        locals: list.new(),
+        scope_depth: 0u32,
+        next_reg: 0u32,
+        max_regs: 0u32,
+        loops: list.new(),
+        class_id: class_id,
+    )
+}
+
+fn cur_idx(c: Compiler) -> u64 {
+    list.len(c.stack) - 1u64
+}
+
+fn comp_err(c: Compiler, sp: val.Span, take msg: String) -> val.Diagnostic {
+    let (line, col) = lex.line_col(c.tree.source, sp.start)
+    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg, span: sp, line: line,
+        col: col)
+}
+
+fn alloc_reg(mut c: Compiler, sp: val.Span) -> Result[u32, val.Diagnostic] {
+    let idx = cur_idx(c)
+    let r = c.stack[idx].next_reg
+    if r >= 250u32 {
+        return Error(comp_err(c, sp, string.from(
+            "function register limit exceeded (too many locals/expressions)")))
+    }
+    c.stack[idx].next_reg = r + 1u32
+    if c.stack[idx].next_reg > c.stack[idx].max_regs {
+        c.stack[idx].max_regs = c.stack[idx].next_reg
+    }
+    Ok(r)
+}
+
+fn alloc_regs(mut c: Compiler, count: u32, sp: val.Span) -> Result[u32, val.Diagnostic] {
+    let idx = cur_idx(c)
+    let base = c.stack[idx].next_reg
+    if base + count >= 250u32 {
+        return Error(comp_err(c, sp, string.from("function register limit exceeded")))
+    }
+    c.stack[idx].next_reg = base + count
+    if c.stack[idx].next_reg > c.stack[idx].max_regs {
+        c.stack[idx].max_regs = c.stack[idx].next_reg
+    }
+    Ok(base)
+}
+
+fn free_to(mut c: Compiler, reg: u32) {
+    let idx = cur_idx(c)
+    if reg < c.stack[idx].next_reg {
+        c.stack[idx].next_reg = reg
+    }
+}
+
+fn cur_pc(c: Compiler) -> u32 {
+    int.narrow(list.len(c.stack[cur_idx(c)].code))
+}
+
+fn emit(mut c: Compiler, ins: u32, sp: val.Span) -> u32 {
+    val.compile_charge(mut c.meter, 1, bytes[u32] + bytes[val.Span])
+    let idx = cur_idx(c)
+    let pc: u32 = int.narrow(list.len(c.stack[idx].code))
+    list.push(mut c.stack[idx].code, ins)
+    list.push(mut c.stack[idx].spans, sp)
+    pc
+}
+
+fn emit_jmp(mut c: Compiler, op: u32, reg: u32, sp: val.Span) -> u32 {
+    emit(mut c, bc.enc_asbx(op, reg, 0i32), sp)
+}
+
+fn patch_jmp_to(mut c: Compiler, jmp_pc: u32, target_pc: u32) {
+    let idx = cur_idx(c)
+    let ins = c.stack[idx].code[int.widen(jmp_pc)]
+    let op = bc.dec_op(ins)
+    let a: u32 = int.narrow(bc.dec_a(ins))
+    let t_i: i32 = int.truncate(target_pc)
+    let j_i: i32 = int.truncate(jmp_pc)
+    let diff: i32 = t_i - j_i - 1i32
+    c.stack[idx].code[int.widen(jmp_pc)] = bc.enc_asbx(op, a, diff)
+}
+
+fn patch_jmp(mut c: Compiler, jmp_pc: u32) {
+    let target = cur_pc(c)
+    patch_jmp_to(mut c, jmp_pc, target)
+}
+
+fn add_const(mut c: Compiler, take k: bc.Const) -> u32 {
+    let extra = match k {
+        CStr(data) => list.len(data),
+        CBigInt(spelling) => string.byte_len(spelling),
+        CRegex(pattern, flags) => string.byte_len(pattern) + string.byte_len(flags),
+        _ => 0u64,
+    }
+    val.compile_charge(mut c.meter, 1, bytes[bc.Const] + extra)
+    let idx = cur_idx(c)
+    let cid: u32 = int.narrow(list.len(c.stack[idx].consts))
+    list.push(mut c.stack[idx].consts, take k)
+    cid
+}
+
+fn add_str_const(mut c: Compiler, take bs: Bytes) -> u32 {
+    let idx = cur_idx(c)
+    let n = list.len(c.stack[idx].consts)
+    let mut i: u64 = 0u64
+    while i < n {
+        val.compile_charge(mut c.meter, 1, 0)
+        match c.stack[idx].consts[i] {
+            CStr(old) if old == bs => return int.narrow(i),
+            _ => (),
+        }
+        i += 1u64
+    }
+    add_const(mut c, CStr(take bs))
+}
+
+fn add_str_const_s(mut c: Compiler, s: String) -> u32 {
+    add_str_const(mut c, string.into_bytes(clone(s)))
+}
+
+fn add_ic(mut c: Compiler, take prop_bytes: Bytes) -> Option[u32] {
+    let idx = cur_idx(c)
+    let n = list.len(c.stack[idx].ics)
+    if n >= 255u64 {
+        return None
+    }
+    list.push(mut c.stack[idx].ics, bc.IcDesc(prop_name: take prop_bytes))
+    Some(int.narrow(n))
+}
+
+fn mangle_priv(c: Compiler, name: String) -> String {
+    let mut out = string.from("\u{0}#")
+    string.push_u64(mut out, int.widen(c.stack[cur_idx(c)].class_id))
+    string.push(mut out, "_")
+    string.push(mut out, name)
+    take out
+}
+
+// ---- Scopes & Variable Resolution ----
+fn declare_local(mut c: Compiler, take name: String, is_const: bool, sp: val.Span) -> Result[u32,
+    val.Diagnostic] {
+    let idx = cur_idx(c)
+    let depth = c.stack[idx].scope_depth
+    // Reuse existing var at same depth (for `var` redeclaration)
+    let n = list.len(c.stack[idx].locals)
+    let mut i = n
+    while i > 0u64 {
+        i -= 1u64
+        if c.stack[idx].locals[i].depth < depth {
+            break
+        }
+        if c.stack[idx].locals[i].name == name {
+            return Ok(c.stack[idx].locals[i].reg)
+        }
+    }
+    let reg = alloc_reg(mut c, sp)?
+    list.push(mut c.stack[idx].locals, Local(name: take name, reg: reg, depth: depth,
+        is_const: is_const, is_captured: false))
+    Ok(reg)
+}
+
+fn begin_scope(mut c: Compiler) {
+    let idx = cur_idx(c)
+    c.stack[idx].scope_depth += 1u32
+}
+
+fn end_scope(mut c: Compiler, sp: val.Span) {
+    let idx = cur_idx(c)
+    let depth = c.stack[idx].scope_depth
+    if depth == 0u32 {
+        return
+    }
+    let mut lowest_captured: Option[u32] = None
+    let mut pop_to = c.stack[idx].next_reg
+    while list.len(c.stack[idx].locals) > 0u64 {
+        let last = list.len(c.stack[idx].locals) - 1u64
+        if c.stack[idx].locals[last].depth < depth {
+            break
+        }
+        let loc = option.unwrap(list.pop(mut c.stack[idx].locals))
+        if loc.is_captured {
+            lowest_captured = match lowest_captured {
+                Some(prev) => Some(order.min(prev, loc.reg)),
+                None => Some(loc.reg),
+            }
+        }
+        if loc.reg < pop_to {
+            pop_to = loc.reg
+        }
+    }
+    if let Some(low) = lowest_captured {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_CLOSE_UPVALS, low, 0u32, 0u32), sp)
+    }
+    c.stack[idx].scope_depth = depth - 1u32
+    free_to(mut c, pop_to)
+}
+
+type Binding = BLocal(u32, bool) | BUpval(u32) | BGlobal(String)
+
+fn resolve_local_in(fc: FnCompiler, name: String) -> Option[(u64, u32, bool)] {
+    let mut i = list.len(fc.locals)
+    while i > 0u64 {
+        i -= 1u64
+        if fc.locals[i].name == name {
+            return Some((i, fc.locals[i].reg, fc.locals[i].is_const))
+        }
+    }
+    None
+}
+
+fn add_upval_in(mut c: Compiler, fn_idx: u64, is_local: bool, index: u32, name: String) -> u32 {
+    let n = list.len(c.stack[fn_idx].upvals)
+    let mut i: u64 = 0u64
+    while i < n {
+        let uv = c.stack[fn_idx].upvals[i]
+        if uv.is_local == is_local && uv.index == index {
+            return int.narrow(i)
+        }
+        i += 1u64
+    }
+    list.push(mut c.stack[fn_idx].upvals, bc.UpvalDesc(is_local: is_local, index: index))
+    list.push(mut c.stack[fn_idx].upval_names, clone(name))
+    int.narrow(n)
+}
+
+fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[u32] {
+    if fn_idx == 0u64 {
+        return None
+    }
+    let parent = fn_idx - 1u64
+    if let Some((lidx, reg, _)) = resolve_local_in(c.stack[parent], name) {
+        c.stack[parent].locals[lidx].is_captured = true
+        return Some(add_upval_in(mut c, fn_idx, true, reg, name))
+    }
+    if let Some(p_uv) = resolve_upval_in(mut c, parent, name) {
+        return Some(add_upval_in(mut c, fn_idx, false, p_uv, name))
+    }
+    None
+}
+
+fn resolve_binding(mut c: Compiler, name: String) -> Binding {
+    let idx = cur_idx(c)
+    if let Some((_, reg, is_const)) = resolve_local_in(c.stack[idx], name) {
+        return BLocal(reg, is_const)
+    }
+    if let Some(uv) = resolve_upval_in(mut c, idx, name) {
+        return BUpval(uv)
+    }
+    BGlobal(clone(name))
+}
+
+// ---- Hoisting pass (collects `var` and `function` declarations inside a function body) ----
+fn collect_pat_names(tree: ast.Ast, pid: u32, mut out: List[String]) {
+    match tree.pats[int.widen(pid)].kind {
+        PIdent(s) => list.push(mut out, clone(s)),
+        PArray(elems) => for el in elems {
+            match el {
+                PatItem(p, _) => collect_pat_names(tree, p, mut out),
+                PatElemRest(p) => collect_pat_names(tree, p, mut out),
+                PatHole => (),
+            }
+        },
+        PObject(props) => for pr in props {
+            match pr {
+                PatKey(_, p, _) => collect_pat_names(tree, p, mut out),
+                PatRest(p) => collect_pat_names(tree, p, mut out),
+            }
+        },
+        PExpr(_) => (),
+    }
+}
+
+fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String], mut fns: List[
+    u32]) {
+    for sid in stmts {
+        match tree.stmts[int.widen(sid)].kind {
+            SVar(VVar, items) => for it in items {
+                collect_pat_names(tree, it.pat, mut vars)
+            },
+            SFn(fidx) => list.push(mut fns, fidx),
+            SBlock(inner) => collect_hoisted_vars(tree, inner, mut vars, mut fns),
+            SIf(_, cons, alt) => {
+                let mut a: List[u32] = list.new();
+                list.push(mut a, cons)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                if let Some(al) = alt {
+                    let mut b: List[u32] = list.new();
+                    list.push(mut b, al)
+                    collect_hoisted_vars(tree, b, mut vars, mut fns)
+                }
+            },
+            SWhile(_, body) => {
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SDoWhile(body, _) => {
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SLabeled(_, body) => {
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SFor(init, _, _, body) => {
+                if let FVar(VVar, items) = init {
+                    for it in items {
+                        collect_pat_names(tree, it.pat, mut vars)
+                    }
+                }
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SForOf(_, opt_vk, pat, _, body) => {
+                if let Some(VVar) = opt_vk {
+                    collect_pat_names(tree, pat, mut vars)
+                }
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SForIn(opt_vk, pat, _, body) => {
+                if let Some(VVar) = opt_vk {
+                    collect_pat_names(tree, pat, mut vars)
+                }
+                let mut a: List[u32] = list.new();
+                list.push(mut a, body)
+                collect_hoisted_vars(tree, a, mut vars, mut fns)
+            },
+            SSwitch(_, cases) => for cs in cases {
+                collect_hoisted_vars(tree, cs.body, mut vars, mut fns)
+            },
+            STry(tb, cc, fc) => {
+                collect_hoisted_vars(tree, tb, mut vars, mut fns)
+                if let Some((_, cb)) = cc {
+                    collect_hoisted_vars(tree, cb, mut vars, mut fns)
+                }
+                if let Some(fb) = fc {
+                    collect_hoisted_vars(tree, fb, mut vars, mut fns)
+                }
+            },
+            _ => (),
+        }
+    }
+}
+
+fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
+    let mut vars: List[String] = list.new()
+    let mut fns: List[u32] = list.new()
+    collect_hoisted_vars(c.tree, stmts, mut vars, mut fns)
+    for v in vars {
+        let reg = declare_local(mut c, clone(v), false, sp)?
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, 0u32), sp)
+    }
+    for fidx in fns {
+        let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
+        let ast.FnDef(name: take f_name, span: f_span, ..) = take fdef
+        if let Some(take fname) = take f_name {
+            let reg = declare_local(mut c, clone(fname), false, f_span)?
+            let pid = compile_fn_def(mut c, fidx)?
+            let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, reg, pid), f_span)
+        }
+    }
+    Ok(())
+}
+
+fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
+    // Reserve proto 0 for top-level implicit async script
+    val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
+    list.push(mut c.protos, bc.FnProto(name: string.from("<main>"), param_count: 0u32,
+        max_regs: 0u32, is_async: true, is_generator: false, is_arrow: false, code: list.new(),
+        spans: list.new(), consts: list.new(), upvals: list.new(), handlers: list.new(),
+        ics: list.new()))
+    val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
+    list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, 0u32))
+    let top: List[u32] = clone(c.tree.body)
+    let zero_sp = val.Span(start: 0u32, end: 0u32)
+    hoist_block(mut c, top, zero_sp)?
+    let n = list.len(top)
+    let res_reg = alloc_reg(mut c, zero_sp)?
+    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, res_reg, 0u32), zero_sp)
+    let mut i: u64 = 0u64
+    while i < n {
+        let sid = top[i]
+        let is_last = i + 1u64 == n
+        if is_last {
+            let last_expr: Option[u32] = match c.tree.stmts[int.widen(sid)].kind {
+                SExpr(eid) => Some(eid),
+                _ => None,
+            }
+            match last_expr {
+                Some(eid) => compile_expr_into(mut c, eid, res_reg)?,
+                None => compile_stmt(mut c, sid)?,
+            }
+        } else {
+            compile_stmt(mut c, sid)?
+        }
+        i += 1u64
+    }
+    let _ = emit(mut c, bc.enc_abc(bc.OP_RET, res_reg, 0u32, 0u32), zero_sp)
+    val.compile_refund(mut c.meter, bytes[FnCompiler])
+    let fc = option.unwrap(list.pop(mut c.stack))
+    c.protos[0u64] = finish_proto(take fc)
+    Ok(())
+}
+
+/// Stops compilation at the next node once the meter is exhausted.
+fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
+    if val.compile_refused(c.meter) {
+        return Error(val.Diagnostic(kind: string.from("LimitError"), message: string.from(
+            "compile budget exhausted"), span: val.Span(start: 0u32, end: 0u32), line: 1u32,
+            col: 1u32))
+    }
+    Ok(())
+}
+
+// ---- Entry Point ----
+pkg fn compile(source: String, tool_names: List[String], mut meter: val.CompileMeter,
+    max_depth: u32) -> Result[bc.CompiledProgram, val.Diagnostic] {
+    let tree = parse.parse(source, mut meter, max_depth)?
+    let mut c = Compiler(meter: meter, tree: take tree, protos: list.new(), stack: list.new(),
+        next_class_id: 1u32)
+    let built = compile_main(mut c)
+    meter = c.meter
+    built?
+    let Compiler(tree: take c_tree, protos: take c_protos, ..) = take c
+    let ast.Ast(source: take src_bytes, ..) = take c_tree
+    Ok(bc.CompiledProgram(source: take src_bytes, protos: take c_protos, tool_names: clone(
+        tool_names)))
+}
+
+fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
+    let FnCompiler(name: take fn_name, param_count: pc, max_regs: mr, is_async: ia,
+        is_generator: ig, is_arrow: iar, code: take cd, spans: take sps, consts: take ks,
+        upvals: take uvs, handlers: take hs, ics: take ics_l, ..) = take fc
+    bc.FnProto(
+        name: take fn_name,
+        param_count: pc,
+        max_regs: mr,
+        is_async: ia,
+        is_generator: ig,
+        is_arrow: iar,
+        code: take cd,
+        spans: take sps,
+        consts: take ks,
+        upvals: take uvs,
+        handlers: take hs,
+        ics: take ics_l,
+    )
+}
+
+fn compile_fn_def(mut c: Compiler, fidx: u32) -> Result[u32, val.Diagnostic] {
+    let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
+    let pid: u32 = int.narrow(list.len(c.protos))
+    let fname: String = match fdef.name {
+        Some(s) => clone(s),
+        None => string.from("<anonymous>")
+    }
+    val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
+    list.push(mut c.protos, bc.FnProto(name: clone(fname), param_count: 0u32, max_regs: 0u32,
+        is_async: fdef.is_async, is_generator: fdef.is_generator, is_arrow: fdef.is_arrow,
+        code: list.new(), spans: list.new(), consts: list.new(), upvals: list.new(),
+        handlers: list.new(), ics: list.new()))
+    let parent_cid = c.stack[cur_idx(c)].class_id
+    val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
+    list.push(mut c.stack, new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow,
+        parent_cid))
+    // Allocate registers 0..param_count for incoming arguments
+    let mut fixed_params: u32 = 0u32
+    let mut param_regs: List[u32] = list.new()
+    for pm in fdef.params {
+        if pm.is_rest {
+            let r = alloc_reg(mut c, fdef.span)?
+            list.push(mut param_regs, r)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ARGS_REST, r, fixed_params, 0u32), fdef.span)
+        } else {
+            let r = alloc_reg(mut c, fdef.span)?
+            list.push(mut param_regs, r)
+            fixed_params += 1u32
+        }
+    }
+    c.stack[cur_idx(c)].param_count = fixed_params
+    // Bind parameters (handling defaults, destructuring, and TS constructor param properties!)
+    let mut pi: u64 = 0u64
+    while pi < list.len(fdef.params) {
+        let pm: ast.Param = clone(fdef.params[pi])
+        let pr = param_regs[pi]
+        let ast.Param(pat: pm_pat, default_val: pm_def, prop_assign: take pm_prop, ..) = take pm
+        if let Some(def_e) = pm_def {
+            // if pr === undefined { pr = def_e }
+            let tmp = alloc_reg(mut c, fdef.span)?
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp, 0u32), fdef.span)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, tmp, pr, tmp), fdef.span)
+            let jskip = emit_jmp(mut c, bc.OP_JMP_FALSE, tmp, fdef.span)
+            free_to(mut c, tmp)
+            compile_expr_into(mut c, def_e, pr)?
+            patch_jmp(mut c, jskip)
+        }
+        bind_pattern(mut c, pm_pat, pr, false, true)?
+        if let Some(take pname) = take pm_prop {
+            let this_r = alloc_reg(mut c, fdef.span)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), fdef.span)
+            emit_set_prop_name(mut c, this_r, pname, pr, fdef.span)?
+            free_to(mut c, this_r)
+        }
+        pi += 1u64
+    }
+    match fdef.body {
+        BExpr(eid) => {
+            let r = alloc_reg(mut c, fdef.span)?
+            compile_expr_into(mut c, eid, r)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), fdef.span)
+        },
+        BBlock(stmts) => {
+            hoist_block(mut c, stmts, fdef.span)?
+            for sid in stmts {
+                compile_stmt(mut c, sid)?
+            }
+            let r = alloc_reg(mut c, fdef.span)?
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), fdef.span)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), fdef.span)
+        },
+    }
+    val.compile_refund(mut c.meter, bytes[FnCompiler])
+    let fc = option.unwrap(list.pop(mut c.stack))
+    c.protos[int.widen(pid)] = finish_proto(take fc)
+    Ok(pid)
+}
+
+// ---- Statements ----
+fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
+    refused_check(c)?
+    let snode: ast.StmtNode = clone(c.tree.stmts[int.widen(sid)])
+    let ast.StmtNode(kind: take skind, span: sp) = take snode
+    match take skind {
+        SEmpty => Ok(()),
+        SFn(_) => Ok(()), // Already hoisted & initialized!
+        SExpr(eid) => {
+            let base = c.stack[cur_idx(c)].next_reg
+            let r = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, eid, r)?
+            free_to(mut c, base)
+            Ok(())
+        },
+        SBlock(stmts) => {
+            begin_scope(mut c)
+            for s in stmts {
+                compile_stmt(mut c, s)?
+            }
+            end_scope(mut c, sp)
+            Ok(())
+        },
+        SVar(vk, items) => {
+            let is_const = match vk {
+                VConst => true,
+                _ => false
+            }
+            let is_decl = match vk {
+                VVar => false,
+                _ => true
+            }
+            for it in items {
+                let base = c.stack[cur_idx(c)].next_reg
+                let val_r = alloc_reg(mut c, sp)?
+                if let Some(init_e) = it.init {
+                    compile_expr_into(mut c, init_e, val_r)?
+                } else {
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, val_r, 0u32), sp)
+                }
+                bind_pattern(mut c, it.pat, val_r, is_const, is_decl)?
+                if c.stack[cur_idx(c)].next_reg > base && !is_decl {
+                    free_to(mut c, base)
+                }
+            }
+            Ok(())
+        },
+        SClass(cidx) => {
+            let cdef: ast.ClassDef = clone(c.tree.classes[int.widen(cidx)])
+            let cname: String = match cdef.name {
+                Some(s) => clone(s),
+                None => string.from("<class>")
+            }
+            let reg = declare_local(mut c, clone(cname), false, sp)?
+            compile_class_into(mut c, cidx, reg)?
+            Ok(())
+        },
+        SIf(test, cons, alt) => {
+            let base = c.stack[cur_idx(c)].next_reg
+            let tr = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, test, tr)?
+            let j_else = emit_jmp(mut c, bc.OP_JMP_FALSE, tr, sp)
+            free_to(mut c, base)
+            compile_stmt(mut c, cons)?
+            if let Some(alt_s) = alt {
+                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                patch_jmp(mut c, j_else)
+                compile_stmt(mut c, alt_s)?
+                patch_jmp(mut c, j_end)
+            } else {
+                patch_jmp(mut c, j_else)
+            }
+            Ok(())
+        },
+        SWhile(test, body) => compile_while_labeled(mut c, None, test, body, sp),
+        SDoWhile(body, test) => compile_do_while_labeled(mut c, None, body, test, sp),
+        SFor(init, test, upd, body) => compile_for_labeled(mut c, None, take init, test, upd, body,
+            sp),
+        SForOf(is_await, vk, pat, rhs, body) => compile_for_of_labeled(mut c, None, is_await, vk,
+            pat, rhs, body, sp),
+        SForIn(vk, pat, rhs, body) => compile_for_in_labeled(mut c, None, vk, pat, rhs, body, sp),
+        SSwitch(disc, cases) => compile_switch_labeled(mut c, None, disc, take cases, sp),
+        SLabeled(lbl, inner) => {
+            let inner_node: ast.StmtNode = clone(c.tree.stmts[int.widen(inner)])
+            let ast.StmtNode(kind: take ikind, span: isp) = take inner_node
+            match take ikind {
+                SWhile(t, b) => compile_while_labeled(mut c, Some(take lbl), t, b, isp),
+                SDoWhile(b, t) => compile_do_while_labeled(mut c, Some(take lbl), b, t, isp),
+                SFor(i, t, u, b) => compile_for_labeled(mut c, Some(take lbl), take i, t, u, b,
+                    isp),
+                SForOf(ia, vk, pt, r, b) => compile_for_of_labeled(mut c, Some(take lbl), ia, vk,
+                    pt, r, b, isp),
+                SForIn(vk, pt, r, b) => compile_for_in_labeled(mut c, Some(take lbl), vk, pt, r, b,
+                    isp),
+                SSwitch(d, cs) => compile_switch_labeled(mut c, Some(take lbl), d, take cs, isp),
+                _ => {
+                    push_loop(mut c, Some(take lbl), None, true)
+                    compile_stmt(mut c, inner)?
+                    pop_loop_patch_breaks(mut c)
+                    Ok(())
+                },
+            }
+        },
+        SBreak(lbl) => {
+            let lidx = find_loop(c, lbl, false, sp)?
+            let j = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+            list.push(mut c.stack[cur_idx(c)].loops[lidx].break_patches, j)
+            Ok(())
+        },
+        SContinue(lbl) => {
+            let lidx = find_loop(c, lbl, true, sp)?
+            let j = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+            list.push(mut c.stack[cur_idx(c)].loops[lidx].continue_patches, j)
+            Ok(())
+        },
+        SReturn(maybe_e) => {
+            let r = alloc_reg(mut c, sp)?
+            if let Some(eid) = maybe_e {
+                compile_expr_into(mut c, eid, r)?
+            } else {
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
+            }
+            let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), sp)
+            Ok(())
+        },
+        SThrow(eid) => {
+            let r = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, eid, r)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_THROW, r, 0u32, 0u32), sp)
+            Ok(())
+        },
+        STry(tbody, catch_opt, fin_opt) => {
+            let exc_reg = alloc_reg(mut c, sp)?
+            let try_start = cur_pc(c)
+            begin_scope(mut c)
+            for s in tbody {
+                compile_stmt(mut c, s)?
+            }
+            end_scope(mut c, sp)
+            let try_end = cur_pc(c)
+            let j_after_try = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+            let catch_pc = match catch_opt {
+                Some((pat_opt, cbody)) => {
+                    let cpc = cur_pc(c)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, exc_reg, 0u32, 0u32), sp)
+                    begin_scope(mut c)
+                    if let Some(pat) = pat_opt {
+                        bind_pattern(mut c, pat, exc_reg, false, true)?
+                    }
+                    for s in cbody {
+                        compile_stmt(mut c, s)?
+                    }
+                    end_scope(mut c, sp)
+                    cpc
+                },
+                None => 0xffffffffu32,
+            }
+            patch_jmp(mut c, j_after_try)
+            let fin_pc = match fin_opt {
+                Some(fbody) => {
+                    let fpc = cur_pc(c)
+                    begin_scope(mut c)
+                    for s in fbody {
+                        compile_stmt(mut c, s)?
+                    }
+                    end_scope(mut c, sp)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_END_FINALLY, 0u32, 0u32, 0u32), sp)
+                    fpc
+                },
+                None => 0xffffffffu32,
+            }
+            list.push(mut c.stack[cur_idx(c)].handlers, bc.TryHandler(try_start: try_start,
+                try_end: try_end, catch_pc: catch_pc, finally_pc: fin_pc, exc_reg: exc_reg))
+            Ok(())
+        },
+    }
+}
+
+fn push_loop(mut c: Compiler, take label: Option[String], cont_pc: Option[u32], is_switch: bool) {
+    let idx = cur_idx(c)
+    let depth = c.stack[idx].scope_depth
+    list.push(mut c.stack[idx].loops, LoopCtx(label: take label, scope_depth: depth,
+        continue_pc: cont_pc, break_patches: list.new(), continue_patches: list.new(),
+        is_switch: is_switch))
+}
+
+fn find_loop(c: Compiler, lbl: Option[String], need_continue: bool, sp: val.Span) -> Result[u64,
+    val.Diagnostic] {
+    let idx = cur_idx(c)
+    let mut i = list.len(c.stack[idx].loops)
+    while i > 0u64 {
+        i -= 1u64
+        let lp = view c.stack[idx].loops[i]
+        if need_continue && lp.is_switch {
+            continue
+        }
+        match lbl {
+            None => return Ok(i),
+            Some(want) => if lp.label == Some(clone(want)) {
+                return Ok(i)
+            },
+        }
+    }
+    Error(comp_err(c, sp, if need_continue {
+        string.from("illegal continue statement")
+    } else {
+        string.from("illegal break statement")
+    }))
+}
+
+fn pop_loop_patch_breaks(mut c: Compiler) {
+    let end_pc = cur_pc(c)
+    let lp = option.unwrap(list.pop(mut c.stack[cur_idx(c)].loops))
+    for bp in lp.break_patches {
+        patch_jmp_to(mut c, bp, end_pc)
+    }
+    if let Some(cpc) = lp.continue_pc {
+        for cp in lp.continue_patches {
+            patch_jmp_to(mut c, cp, cpc)
+        }
+    }
+}
+
+fn compile_while_labeled(mut c: Compiler, take lbl: Option[String], test: u32, body: u32,
+    sp: val.Span) -> Result[(), val.Diagnostic] {
+    let start_pc = cur_pc(c)
+    push_loop(mut c, take lbl, Some(start_pc), false)
+    let base = c.stack[cur_idx(c)].next_reg
+    let tr = alloc_reg(mut c, sp)?
+    compile_expr_into(mut c, test, tr)?
+    let j_exit = emit_jmp(mut c, bc.OP_JMP_FALSE, tr, sp)
+    free_to(mut c, base)
+    compile_stmt(mut c, body)?
+    let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    patch_jmp_to(mut c, j_back, start_pc)
+    patch_jmp(mut c, j_exit)
+    pop_loop_patch_breaks(mut c)
+    Ok(())
+}
+
+fn compile_do_while_labeled(mut c: Compiler, take lbl: Option[String], body: u32, test: u32,
+    sp: val.Span) -> Result[(), val.Diagnostic] {
+    let start_pc = cur_pc(c)
+    push_loop(mut c, take lbl, None, false)
+    compile_stmt(mut c, body)?
+    let test_pc = cur_pc(c)
+    let lidx = list.len(c.stack[cur_idx(c)].loops) - 1u64
+    c.stack[cur_idx(c)].loops[lidx].continue_pc = Some(test_pc)
+    let base = c.stack[cur_idx(c)].next_reg
+    let tr = alloc_reg(mut c, sp)?
+    compile_expr_into(mut c, test, tr)?
+    let j_back = emit_jmp(mut c, bc.OP_JMP_TRUE, tr, sp)
+    patch_jmp_to(mut c, j_back, start_pc)
+    free_to(mut c, base)
+    pop_loop_patch_breaks(mut c)
+    Ok(())
+}
+
+fn compile_for_labeled(mut c: Compiler, take lbl: Option[String], take init: ast.ForInit,
+    test: Option[u32], upd: Option[u32], body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+    begin_scope(mut c)
+    let init_base = c.stack[cur_idx(c)].next_reg
+    match take init {
+        FNone => (),
+        FExpr(e) => {
+            let r = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, e, r)?
+            free_to(mut c, init_base)
+        },
+        FVar(vk, items) => {
+            let is_const = vk == VConst
+            let is_decl = vk != VVar
+            for it in items {
+                let r = alloc_reg(mut c, sp)?
+                if let Some(ie) = it.init {
+                    compile_expr_into(mut c, ie, r)?
+                } else {
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
+                }
+                bind_pattern(mut c, it.pat, r, is_const, is_decl)?
+            }
+        },
+    }
+    let test_pc = cur_pc(c)
+    push_loop(mut c, take lbl, None, false)
+    let j_exit: Option[u32] = if let Some(te) = test {
+        let tb = c.stack[cur_idx(c)].next_reg
+        let tr = alloc_reg(mut c, sp)?
+        compile_expr_into(mut c, te, tr)?
+        let j = emit_jmp(mut c, bc.OP_JMP_FALSE, tr, sp)
+        free_to(mut c, tb)
+        Some(j)
+    } else {
+        None
+    }
+    compile_stmt(mut c, body)?
+    let upd_pc = cur_pc(c)
+    let lidx = list.len(c.stack[cur_idx(c)].loops) - 1u64
+    c.stack[cur_idx(c)].loops[lidx].continue_pc = Some(upd_pc)
+    // Close any captured loop-init `let` bindings per iteration before update!
+    let _ = emit(mut c, bc.enc_abc(bc.OP_CLOSE_UPVALS, init_base, 0u32, 0u32), sp)
+    if let Some(ue) = upd {
+        let ub = c.stack[cur_idx(c)].next_reg
+        let ur = alloc_reg(mut c, sp)?
+        compile_expr_into(mut c, ue, ur)?
+        free_to(mut c, ub)
+    }
+    let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    patch_jmp_to(mut c, j_back, test_pc)
+    if let Some(je) = j_exit {
+        patch_jmp(mut c, je)
+    }
+    pop_loop_patch_breaks(mut c)
+    end_scope(mut c, sp)
+    Ok(())
+}
+
+fn compile_for_of_labeled(mut c: Compiler, take lbl: Option[String], is_await: bool, vk: Option[
+    ast.VarKind], pat: u32, rhs: u32, body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+    begin_scope(mut c)
+    let iter_r = alloc_reg(mut c, sp)?
+    let val_r = alloc_regs(mut c, 2u32, sp)? // val_r = value, val_r+1 = done
+    compile_expr_into(mut c, rhs, iter_r)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, iter_r, if is_await {
+        1u32
+    } else {
+        0u32
+    }), sp)
+    let start_pc = cur_pc(c)
+    push_loop(mut c, take lbl, Some(start_pc), false)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
+    if is_await {
+        // For async iterator: iter_next returns a Promise<{value, done}> in val_r; await it and unpack!
+        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, val_r, 0u32), sp)
+        emit_get_prop_name(mut c, val_r + 1u32, val_r, string.from("done"), sp)?
+        emit_get_prop_name(mut c, val_r, val_r, string.from("value"), sp)?
+    }
+    let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, val_r + 1u32, sp)
+    begin_scope(mut c)
+    match vk {
+        Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
+        Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
+        _ => bind_pattern(mut c, pat, val_r, false, false)?,
+    }
+    compile_stmt(mut c, body)?
+    end_scope(mut c, sp)
+    let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    patch_jmp_to(mut c, j_back, start_pc)
+    patch_jmp(mut c, j_done)
+    pop_loop_patch_breaks(mut c)
+    end_scope(mut c, sp)
+    Ok(())
+}
+
+fn compile_for_in_labeled(mut c: Compiler, take lbl: Option[String], vk: Option[ast.VarKind],
+    pat: u32, rhs: u32, body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+    begin_scope(mut c)
+    let keys_r = alloc_reg(mut c, sp)?
+    let iter_r = alloc_reg(mut c, sp)?
+    let val_r = alloc_regs(mut c, 2u32, sp)?
+    compile_expr_into(mut c, rhs, keys_r)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_FOR_IN_KEYS, keys_r, keys_r, 0u32), sp)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, keys_r, 0u32), sp)
+    let start_pc = cur_pc(c)
+    push_loop(mut c, take lbl, Some(start_pc), false)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
+    let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, val_r + 1u32, sp)
+    begin_scope(mut c)
+    match vk {
+        Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
+        Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
+        _ => bind_pattern(mut c, pat, val_r, false, false)?,
+    }
+    compile_stmt(mut c, body)?
+    end_scope(mut c, sp)
+    let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    patch_jmp_to(mut c, j_back, start_pc)
+    patch_jmp(mut c, j_done)
+    pop_loop_patch_breaks(mut c)
+    end_scope(mut c, sp)
+    Ok(())
+}
+
+fn compile_switch_labeled(mut c: Compiler, take lbl: Option[String], disc: u32, take cases: List[
+    ast.SwitchCase], sp: val.Span) -> Result[(), val.Diagnostic] {
+    begin_scope(mut c)
+    let disc_r = alloc_reg(mut c, sp)?
+    compile_expr_into(mut c, disc, disc_r)?
+    push_loop(mut c, take lbl, None, true)
+    let n = list.len(cases)
+    let mut case_jmps: List[u32] = list.with_capacity(n)
+    let mut default_idx: Option[u64] = None
+    let tmp_base = c.stack[cur_idx(c)].next_reg
+    let tmp = alloc_reg(mut c, sp)?
+    let mut i: u64 = 0u64
+    while i < n {
+        if let Some(te) = cases[i].test {
+            compile_expr_into(mut c, te, tmp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, tmp, disc_r, tmp), sp)
+            list.push(mut case_jmps, emit_jmp(mut c, bc.OP_JMP_TRUE, tmp, sp))
+        } else {
+            default_idx = Some(i)
+            list.push(mut case_jmps, 0u32)
+        }
+        i += 1u64
+    }
+    free_to(mut c, tmp_base)
+    let j_default = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    let mut j: u64 = 0u64
+    while j < n {
+        if cases[j].test != None {
+            patch_jmp(mut c, case_jmps[j])
+        } else {
+            patch_jmp(mut c, j_default)
+        }
+        for s in cases[j].body {
+            compile_stmt(mut c, s)?
+        }
+        j += 1u64
+    }
+    if default_idx == None {
+        patch_jmp(mut c, j_default)
+    }
+    pop_loop_patch_breaks(mut c)
+    end_scope(mut c, sp)
+    Ok(())
+}
+
+// ---- Pattern Binding ----
+fn bind_pattern(mut c: Compiler, pid: u32, src_reg: u32, is_const: bool, is_decl: bool) -> Result[
+    (), val.Diagnostic] {
+    let pnode: ast.PatNode = clone(c.tree.pats[int.widen(pid)])
+    let ast.PatNode(kind: take pkind, span: sp) = take pnode
+    match take pkind {
+        PIdent(take name) => {
+            if is_decl {
+                let reg = declare_local(mut c, take name, is_const, sp)?
+                if reg != src_reg {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, src_reg, 0u32), sp)
+                }
+            } else {
+                emit_store_name(mut c, name, src_reg, sp)?
+            }
+            Ok(())
+        },
+        PExpr(eid) => emit_store_lhs_expr(mut c, eid, src_reg, sp),
+        PArray(elems) => {
+            let mut idx: u32 = 0u32
+            for el in elems {
+                match el {
+                    PatHole => {
+                        idx += 1u32
+                    },
+                    PatElemRest(sub) => {
+                        let r = alloc_reg(mut c, sp)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SLICE, r, src_reg, idx), sp)
+                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                    },
+                    PatItem(sub, def_opt) => {
+                        let r = alloc_reg(mut c, sp)?
+                        let k_r = alloc_reg(mut c, sp)?
+                        let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, k_r, int.truncate(idx)), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, r, src_reg, k_r), sp)
+                        free_to(mut c, k_r)
+                        if let Some(def_e) = def_opt {
+                            let u_r = alloc_reg(mut c, sp)?
+                            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, u_r, 0u32), sp)
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, u_r, r, u_r), sp)
+                            let j = emit_jmp(mut c, bc.OP_JMP_FALSE, u_r, sp)
+                            free_to(mut c, u_r)
+                            compile_expr_into(mut c, def_e, r)?
+                            patch_jmp(mut c, j)
+                        }
+                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                        idx += 1u32
+                    },
+                }
+            }
+            Ok(())
+        },
+        PObject(props) => {
+            let mut seen_keys: List[u32] = list.new()
+            for pr in props {
+                match pr {
+                    PatKey(key, sub, def_opt) => {
+                        let r = alloc_reg(mut c, sp)?
+                        let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        list.push(mut seen_keys, kr)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, r, src_reg, kr), sp)
+                        if let Some(def_e) = def_opt {
+                            let u_r = alloc_reg(mut c, sp)?
+                            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, u_r, 0u32), sp)
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, u_r, r, u_r), sp)
+                            let j = emit_jmp(mut c, bc.OP_JMP_FALSE, u_r, sp)
+                            free_to(mut c, u_r)
+                            compile_expr_into(mut c, def_e, r)?
+                            patch_jmp(mut c, j)
+                        }
+                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                    },
+                    PatRest(sub) => {
+                        let arr_r = alloc_reg(mut c, sp)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, arr_r, 0u32, 0u32), sp)
+                        for kr in seen_keys {
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, arr_r, kr, 0u32), sp)
+                        }
+                        let rest_r = alloc_reg(mut c, sp)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_OBJ_REST, rest_r, src_reg, arr_r), sp)
+                        bind_pattern(mut c, sub, rest_r, is_const, is_decl)?
+                    },
+                }
+            }
+            Ok(())
+        },
+    }
+}
+
+fn compile_prop_key_reg(mut c: Compiler, take key: ast.PropKey, sp: val.Span) -> Result[u32,
+    val.Diagnostic] {
+    let r = alloc_reg(mut c, sp)?
+    match take key {
+        KIdent(take s) => {
+            let cid = add_str_const_s(mut c, s)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
+        },
+        KPriv(take s) => {
+            let mangled = mangle_priv(c, s)
+            let cid = add_str_const_s(mut c, mangled)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
+        },
+        KStr(take bs) => {
+            let cid = add_str_const(mut c, take bs)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
+        },
+        KNum(take s) => {
+            let cid = add_str_const_s(mut c, s)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
+        },
+        KComputed(eid) => compile_expr_into(mut c, eid, r)?,
+    }
+    Ok(r)
+}
+
+fn emit_get_prop_name(mut c: Compiler, dst: u32, obj: u32, name: String, sp: val.Span) -> Result[(),
+    val.Diagnostic] {
+    if let Some(ic) = add_ic(mut c, string.into_bytes(clone(name))) {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_PROP, dst, obj, ic), sp)
+    } else {
+        let kr = alloc_reg(mut c, sp)?
+        let cid = add_str_const_s(mut c, name)
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, kr, cid), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, obj, kr), sp)
+        free_to(mut c, kr)
+    }
+    Ok(())
+}
+
+fn emit_set_prop_name(mut c: Compiler, obj: u32, name: String, val_r: u32, sp: val.Span) -> Result[
+    (), val.Diagnostic] {
+    if let Some(ic) = add_ic(mut c, string.into_bytes(clone(name))) {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROP, obj, val_r, ic), sp)
+    } else {
+        let kr = alloc_reg(mut c, sp)?
+        let cid = add_str_const_s(mut c, name)
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, kr, cid), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, obj, kr, val_r), sp)
+        free_to(mut c, kr)
+    }
+    Ok(())
+}
+
+fn emit_load_name(mut c: Compiler, name: String, dst: u32, sp: val.Span) {
+    match resolve_binding(mut c, name) {
+        BLocal(reg, _) => if reg != dst {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, reg, 0u32), sp)
+        },
+        BUpval(uv) => {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_GET_UPVAL, dst, uv), sp)
+        },
+        BGlobal(gname) => {
+            let cid = add_str_const_s(mut c, gname)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_GET_GLOBAL, dst, cid), sp)
+        },
+    }
+}
+
+fn emit_store_name(mut c: Compiler, name: String, src: u32, sp: val.Span) -> Result[(),
+    val.Diagnostic] {
+    match resolve_binding(mut c, name) {
+        BLocal(reg, is_const) => {
+            if is_const {
+                return Error(comp_err(c, sp, string.from("Assignment to constant variable")))
+            }
+            if reg != src {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, src, 0u32), sp)
+            }
+        },
+        BUpval(uv) => {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_SET_UPVAL, src, uv), sp)
+        },
+        BGlobal(gname) => {
+            let cid = add_str_const_s(mut c, gname)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_SET_GLOBAL, src, cid), sp)
+        },
+    }
+    Ok(())
+}
+
+fn emit_store_lhs_expr(mut c: Compiler, lhs: u32, src: u32, sp: val.Span) -> Result[(),
+    val.Diagnostic] {
+    let base = c.stack[cur_idx(c)].next_reg
+    let lkind: ast.ExprKind = clone(c.tree.exprs[int.widen(lhs)].kind)
+    match take lkind {
+        EIdent(name) => emit_store_name(mut c, name, src, sp)?,
+        EMember(obj_e, prop, false) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            emit_set_prop_name(mut c, or, prop, src, sp)?
+            free_to(mut c, base)
+        },
+        EPrivMember(obj_e, prop, false) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            let mp = mangle_priv(c, prop)
+            emit_set_prop_name(mut c, or, mp, src, sp)?
+            free_to(mut c, base)
+        },
+        EIndex(obj_e, idx_e, false) => {
+            let or = alloc_reg(mut c, sp)?
+            let ir = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            compile_expr_into(mut c, idx_e, ir)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, or, ir, src), sp)
+            free_to(mut c, base)
+        },
+        _ => return Error(comp_err(c, sp, string.from("invalid assignment target"))),
+    }
+    Ok(())
+}
+
+// ---- Classes ----
+fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Diagnostic] {
+    let cdef: ast.ClassDef = clone(c.tree.classes[int.widen(cidx)])
+    let sp = cdef.span
+    let my_cid = c.next_class_id
+    c.next_class_id += 1u32
+    let saved_cid = c.stack[cur_idx(c)].class_id
+    c.stack[cur_idx(c)].class_id = my_cid
+    // Find constructor (or synthesize default constructor)
+    let mut ctor_fn: Option[u32] = None
+    let mut inst_fields: List[(ast.PropKey, Option[u32])] = list.new()
+    for m in cdef.members {
+        match m {
+            CMethod(false, PMethod, KIdent(n), fidx) if n == "constructor" => {
+                ctor_fn = Some(fidx)
+            },
+            CField(false, k, init) => list.push(mut inst_fields, (clone(k), init)),
+            _ => (),
+        }
+    }
+    let base = c.stack[cur_idx(c)].next_reg
+    // Compile constructor proto (injecting instance field initializers at top of constructor!)
+    let ctor_pid = compile_class_ctor(mut c, cdef.name, ctor_fn, inst_fields, cdef.super_expr !=
+        None, sp)?
+    let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, dst, ctor_pid), sp)
+    // Create `.prototype` object on class constructor
+    let proto_r = alloc_reg(mut c, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_OBJ, proto_r, 0u32, 0u32), sp)
+    if let Some(sup_e) = cdef.super_expr {
+        let sup_r = alloc_reg(mut c, sp)?
+        let sup_proto_r = alloc_reg(mut c, sp)?
+        compile_expr_into(mut c, sup_e, sup_r)?
+        emit_get_prop_name(mut c, sup_proto_r, sup_r, string.from("prototype"), sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, proto_r, sup_proto_r, 0u32), sp)
+        // Store super constructor on `__super__` of constructor for `super(...)` calls
+        emit_set_prop_name(mut c, dst, string.from("__super__"), sup_r, sp)?
+        free_to(mut c, sup_r)
+    }
+    emit_set_prop_name(mut c, dst, string.from("prototype"), proto_r, sp)?
+    emit_set_prop_name(mut c, proto_r, string.from("constructor"), dst, sp)?
+    // Install methods, getters/setters, and static fields
+    let tmp_r = alloc_reg(mut c, sp)?
+    for m in cdef.members {
+        match m {
+            CMethod(false, PMethod, KIdent(n), _) if n == "constructor" => (),
+            CMethod(is_static, pkind, k, fidx) => {
+                let target = if is_static {
+                    dst
+                } else {
+                    proto_r
+                }
+                let mpid = compile_fn_def(mut c, fidx)?
+                let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, tmp_r, mpid), sp)
+                let kr = compile_prop_key_reg(mut c, clone(k), sp)?
+                match pkind {
+                    PGet => {
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, target, kr, tmp_r), sp)
+                    },
+                    PSet => {
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, target, kr, tmp_r), sp)
+                    },
+                    _ => {
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, target, kr, tmp_r), sp)
+                    },
+                }
+                free_to(mut c, kr)
+            },
+            CField(true, k, init_opt) => {
+                if let Some(ie) = init_opt {
+                    compile_expr_into(mut c, ie, tmp_r)?
+                } else {
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp_r, 0u32), sp)
+                }
+                let kr = compile_prop_key_reg(mut c, clone(k), sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, dst, kr, tmp_r), sp)
+                free_to(mut c, kr)
+            },
+            _ => (),
+        }
+    }
+    free_to(mut c, base)
+    c.stack[cur_idx(c)].class_id = saved_cid
+    Ok(())
+}
+
+fn compile_class_ctor(mut c: Compiler, name: Option[String], ctor_fn: Option[u32],
+    inst_fields: List[(ast.PropKey, Option[u32])], has_super: bool, sp: val.Span) -> Result[u32,
+    val.Diagnostic] {
+    let pid: u32 = int.narrow(list.len(c.protos))
+    let cname: String = match name {
+        Some(s) => clone(s),
+        None => string.from("<class>")
+    }
+    val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
+    list.push(mut c.protos, bc.FnProto(name: clone(cname), param_count: 0u32, max_regs: 0u32,
+        is_async: false, is_generator: false, is_arrow: false, code: list.new(), spans: list.new(),
+        consts: list.new(), upvals: list.new(), handlers: list.new(), ics: list.new()))
+    let cid = c.stack[cur_idx(c)].class_id
+    val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
+    list.push(mut c.stack, new_fn_comp(take cname, false, false, false, cid))
+    // Emit instance field initializers on `this` before body (for non-derived classes; for derived, also safe because `new` creates `this` upfront!)
+    let this_r = alloc_reg(mut c, sp)?
+    let mut param_regs: List[u32] = list.new()
+    if let Some(fidx) = ctor_fn {
+        // Reclaim reg 0 for params first!
+        free_to(mut c, 0u32)
+        let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
+        let mut fixed: u32 = 0u32
+        for pm in fdef.params {
+            if pm.is_rest {
+                let r = alloc_reg(mut c, sp)?
+                list.push(mut param_regs, r)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ARGS_REST, r, fixed, 0u32), sp)
+            } else {
+                let r = alloc_reg(mut c, sp)?
+                list.push(mut param_regs, r)
+                fixed += 1u32
+            }
+        }
+        c.stack[cur_idx(c)].param_count = fixed
+        let tr = alloc_reg(mut c, sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 0u32, 0u32), sp)
+        // Bind params + TS param properties
+        let mut pi: u64 = 0u64
+        while pi < list.len(fdef.params) {
+            let pm: ast.Param = clone(fdef.params[pi])
+            let pr = param_regs[pi]
+            let ast.Param(pat: pm_pat, default_val: pm_def, prop_assign: take pm_prop, ..) = take pm
+            if let Some(def_e) = pm_def {
+                let tmp = alloc_reg(mut c, sp)?
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, tmp, pr, tmp), sp)
+                let j = emit_jmp(mut c, bc.OP_JMP_FALSE, tmp, sp)
+                free_to(mut c, tmp)
+                compile_expr_into(mut c, def_e, pr)?
+                patch_jmp(mut c, j)
+            }
+            bind_pattern(mut c, pm_pat, pr, false, true)?
+            if let Some(take pname) = take pm_prop {
+                emit_set_prop_name(mut c, tr, pname, pr, sp)?
+            }
+            pi += 1u64
+        }
+        // Init instance fields
+        let ftmp = alloc_reg(mut c, sp)?
+        for (fk, finit) in inst_fields {
+            if let Some(ie) = finit {
+                compile_expr_into(mut c, ie, ftmp)?
+            } else {
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
+            }
+            let kr = compile_prop_key_reg(mut c, clone(fk), sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, tr, kr, ftmp), sp)
+            free_to(mut c, kr)
+        }
+        free_to(mut c, ftmp)
+        match fdef.body {
+            BBlock(stmts) => {
+                hoist_block(mut c, stmts, sp)?
+                for s in stmts {
+                    compile_stmt(mut c, s)?
+                }
+            },
+            BExpr(e) => {
+                let r = alloc_reg(mut c, sp)?
+                compile_expr_into(mut c, e, r)?
+            },
+        }
+        let _ = emit(mut c, bc.enc_abc(bc.OP_RET, tr, 0u32, 0u32), sp)
+    } else {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
+        if has_super {
+            // Default derived constructor forwards arguments to super
+            let rest_r = alloc_reg(mut c, sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ARGS_REST, rest_r, 0u32, 0u32), sp)
+            let sup_r = alloc_reg(mut c, sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, sup_r, 0u32, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_SPREAD, sup_r, this_r, rest_r), sp)
+            free_to(mut c, rest_r)
+        }
+        let ftmp = alloc_reg(mut c, sp)?
+        for (fk, finit) in inst_fields {
+            if let Some(ie) = finit {
+                compile_expr_into(mut c, ie, ftmp)?
+            } else {
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
+            }
+            let kr = compile_prop_key_reg(mut c, clone(fk), sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, this_r, kr, ftmp), sp)
+            free_to(mut c, kr)
+        }
+        let _ = emit(mut c, bc.enc_abc(bc.OP_RET, this_r, 0u32, 0u32), sp)
+    }
+    val.compile_refund(mut c.meter, bytes[FnCompiler])
+    let fc = option.unwrap(list.pop(mut c.stack))
+    c.protos[int.widen(pid)] = finish_proto(take fc)
+    Ok(pid)
+}
+
+// ---- Expressions ----
+fn parse_js_num_lit(s: String) -> Result[f64, String] {
+    let raw = string.as_bytes(s)
+    let n = list.len(raw)
+    if n >= 2u64 && raw[0u64] == b'0' {
+        let c1 = raw[1u64]
+        let radix: u32 = if c1 == b'x' || c1 == b'X' {
+            16u32
+        } else if c1 == b'b' || c1 == b'B' {
+            2u32
+        } else if c1 == b'o' || c1 == b'O' {
+            8u32
+        } else {
+            0u32
+        }
+        if radix != 0u32 {
+            let sub = result.unwrap(string.from_utf8(clone(list.slice(raw, 2u64, n))))
+            return match std.int.parse_uint(sub, radix) {
+                Ok(v) => Ok(float.from_int(v)),
+                Error(_) => match bigint_js.parse(s) {
+                    Ok(bi) => Ok(bigint_js.to_f64(bi)),
+                    Error(take e) => Error(take e),
+                },
+            }
+        }
+    }
+    match std.float.parse64(s) {
+        Ok(f) => Ok(f),
+        Error(OutOfRange) => Ok(std.float.INFINITY),
+        Error(_) => Error(string.from("invalid numeric literal")),
+    }
+}
+
+fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diagnostic] {
+    refused_check(c)?
+    let enode: ast.ExprNode = clone(c.tree.exprs[int.widen(eid)])
+    let ast.ExprNode(kind: take ekind, span: sp) = take enode
+    let base = c.stack[cur_idx(c)].next_reg
+    match take ekind {
+        ENull => {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 1u32), sp)
+        },
+        EBool(b) => {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, if b {
+                3u32
+            } else {
+                2u32
+            }), sp)
+        },
+        ENum(s) => {
+            let f = parse_js_num_lit(s) ?=> |take e| comp_err(c, sp, take e)
+            if std.float.is_finite(f) && float.eq(float.trunc(f), f) && float.to_bits64(f) !=
+                val.NEG_ZERO_BITS && float.ge(f, -32768.0) && float.le(f, 32767.0) {
+                if let Ok(n) = (float.to_int(f) : Result[i32, FloatError]) {
+                    let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, dst, n), sp)
+                    return Ok(())
+                }
+            }
+            let cid = add_const(mut c, CF64(f))
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, dst, cid), sp)
+        },
+        EBigInt(take s) => {
+            let cid = add_const(mut c, CBigInt(take s))
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, dst, cid), sp)
+        },
+        EStr(take bs) => {
+            let cid = add_str_const(mut c, take bs)
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, dst, cid), sp)
+        },
+        ERegex(take pat, take fl) => {
+            let cid = add_const(mut c, CRegex(take pat, take fl))
+            let _ = emit(mut c, bc.enc_abx(bc.OP_NEW_REGEX, dst, cid), sp)
+        },
+        EThis => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, dst, 0u32, 0u32), sp)
+        },
+        ESuper => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, dst, 0u32, 0u32), sp)
+        },
+        EIdent(name) => {
+            if name == "undefined" && resolve_local_in(c.stack[cur_idx(c)], name) == None {
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+            } else {
+                emit_load_name(mut c, name, dst, sp)
+            }
+        },
+        EFn(fidx) => {
+            let pid = compile_fn_def(mut c, fidx)?
+            let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, dst, pid), sp)
+        },
+        EClass(cidx) => compile_class_into(mut c, cidx, dst)?,
+        EArray(elems) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, dst, 0u32, 0u32), sp)
+            let tr = alloc_reg(mut c, sp)?
+            for el in elems {
+                match el {
+                    ElemHole => {
+                        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tr, 0u32), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, tr, 0u32), sp)
+                    },
+                    ElemExpr(e) => {
+                        compile_expr_into(mut c, e, tr)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, tr, 0u32), sp)
+                    },
+                    ElemSpread(e) => {
+                        compile_expr_into(mut c, e, tr)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SPREAD, dst, tr, 0u32), sp)
+                    },
+                }
+            }
+            free_to(mut c, base)
+        },
+        EObject(props) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_OBJ, dst, 0u32, 0u32), sp)
+            let vr = alloc_reg(mut c, sp)?
+            for pr in props {
+                match pr {
+                    PSpread(e) => {
+                        compile_expr_into(mut c, e, vr)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_OBJ_SPREAD, dst, vr, 0u32), sp)
+                    },
+                    PField(pk, key, val_e) => {
+                        compile_expr_into(mut c, val_e, vr)?
+                        match pk {
+                            PGet => {
+                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                                let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, dst, kr, vr), sp)
+                                free_to(mut c, kr)
+                            },
+                            PSet => {
+                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                                let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, dst, kr, vr), sp)
+                                free_to(mut c, kr)
+                            },
+                            _ => match key {
+                                KIdent(name) => emit_set_prop_name(mut c, dst, name, vr, sp)?,
+                                other => {
+                                    let kr = compile_prop_key_reg(mut c, clone(other), sp)?
+                                    let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, dst, kr, vr), sp)
+                                    free_to(mut c, kr)
+                                },
+                            },
+                        }
+                    },
+                }
+            }
+            free_to(mut c, base)
+        },
+        ETemplate(quasis, exprs) => {
+            let cid0 = add_str_const(mut c, clone(quasis[0u64]))
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, dst, cid0), sp)
+            let tr = alloc_reg(mut c, sp)?
+            let mut i: u64 = 0u64
+            while i < list.len(exprs) {
+                compile_expr_into(mut c, exprs[i], tr)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ADD, dst, dst, tr), sp)
+                let q: Bytes = clone(quasis[i + 1u64])
+                if list.len(q) > 0u64 {
+                    let cid = add_str_const(mut c, take q)
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, tr, cid), sp)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ADD, dst, dst, tr), sp)
+                }
+                i += 1u64
+            }
+            free_to(mut c, base)
+        },
+        EUnary(op, sub) => {
+            match op {
+                UTypeof => {
+                    let sub_k: ast.ExprKind = clone(c.tree.exprs[int.widen(sub)].kind)
+                    if let EIdent(name) = take sub_k {
+                        if let BGlobal(gname) = resolve_binding(mut c, name) {
+                            let cid = add_str_const_s(mut c, gname)
+                            let _ = emit(mut c, bc.enc_abx(bc.OP_TYPEOF_GLOBAL, dst, cid), sp)
+                            return Ok(())
+                        }
+                    }
+                    compile_expr_into(mut c, sub, dst)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_TYPEOF, dst, dst, 0u32), sp)
+                },
+                UDelete => {
+                    let del_k: ast.ExprKind = clone(c.tree.exprs[int.widen(sub)].kind)
+                    match take del_k {
+                        EMember(oe, prop, _) => {
+                            let or = alloc_reg(mut c, sp)?
+                            let kr = alloc_reg(mut c, sp)?
+                            compile_expr_into(mut c, oe, or)?
+                            let cid = add_str_const_s(mut c, prop)
+                            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, kr, cid), sp)
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, or, kr), sp)
+                            free_to(mut c, base)
+                        },
+                        EIndex(oe, ie, _) => {
+                            let or = alloc_reg(mut c, sp)?
+                            let kr = alloc_reg(mut c, sp)?
+                            compile_expr_into(mut c, oe, or)?
+                            compile_expr_into(mut c, ie, kr)?
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, or, kr), sp)
+                            free_to(mut c, base)
+                        },
+                        _ => {
+                            compile_expr_into(mut c, sub, dst)?
+                            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 3u32), sp) // true
+                        },
+                    }
+                },
+                _ => {
+                    compile_expr_into(mut c, sub, dst)?
+                    let bc_op = match op {
+                        UMinus => bc.OP_NEG,
+                        UPlus => bc.OP_POS,
+                        UNot => bc.OP_NOT,
+                        UBitNot => bc.OP_BIT_NOT,
+                        UVoid => bc.OP_VOID,
+                        _ => bc.OP_NOP,
+                    }
+                    let _ = emit(mut c, bc.enc_abc(bc_op, dst, dst, 0u32), sp)
+                },
+            }
+        },
+        EUpdate(is_inc, is_prefix, target) => {
+            let cur_r = alloc_reg(mut c, sp)?
+            let one_r = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, target, cur_r)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_POS, cur_r, cur_r, 0u32), sp)
+            if !is_prefix {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
+            }
+            let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, one_r, 1i32), sp)
+            let _ = emit(mut c, bc.enc_abc(if is_inc {
+                bc.OP_ADD
+            } else {
+                bc.OP_SUB
+            }, cur_r, cur_r, one_r), sp)
+            emit_store_lhs_expr(mut c, target, cur_r, sp)?
+            if is_prefix {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
+            }
+            free_to(mut c, base)
+        },
+        EBinary(op, lhs, rhs) => {
+            match op {
+                BAnd => {
+                    compile_expr_into(mut c, lhs, dst)?
+                    let j = emit_jmp(mut c, bc.OP_JMP_FALSE, dst, sp)
+                    compile_expr_into(mut c, rhs, dst)?
+                    patch_jmp(mut c, j)
+                },
+                BOr => {
+                    compile_expr_into(mut c, lhs, dst)?
+                    let j = emit_jmp(mut c, bc.OP_JMP_TRUE, dst, sp)
+                    compile_expr_into(mut c, rhs, dst)?
+                    patch_jmp(mut c, j)
+                },
+                BNullish => {
+                    compile_expr_into(mut c, lhs, dst)?
+                    let j = emit_jmp(mut c, bc.OP_JMP_NOT_NULLISH, dst, sp)
+                    compile_expr_into(mut c, rhs, dst)?
+                    patch_jmp(mut c, j)
+                },
+                _ => {
+                    let lr = alloc_reg(mut c, sp)?
+                    let rr = alloc_reg(mut c, sp)?
+                    compile_expr_into(mut c, lhs, lr)?
+                    compile_expr_into(mut c, rhs, rr)?
+                    let bc_op = match op {
+                        BAdd => bc.OP_ADD,
+                        BSub => bc.OP_SUB,
+                        BMul => bc.OP_MUL,
+                        BDiv => bc.OP_DIV,
+                        BMod => bc.OP_MOD,
+                        BPow => bc.OP_POW,
+                        BEq => bc.OP_EQ,
+                        BNeq => bc.OP_NEQ,
+                        BStrictEq => bc.OP_STRICT_EQ,
+                        BStrictNeq => bc.OP_STRICT_NEQ,
+                        BLt => bc.OP_LT,
+                        BLe => bc.OP_LE,
+                        BGt => bc.OP_GT,
+                        BGe => bc.OP_GE,
+                        BBitAnd => bc.OP_BIT_AND,
+                        BBitOr => bc.OP_BIT_OR,
+                        BBitXor => bc.OP_BIT_XOR,
+                        BShl => bc.OP_SHL,
+                        BShr => bc.OP_SHR,
+                        BUshr => bc.OP_USHR,
+                        BIn => bc.OP_IN,
+                        BInstanceof => bc.OP_INSTANCEOF,
+                        _ => bc.OP_NOP,
+                    }
+                    let _ = emit(mut c, bc.enc_abc(bc_op, dst, lr, rr), sp)
+                    free_to(mut c, base)
+                },
+            }
+        },
+        ECond(test, cons, alt) => {
+            let tr = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, test, tr)?
+            let j_alt = emit_jmp(mut c, bc.OP_JMP_FALSE, tr, sp)
+            free_to(mut c, base)
+            compile_expr_into(mut c, cons, dst)?
+            let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+            patch_jmp(mut c, j_alt)
+            compile_expr_into(mut c, alt, dst)?
+            patch_jmp(mut c, j_end)
+        },
+        EAssignPat(pat, rhs) => {
+            compile_expr_into(mut c, rhs, dst)?
+            bind_pattern(mut c, pat, dst, false, false)?
+        },
+        EAssign(op, lhs, rhs) => {
+            let is_eq = match op {
+                AEq => true,
+                _ => false
+            }
+            let is_short = match op {
+                ALogAnd => true,
+                ALogOr => true,
+                ANullish => true,
+                _ => false
+            }
+            if is_eq {
+                compile_expr_into(mut c, rhs, dst)?
+                emit_store_lhs_expr(mut c, lhs, dst, sp)?
+            } else if is_short {
+                compile_expr_into(mut c, lhs, dst)?
+                let jop = match op {
+                    ALogAnd => bc.OP_JMP_FALSE,
+                    ALogOr => bc.OP_JMP_TRUE,
+                    _ => bc.OP_JMP_NOT_NULLISH
+                }
+                let j = emit_jmp(mut c, jop, dst, sp)
+                compile_expr_into(mut c, rhs, dst)?
+                emit_store_lhs_expr(mut c, lhs, dst, sp)?
+                patch_jmp(mut c, j)
+            } else {
+                let lr = alloc_reg(mut c, sp)?
+                let rr = alloc_reg(mut c, sp)?
+                compile_expr_into(mut c, lhs, lr)?
+                compile_expr_into(mut c, rhs, rr)?
+                let bc_op = match op {
+                    AAdd => bc.OP_ADD,
+                    ASub => bc.OP_SUB,
+                    AMul => bc.OP_MUL,
+                    ADiv => bc.OP_DIV,
+                    AMod => bc.OP_MOD,
+                    APow => bc.OP_POW,
+                    AShl => bc.OP_SHL,
+                    AShr => bc.OP_SHR,
+                    AUshr => bc.OP_USHR,
+                    AAnd => bc.OP_BIT_AND,
+                    AOr => bc.OP_BIT_OR,
+                    AXor => bc.OP_BIT_XOR,
+                    _ => bc.OP_NOP,
+                }
+                let _ = emit(mut c, bc.enc_abc(bc_op, dst, lr, rr), sp)
+                emit_store_lhs_expr(mut c, lhs, dst, sp)?
+                free_to(mut c, base)
+            }
+        },
+        EMember(obj_e, prop, optional) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            if optional {
+                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
+                emit_get_prop_name(mut c, dst, or, prop, sp)?
+                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                patch_jmp(mut c, j_null)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+                patch_jmp(mut c, j_end)
+            } else {
+                emit_get_prop_name(mut c, dst, or, prop, sp)?
+            }
+            free_to(mut c, base)
+        },
+        EPrivMember(obj_e, prop, optional) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            let mangled = mangle_priv(c, prop)
+            if optional {
+                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
+                emit_get_prop_name(mut c, dst, or, mangled, sp)?
+                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                patch_jmp(mut c, j_null)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+                patch_jmp(mut c, j_end)
+            } else {
+                emit_get_prop_name(mut c, dst, or, mangled, sp)?
+            }
+            free_to(mut c, base)
+        },
+        EIndex(obj_e, idx_e, optional) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            if optional {
+                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
+                let ir = alloc_reg(mut c, sp)?
+                compile_expr_into(mut c, idx_e, ir)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
+                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                patch_jmp(mut c, j_null)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+                patch_jmp(mut c, j_end)
+            } else {
+                let ir = alloc_reg(mut c, sp)?
+                compile_expr_into(mut c, idx_e, ir)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
+            }
+            free_to(mut c, base)
+        },
+        ECall(callee, args, optional) => compile_call(mut c, callee, take args, optional, false,
+            dst, sp)?,
+        ENew(callee, args) => compile_call(mut c, callee, take args, false, true, dst, sp)?,
+        EAwait(sub) => {
+            compile_expr_into(mut c, sub, dst)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, dst, dst, 0u32), sp)
+        },
+        EYield(sub_opt, is_delegate) => {
+            let _ = is_delegate
+            if let Some(sub) = sub_opt {
+                compile_expr_into(mut c, sub, dst)?
+            } else {
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+            }
+            if is_delegate {
+                // Desugar `yield* iter` into a loop yielding every element of `iter`!
+                let iter_r = alloc_reg(mut c, sp)?
+                let vr = alloc_regs(mut c, 2u32, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, dst, 0u32), sp)
+                let loop_pc = cur_pc(c)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, vr, iter_r, 0u32), sp)
+                let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, vr + 1u32, sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, vr, vr, 0u32), sp)
+                let jb = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                patch_jmp_to(mut c, jb, loop_pc)
+                patch_jmp(mut c, j_done)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, vr, 0u32), sp)
+                free_to(mut c, base)
+            } else {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, dst, dst, 0u32), sp)
+            }
+        },
+        ESeq(items) => {
+            for e in items {
+                compile_expr_into(mut c, e, dst)?
+            }
+        },
+    }
+    Ok(())
+}
+
+fn has_spread(args: List[ast.CallArg]) -> bool {
+    for a in args {
+        if let ArgSpread(_) = a {
+            return true
+        }
+    }
+    false
+}
+
+fn compile_call(mut c: Compiler, callee: u32, take args: List[ast.CallArg], optional: bool,
+    is_new: bool, dst: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+    let base = c.stack[cur_idx(c)].next_reg
+    let spread = has_spread(args)
+    let callee_kind: ast.ExprKind = clone(c.tree.exprs[int.widen(callee)].kind)
+    // Detect method call (`obj.m(...)`, `obj[k](...)`, `obj.#p(...)`, `super.m(...)`, `super(...)`)
+    let mut is_method = false
+    let fn_r = alloc_reg(mut c, sp)?
+    let this_r = alloc_reg(mut c, sp)?
+    let mut j_opt_obj: Option[u32] = None
+    if !is_new {
+        match callee_kind {
+            ESuper => {
+                is_method = true
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, fn_r, 0u32, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
+            },
+            EMember(obj_e, prop, opt_m) => {
+                is_method = true
+                let is_super_obj = match c.tree.exprs[int.widen(obj_e)].kind {
+                    ESuper => true,
+                    _ => false
+                }
+                if is_super_obj {
+                    let sp_r = alloc_reg(mut c, sp)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, sp_r, 0u32, 0u32), sp)
+                    emit_get_prop_name(mut c, sp_r, sp_r, string.from("prototype"), sp)?
+                    emit_get_prop_name(mut c, fn_r, sp_r, prop, sp)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
+                    free_to(mut c, sp_r)
+                } else {
+                    compile_expr_into(mut c, obj_e, this_r)?
+                    if opt_m {
+                        j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                    }
+                    emit_get_prop_name(mut c, fn_r, this_r, prop, sp)?
+                }
+            },
+            EPrivMember(obj_e, prop, opt_m) => {
+                is_method = true
+                compile_expr_into(mut c, obj_e, this_r)?
+                if opt_m {
+                    j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                }
+                let mp = mangle_priv(c, prop)
+                emit_get_prop_name(mut c, fn_r, this_r, mp, sp)?
+            },
+            EIndex(obj_e, idx_e, opt_m) => {
+                is_method = true
+                compile_expr_into(mut c, obj_e, this_r)?
+                if opt_m {
+                    j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                }
+                let ir = alloc_reg(mut c, sp)?
+                compile_expr_into(mut c, idx_e, ir)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, fn_r, this_r, ir), sp)
+                free_to(mut c, ir)
+            },
+            _ => {
+                compile_expr_into(mut c, callee, fn_r)?
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, this_r, 0u32), sp)
+            },
+        }
+    } else {
+        compile_expr_into(mut c, callee, fn_r)?
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, this_r, 0u32), sp)
+    }
+    let j_opt_fn: Option[u32] = if optional {
+        Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, fn_r, sp))
+    } else {
+        None
+    }
+    if spread {
+        let arr_r = alloc_reg(mut c, sp)?
+        let tr = alloc_reg(mut c, sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, arr_r, 0u32, 0u32), sp)
+        for a in args {
+            match a {
+                ArgExpr(e) => {
+                    compile_expr_into(mut c, e, tr)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, arr_r, tr, 0u32), sp)
+                },
+                ArgSpread(e) => {
+                    compile_expr_into(mut c, e, tr)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SPREAD, arr_r, tr, 0u32), sp)
+                },
+            }
+        }
+        if is_new {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_SPREAD, fn_r, 0u32, arr_r), sp)
+        } else {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_SPREAD, fn_r, this_r, arr_r), sp)
+        }
+        let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, fn_r, 0u32), sp)
+    } else {
+        let argc: u32 = int.narrow(list.len(args))
+        if is_method {
+            // Layout: fn_r, this_r, arg0..arg_{argc-1}
+            let arg_base = alloc_regs(mut c, argc, sp)?
+            let mut i: u32 = 0u32
+            for a in args {
+                if let ArgExpr(e) = a {
+                    compile_expr_into(mut c, e, arg_base + i)?
+                }
+                i += 1u32
+            }
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_METHOD, fn_r, argc, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, fn_r, 0u32), sp)
+        } else {
+            // Reclaim this_r so args sit directly at fn_r + 1 .. fn_r + argc!
+            free_to(mut c, this_r)
+            let arg_base = alloc_regs(mut c, argc, sp)?
+            let mut i: u32 = 0u32
+            for a in args {
+                if let ArgExpr(e) = a {
+                    compile_expr_into(mut c, e, arg_base + i)?
+                }
+                i += 1u32
+            }
+            let call_op = if is_new {
+                bc.OP_NEW
+            } else {
+                bc.OP_CALL
+            }
+            let _ = emit(mut c, bc.enc_abc(call_op, fn_r, argc, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, fn_r, 0u32), sp)
+        }
+    }
+    if j_opt_obj != None || j_opt_fn != None {
+        let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+        if let Some(jo) = j_opt_obj {
+            patch_jmp(mut c, jo)
+        }
+        if let Some(jf) = j_opt_fn {
+            patch_jmp(mut c, jf)
+        }
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
+        patch_jmp(mut c, j_end)
+    }
+    free_to(mut c, base)
+    Ok(())
+}

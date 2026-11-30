@@ -1,0 +1,271 @@
+// Array iteration builtins that call guest callbacks. One state machine serves both drivers: a
+// resumable driver that runs each callback as an ordinary frame, so the slice can end between
+// calls, and a synchronous driver for nested native callers.
+pkg type ArrayWork: send {
+    bid: u32,
+    recv: u64,
+    callback: u64,
+    this_arg: u64,
+    elems: List[u64],
+    index: u64,
+    acc: u64,
+    out: List[u64],
+    reserved: u64,
+    awaiting: bool,
+    destination: u64,
+    depth: u64
+}
+
+type ArrayNext: send = Invoke(List[u64]) | Complete(u64)
+
+pkg fn is_array_callback(bid: u32) -> bool {
+    bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_FOR_EACH ||
+        bid == B_ARR_FIND || bid == B_ARR_FIND_INDEX || bid == B_ARR_FIND_LAST || bid ==
+        B_ARR_FIND_LAST_INDEX || bid == B_ARR_SOME || bid == B_ARR_EVERY || bid == B_ARR_REDUCE ||
+        bid == B_ARR_REDUCE_RIGHT
+}
+
+fn reverse_walk(bid: u32) -> bool {
+    bid == B_ARR_FIND_LAST || bid == B_ARR_FIND_LAST_INDEX || bid == B_ARR_REDUCE_RIGHT
+}
+
+pkg fn start_array_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destination: u64) ->
+    Result[ArrayWork, u64] {
+    let callback = arg_or(args, 0u64)
+    if !is_callable(callback) {
+        return Err_type(mut vm, string.from("callback is not a function"))
+    }
+    let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+    let reserved = n * 16 + bytes[ArrayWork]
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    take_work(mut vm, n / 8 + 1)?
+    let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+    let reducing = bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT
+    let has_init = list.len(args) >= 2u64
+    let mut index: u64 = if reverse_walk(bid) {
+        n
+    } else {
+        0
+    }
+    let mut acc = val.UNDEFINED
+    if reducing {
+        if has_init {
+            acc = args[1u64]
+        } else if n == 0 {
+            vm.h.heap_bytes -= reserved
+            return Err_type(mut vm, string.from("Reduce of empty array with no initial value"))
+        } else if bid == B_ARR_REDUCE {
+            acc = elems[0u64]
+            index = 1
+        } else {
+            index = n - 1
+            acc = elems[index]
+        }
+    }
+    Ok(ArrayWork(bid: bid, recv: recv, callback: callback, this_arg: if reducing {
+        val.UNDEFINED
+    } else {
+        arg_or(args, 1u64)
+    }, elems: take elems, index: index, acc: acc, out: list.new(), reserved: reserved,
+        awaiting: false, destination: destination, depth: 0))
+}
+
+fn array_index(i: u64) -> u64 {
+    val.box_num(float.from_int(i))
+}
+
+fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[ArrayNext, u64] {
+    let bid = work.bid
+    if let Some(rv) = reply {
+        let i = work.index
+        if bid == B_ARR_MAP {
+            charge_out(mut vm, mut work, 1)?
+            list.push(mut work.out, rv)
+        } else if bid == B_ARR_FILTER {
+            if to_bool(vm, rv) {
+                charge_out(mut vm, mut work, 1)?
+                list.push(mut work.out, work.elems[i])
+            }
+        } else if bid == B_ARR_FLAT_MAP {
+            if val.is_kind(rv, val.KIND_ARR) {
+                let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(rv))].elems)
+                take_work(mut vm, width)?
+                charge_out(mut vm, mut work, width)?
+                for sub in vm.h.arrs[int.widen(val.unbox_handle(rv))].elems {
+                    list.push(mut work.out, sub)
+                }
+            } else {
+                charge_out(mut vm, mut work, 1)?
+                list.push(mut work.out, rv)
+            }
+        } else if bid == B_ARR_FIND || bid == B_ARR_FIND_LAST {
+            if to_bool(vm, rv) {
+                return Ok(Complete(work.elems[i]))
+            }
+        } else if bid == B_ARR_FIND_INDEX || bid == B_ARR_FIND_LAST_INDEX {
+            if to_bool(vm, rv) {
+                return Ok(Complete(array_index(i)))
+            }
+        } else if bid == B_ARR_SOME {
+            if to_bool(vm, rv) {
+                return Ok(Complete(val.TRUE))
+            }
+        } else if bid == B_ARR_EVERY {
+            if !to_bool(vm, rv) {
+                return Ok(Complete(val.FALSE))
+            }
+        } else if bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT {
+            work.acc = rv
+        }
+        if !reverse_walk(bid) {
+            work.index += 1
+        }
+    }
+    let more = if reverse_walk(bid) {
+        work.index > 0
+    } else {
+        work.index < list.len(work.elems)
+    }
+    if more {
+        take_work(mut vm, 1)?
+        if reverse_walk(bid) {
+            work.index -= 1
+        }
+        let i = work.index
+        let mut args: List[u64] = list.with_capacity(4u64)
+        if bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT {
+            list.push(mut args, work.acc)
+        }
+        list.push(mut args, work.elems[i])
+        list.push(mut args, array_index(i))
+        list.push(mut args, work.recv)
+        return Ok(Invoke(take args))
+    }
+    if bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP {
+        let out = replace(mut work.out, list.new())
+        let aid = match heap.alloc_arr(mut vm.h, take out) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        return Ok(Complete(val.box_obj(val.KIND_ARR, aid)))
+    }
+    if bid == B_ARR_FIND_INDEX || bid == B_ARR_FIND_LAST_INDEX {
+        return Ok(Complete(val.box_i32(-1i32)))
+    }
+    if bid == B_ARR_SOME {
+        return Ok(Complete(val.FALSE))
+    }
+    if bid == B_ARR_EVERY {
+        return Ok(Complete(val.TRUE))
+    }
+    if bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT {
+        return Ok(Complete(work.acc))
+    }
+    Ok(Complete(val.UNDEFINED))
+}
+
+fn charge_out(mut vm: Vm, mut work: ArrayWork, count: u64) -> Result[(), u64] {
+    if let Error(_) = heap.charge(mut vm.h, count * 8) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += count * 8
+    Ok(())
+}
+
+fn release_array_work(mut vm: Vm, work: ArrayWork) {
+    vm.h.heap_bytes -= work.reserved
+}
+
+/// Runs every callback to completion on the native stack.
+pkg fn run_array_now(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
+    let mut work = start_array_work(mut vm, bid, recv, args, 0)?
+    let mut reply: Option[u64] = None
+    loop {
+        let next = match array_step(mut vm, mut work, reply) {
+            Ok(take n) => take n,
+            Error(exc) => {
+                release_array_work(mut vm, work)
+                return Error(exc)
+            },
+        }
+        match take next {
+            Invoke(take call_args) => {
+                match call_value_sync(mut vm, work.callback, work.this_arg, take call_args) {
+                    Ok(rv) => {
+                        reply = Some(rv)
+                    },
+                    Error(exc) => {
+                        release_array_work(mut vm, work)
+                        return Error(exc)
+                    },
+                }
+            },
+            Complete(value) => {
+                release_array_work(mut vm, work)
+                return Ok(value)
+            },
+        }
+    }
+}
+
+/// Advances the innermost array work whose callback has returned. `Ok(false)` means no work is
+/// ready at this depth.
+pkg fn advance_array_work(mut vm: Vm) -> Result[bool, u64] {
+    let ready = match list.last(vm.array_work) {
+        Some(top) => top.depth == list.len(vm.frames),
+        None => false,
+    }
+    if !ready {
+        return Ok(false)
+    }
+    let mut work = option.unwrap(list.pop(mut vm.array_work))
+    let reply = if work.awaiting {
+        Some(vm.regs[work.destination])
+    } else {
+        None
+    }
+    let next = match array_step(mut vm, mut work, reply) {
+        Ok(take n) => take n,
+        Error(exc) => {
+            release_array_work(mut vm, work)
+            return Error(exc)
+        },
+    }
+    match take next {
+        Invoke(take call_args) => {
+            let callback = work.callback
+            let this_arg = work.this_arg
+            let destination = work.destination
+            work.awaiting = true
+            list.push(mut vm.array_work, take work)
+            if let Error(exc) = dispatch_call(mut vm, callback, this_arg, take call_args, false,
+                destination) {
+                let failed = option.unwrap(list.pop(mut vm.array_work))
+                release_array_work(mut vm, failed)
+                return Error(exc)
+            }
+        },
+        Complete(value) => {
+            release_array_work(mut vm, work)
+            vm.regs[work.destination] = value
+        },
+    }
+    Ok(true)
+}
+
+/// Drops array work whose pending callback frame was unwound by an exception.
+pkg fn drop_unwound_array_work(mut vm: Vm) {
+    loop {
+        let stale = match list.last(vm.array_work) {
+            Some(top) => top.depth >= list.len(vm.frames),
+            None => false,
+        }
+        if !stale {
+            return
+        }
+        let work = option.unwrap(list.pop(mut vm.array_work))
+        release_array_work(mut vm, work)
+    }
+}

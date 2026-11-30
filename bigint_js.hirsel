@@ -1,0 +1,644 @@
+// Arbitrary-precision signed BigInt in pure Hirsel (base 2^32 limbs, little-endian).
+// Supports exact 64-bit IDs at the tool boundary plus full JS BigInt arithmetic & bitwise ops.
+pkg type BigInt: codec + send {
+    neg: bool,
+    limbs: List[u32]
+}
+
+fn normalize(is_neg_in: bool, take limbs: List[u32]) -> BigInt {
+    let mut ls = take limbs
+    while list.len(ls) > 0u64 && ls[list.len(ls) - 1u64] == 0u32 {
+        let _ = list.pop(mut ls)
+    }
+    let is_neg = if list.len(ls) == 0u64 {
+        false
+    } else {
+        is_neg_in
+    }
+    BigInt(neg: is_neg, limbs: take ls)
+}
+
+pkg fn zero() -> BigInt {
+    BigInt(neg: false, limbs: list.new())
+}
+
+pkg fn is_zero(a: BigInt) -> bool {
+    list.len(a.limbs) == 0u64
+}
+
+pkg fn from_u64(n: u64) -> BigInt {
+    if n == 0u64 {
+        return zero()
+    }
+    let mut ls: List[u32] = list.with_capacity(2u64)
+    list.push(mut ls, int.truncate(n))
+    let hi: u32 = int.truncate(n >> 32u64)
+    if hi != 0u32 {
+        list.push(mut ls, hi)
+    }
+    BigInt(neg: false, limbs: take ls)
+}
+
+pkg fn from_i64(n: i64) -> BigInt {
+    if n == 0i64 {
+        return zero()
+    }
+    if n == -9223372036854775808i64 {
+        let mut ls: List[u32] = list.with_capacity(2u64)
+        list.push(mut ls, 0u32)
+        list.push(mut ls, 0x80000000u32)
+        return BigInt(neg: true, limbs: take ls)
+    }
+    let is_neg = n < 0i64
+    let mag: u64 = int.narrow(if is_neg {
+        -n
+    } else {
+        n
+    })
+    let BigInt(limbs: take ls, ..) = from_u64(mag)
+    BigInt(neg: is_neg, limbs: take ls)
+}
+
+pkg fn neg(a: BigInt) -> BigInt {
+    if is_zero(a) {
+        return zero()
+    }
+    BigInt(neg: !a.neg, limbs: clone(a.limbs))
+}
+
+fn cmp_mag(a: List[u32], b: List[u32]) -> i32 {
+    let la = list.len(a)
+    let lb = list.len(b)
+    if la < lb {
+        return -1i32
+    }
+    if la > lb {
+        return 1i32
+    }
+    let mut i = la
+    while i > 0u64 {
+        i -= 1u64
+        if a[i] < b[i] {
+            return -1i32
+        }
+        if a[i] > b[i] {
+            return 1i32
+        }
+    }
+    0i32
+}
+
+pkg fn cmp(a: BigInt, b: BigInt) -> i32 {
+    if a.neg != b.neg {
+        return if a.neg {
+            -1i32
+        } else {
+            1i32
+        }
+    }
+    let m = cmp_mag(a.limbs, b.limbs)
+    if a.neg {
+        -m
+    } else {
+        m
+    }
+}
+
+pkg fn eq(a: BigInt, b: BigInt) -> bool {
+    cmp(a, b) == 0i32
+}
+
+fn add_mag(a: List[u32], b: List[u32]) -> List[u32] {
+    let la = list.len(a)
+    let lb = list.len(b)
+    let n = if la > lb {
+        la
+    } else {
+        lb
+    }
+    let mut out: List[u32] = list.with_capacity(n + 1u64)
+    let mut carry: u64 = 0u64
+    let mut i: u64 = 0u64
+    while i < n {
+        let va: u64 = if i < la {
+            int.widen(a[i])
+        } else {
+            0u64
+        }
+        let vb: u64 = if i < lb {
+            int.widen(b[i])
+        } else {
+            0u64
+        }
+        let sum = va + vb + carry
+        list.push(mut out, int.truncate(sum))
+        carry = sum >> 32u64
+        i += 1u64
+    }
+    if carry != 0u64 {
+        list.push(mut out, int.truncate(carry))
+    }
+    take out
+}
+
+// Requires |a| >= |b|
+fn sub_mag(a: List[u32], b: List[u32]) -> List[u32] {
+    let la = list.len(a)
+    let lb = list.len(b)
+    let mut out: List[u32] = list.with_capacity(la)
+    let mut borrow: u64 = 0u64
+    let mut i: u64 = 0u64
+    while i < la {
+        let va: u64 = int.widen(a[i])
+        let vb_part: u64 = if i < lb {
+            int.widen(b[i])
+        } else {
+            0u64
+        }
+        let vb: u64 = vb_part + borrow
+        if va >= vb {
+            list.push(mut out, int.truncate(va - vb))
+            borrow = 0u64
+        } else {
+            list.push(mut out, int.truncate((1u64 << 32u64) + va - vb))
+            borrow = 1u64
+        }
+        i += 1u64
+    }
+    take out
+}
+
+pkg fn add(a: BigInt, b: BigInt) -> BigInt {
+    if a.neg == b.neg {
+        return normalize(a.neg, add_mag(a.limbs, b.limbs))
+    }
+    let c = cmp_mag(a.limbs, b.limbs)
+    if c == 0i32 {
+        return zero()
+    }
+    if c > 0i32 {
+        normalize(a.neg, sub_mag(a.limbs, b.limbs))
+    } else {
+        normalize(b.neg, sub_mag(b.limbs, a.limbs))
+    }
+}
+
+pkg fn sub(a: BigInt, b: BigInt) -> BigInt {
+    add(a, neg(b))
+}
+
+pkg fn mul(a: BigInt, b: BigInt) -> BigInt {
+    let la = list.len(a.limbs)
+    let lb = list.len(b.limbs)
+    if la == 0u64 || lb == 0u64 {
+        return zero()
+    }
+    let mut out: List[u32] = list.with_capacity(la + lb)
+    list.fill(mut out, la + lb, 0u32)
+    let mut i: u64 = 0u64
+    while i < la {
+        let va: u64 = int.widen(a.limbs[i])
+        let mut carry: u64 = 0u64
+        let mut j: u64 = 0u64
+        while j < lb {
+            let vb: u64 = int.widen(b.limbs[j])
+            let cur: u64 = int.widen(out[i + j])
+            let prod = va * vb + cur + carry
+            out[i + j] = int.truncate(prod)
+            carry = prod >> 32u64
+            j += 1u64
+        }
+        out[i + lb] = int.truncate(carry)
+        i += 1u64
+    }
+    normalize(a.neg != b.neg, take out)
+}
+
+fn bit_len(ls: List[u32]) -> u64 {
+    let n = list.len(ls)
+    if n == 0u64 {
+        return 0u64
+    }
+    let top = ls[n - 1u64]
+    let lead: u64 = int.widen(int.leading_zeros(top))
+    (n - 1u64) * 32u64 + (32u64 - lead)
+}
+
+fn get_bit(ls: List[u32], idx: u64) -> bool {
+    let word = idx / 32u64
+    if word >= list.len(ls) {
+        return false
+    }
+    let bit: u32 = int.narrow(idx % 32u64)
+    ((ls[word] >> bit) & 1u32) != 0u32
+}
+
+fn set_bit(mut ls: List[u32], idx: u64) {
+    let word = idx / 32u64
+    while list.len(ls) <= word {
+        list.push(mut ls, 0u32)
+    }
+    let bit: u32 = int.narrow(idx % 32u64)
+    ls[word] = ls[word] | (1u32 << bit)
+}
+
+fn shl1_mag(mut ls: List[u32]) {
+    let mut carry: u32 = 0u32
+    let mut i: u64 = 0u64
+    let n = list.len(ls)
+    while i < n {
+        let v = ls[i]
+        ls[i] = (v << 1u32) | carry
+        carry = v >> 31u32
+        i += 1u64
+    }
+    if carry != 0u32 {
+        list.push(mut ls, carry)
+    }
+}
+
+// Truncating division (JS BigInt / and % semantics): returns (quotient, remainder).
+pkg fn div_rem(a: BigInt, b: BigInt) -> Result[(BigInt, BigInt), String] {
+    if is_zero(b) {
+        return Error(string.from("Division by zero"))
+    }
+    if is_zero(a) {
+        return Ok((zero(), zero()))
+    }
+    let c = cmp_mag(a.limbs, b.limbs)
+    if c < 0i32 {
+        return Ok((zero(), clone(a)))
+    }
+    let mut q: List[u32] = list.new()
+    let mut r: List[u32] = list.new()
+    let bits = bit_len(a.limbs)
+    let mut i = bits
+    while i > 0u64 {
+        i -= 1u64
+        shl1_mag(mut r)
+        if get_bit(a.limbs, i) {
+            if list.len(r) == 0u64 {
+                list.push(mut r, 1u32)
+            } else {
+                r[0u64] = r[0u64] | 1u32
+            }
+        }
+        if cmp_mag(r, b.limbs) >= 0i32 {
+            let next_r = sub_mag(r, b.limbs)
+            r = take next_r
+            while list.len(r) > 0u64 && r[list.len(r) - 1u64] == 0u32 {
+                let _ = list.pop(mut r)
+            }
+            set_bit(mut q, i)
+        }
+    }
+    Ok((normalize(a.neg != b.neg, take q), normalize(a.neg, take r)))
+}
+
+pkg fn pow(base: BigInt, exp: BigInt) -> Result[BigInt, String] {
+    if exp.neg {
+        return Error(string.from("Exponent must be positive"))
+    }
+    if is_zero(exp) {
+        return Ok(from_u64(1u64))
+    }
+    if list.len(exp.limbs) > 1u64 || exp.limbs[0u64] > 65536u32 {
+        return Error(string.from("BigInt exponent too large"))
+    }
+    let mut e = exp.limbs[0u64]
+    let mut b: BigInt = clone(base)
+    let mut acc = from_u64(1u64)
+    while e > 0u32 {
+        if (e & 1u32) != 0u32 {
+            acc = mul(acc, b)
+        }
+        e = e >> 1u32
+        if e > 0u32 {
+            b = mul(b, b)
+        }
+    }
+    Ok(take acc)
+}
+
+pkg fn shl(a: BigInt, bits: u64) -> BigInt {
+    if is_zero(a) || bits == 0u64 {
+        return clone(a)
+    }
+    let word_shift = bits / 32u64
+    let bit_shift: u32 = int.narrow(bits % 32u64)
+    let n = list.len(a.limbs)
+    let mut out: List[u32] = list.with_capacity(n + word_shift + 1u64)
+    list.fill(mut out, word_shift, 0u32)
+    let mut carry: u32 = 0u32
+    let mut i: u64 = 0u64
+    while i < n {
+        let v = a.limbs[i]
+        if bit_shift == 0u32 {
+            list.push(mut out, v)
+        } else {
+            list.push(mut out, (v << bit_shift) | carry)
+            carry = v >> (32u32 - bit_shift)
+        }
+        i += 1u64
+    }
+    if carry != 0u32 {
+        list.push(mut out, carry)
+    }
+    normalize(a.neg, take out)
+}
+
+// Arithmetic right shift (flooring toward -inf for negative values, per JS BigInt >>).
+pkg fn shr(a: BigInt, bits: u64) -> BigInt {
+    if is_zero(a) || bits == 0u64 {
+        return clone(a)
+    }
+    let word_shift = bits / 32u64
+    let bit_shift: u32 = int.narrow(bits % 32u64)
+    let n = list.len(a.limbs)
+    if word_shift >= n {
+        return if a.neg {
+            from_i64(-1i64)
+        } else {
+            zero()
+        }
+    }
+    let mut dropped_nonzero = false
+    if a.neg {
+        let mut k: u64 = 0u64
+        while k < word_shift {
+            if a.limbs[k] != 0u32 {
+                dropped_nonzero = true
+            }
+            k += 1u64
+        }
+        if bit_shift != 0u32 && (a.limbs[word_shift] & ((1u32 << bit_shift) - 1u32)) != 0u32 {
+            dropped_nonzero = true
+        }
+    }
+    let mut out: List[u32] = list.with_capacity(n - word_shift)
+    let mut i = word_shift
+    while i < n {
+        let lo = a.limbs[i] >> bit_shift
+        let hi = if bit_shift != 0u32 && i + 1u64 < n {
+            a.limbs[i + 1u64] << (32u32 - bit_shift)
+        } else {
+            0u32
+        }
+        list.push(mut out, lo | hi)
+        i += 1u64
+    }
+    let base = normalize(a.neg, take out)
+    if a.neg && dropped_nonzero {
+        sub(base, from_u64(1u64))
+    } else {
+        take base
+    }
+}
+
+// Two's complement word helper for bitwise &, |, ^
+fn twos_words(a: BigInt, len: u64) -> (List[u32], u32) {
+    let mut out: List[u32] = list.with_capacity(len)
+    if !a.neg {
+        let mut i: u64 = 0u64
+        while i < len {
+            list.push(mut out, if i < list.len(a.limbs) {
+                a.limbs[i]
+            } else {
+                0u32
+            })
+            i += 1u64
+        }
+        return (take out, 0u32)
+    }
+    let mut carry: u64 = 1u64
+    let mut i: u64 = 0u64
+    while i < len {
+        let w: u32 = if i < list.len(a.limbs) {
+            a.limbs[i]
+        } else {
+            0u32
+        }
+        let inv: u64 = int.widen(w ^ 0xffffffffu32)
+        let sum = inv + carry
+        list.push(mut out, int.truncate(sum))
+        carry = sum >> 32u64
+        i += 1u64
+    }
+    (take out, 0xffffffffu32)
+}
+
+fn from_twos(words: List[u32], sign_word: u32) -> BigInt {
+    if sign_word == 0u32 {
+        return normalize(false, clone(words))
+    }
+    let n = list.len(words)
+    let mut out: List[u32] = list.with_capacity(n + 1u64)
+    let mut carry: u64 = 1u64
+    let mut i: u64 = 0u64
+    while i < n {
+        let inv: u64 = int.widen(words[i] ^ 0xffffffffu32)
+        let sum = inv + carry
+        list.push(mut out, int.truncate(sum))
+        carry = sum >> 32u64
+        i += 1u64
+    }
+    if carry != 0u64 {
+        list.push(mut out, int.truncate(carry))
+    }
+    normalize(true, take out)
+}
+
+pkg fn bit_and(a: BigInt, b: BigInt) -> BigInt {
+    let n = order.max(list.len(a.limbs), list.len(b.limbs)) + 1u64
+    let (take wa, sa) = twos_words(a, n)
+    let (take wb, sb) = twos_words(b, n)
+    let mut out: List[u32] = list.with_capacity(n)
+    let mut i: u64 = 0u64
+    while i < n {
+        list.push(mut out, wa[i] & wb[i])
+        i += 1u64
+    }
+    from_twos(out, sa & sb)
+}
+
+pkg fn bit_or(a: BigInt, b: BigInt) -> BigInt {
+    let n = order.max(list.len(a.limbs), list.len(b.limbs)) + 1u64
+    let (take wa, sa) = twos_words(a, n)
+    let (take wb, sb) = twos_words(b, n)
+    let mut out: List[u32] = list.with_capacity(n)
+    let mut i: u64 = 0u64
+    while i < n {
+        list.push(mut out, wa[i] | wb[i])
+        i += 1u64
+    }
+    from_twos(out, sa | sb)
+}
+
+pkg fn bit_xor(a: BigInt, b: BigInt) -> BigInt {
+    let n = order.max(list.len(a.limbs), list.len(b.limbs)) + 1u64
+    let (take wa, sa) = twos_words(a, n)
+    let (take wb, sb) = twos_words(b, n)
+    let mut out: List[u32] = list.with_capacity(n)
+    let mut i: u64 = 0u64
+    while i < n {
+        list.push(mut out, wa[i] ^ wb[i])
+        i += 1u64
+    }
+    from_twos(out, sa ^ sb)
+}
+
+pkg fn bit_not(a: BigInt) -> BigInt {
+    sub(neg(a), from_u64(1u64))
+}
+
+pkg fn to_f64(a: BigInt) -> f64 {
+    let n = list.len(a.limbs)
+    if n == 0u64 {
+        return 0.0
+    }
+    let mut acc: f64 = 0.0
+    let mut i = n
+    while i > 0u64 {
+        i -= 1u64
+        acc = acc * 4294967296.0 + float.from_int(a.limbs[i])
+    }
+    if a.neg {
+        -acc
+    } else {
+        acc
+    }
+}
+
+pkg fn to_i64(a: BigInt) -> Option[i64] {
+    let n = list.len(a.limbs)
+    if n == 0u64 {
+        return Some(0i64)
+    }
+    if n > 2u64 {
+        return None
+    }
+    let lo: u64 = int.widen(a.limbs[0u64])
+    let hi: u64 = if n == 2u64 {
+        int.widen(a.limbs[1u64])
+    } else {
+        0u64
+    }
+    let mag = lo | (hi << 32u64)
+    if !a.neg {
+        if mag <= 9223372036854775807u64 {
+            Some(int.truncate(mag))
+        } else {
+            None
+        }
+    } else if mag == 9223372036854775808u64 {
+        Some(-9223372036854775808i64)
+    } else if mag < 9223372036854775808u64 {
+        let pos: i64 = int.truncate(mag)
+        Some(-pos)
+    } else {
+        None
+    }
+}
+
+pkg fn parse(text: String) -> Result[BigInt, String] {
+    let trimmed = std.string.trim_ascii(text)
+    let raw = string.as_bytes(string.from(trimmed))
+    let n = list.len(raw)
+    if n == 0u64 {
+        return Ok(zero())
+    }
+    let mut i: u64 = 0u64
+    let mut is_neg = false
+    if raw[i] == b'-' {
+        is_neg = true
+        i += 1u64
+    } else if raw[i] == b'+' {
+        i += 1u64
+    }
+    if i >= n {
+        return Error(string.from("Cannot convert string to a BigInt"))
+    }
+    let mut radix: u64 = 10u64
+    if i + 1u64 < n && raw[i] == b'0' {
+        let c1 = raw[i + 1u64]
+        if c1 == b'x' || c1 == b'X' {
+            radix = 16u64
+            i += 2u64
+        } else if c1 == b'b' || c1 == b'B' {
+            radix = 2u64
+            i += 2u64
+        } else if c1 == b'o' || c1 == b'O' {
+            radix = 8u64
+            i += 2u64
+        }
+    }
+    if i >= n {
+        return Error(string.from("Cannot convert string to a BigInt"))
+    }
+    let rbig = from_u64(radix)
+    let mut acc = zero()
+    let mut any = false
+    while i < n {
+        let ch = raw[i]
+        if ch == b'_' {
+            i += 1u64
+            continue
+        }
+        let Some(d) = int.ascii_digit(ch, int.narrow(radix)) else {
+            return Error(string.from("Cannot convert string to a BigInt"))
+        }
+        acc = add(mul(acc, rbig), from_u64(int.widen(d)))
+        any = true
+        i += 1u64
+    }
+    if !any {
+        return Error(string.from("Cannot convert string to a BigInt"))
+    }
+    if is_neg && !is_zero(acc) {
+        acc.neg = true
+    }
+    Ok(take acc)
+}
+
+fn div_small(limbs: List[u32], d: u64) -> (List[u32], u64) {
+    let n = list.len(limbs)
+    let mut q: List[u32] = list.with_capacity(n)
+    list.fill(mut q, n, 0u32)
+    let mut rem: u64 = 0u64
+    let mut i = n
+    while i > 0u64 {
+        i -= 1u64
+        let cur = (rem << 32u64) | int.widen(limbs[i])
+        q[i] = int.truncate(cur / d)
+        rem = cur % d
+    }
+    while list.len(q) > 0u64 && q[list.len(q) - 1u64] == 0u32 {
+        let _ = list.pop(mut q)
+    }
+    (take q, rem)
+}
+
+pkg fn to_string(a: BigInt, radix: u32) -> String {
+    if is_zero(a) {
+        return string.from("0")
+    }
+    let r: u64 = int.widen(radix)
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz"
+    let mut cur: List[u32] = clone(a.limbs)
+    let mut rev: Bytes = list.new()
+    while list.len(cur) > 0u64 {
+        let (take q, rem) = div_small(cur, r)
+        list.push(mut rev, digits[rem])
+        cur = take q
+    }
+    let mut out: Bytes = list.with_capacity(list.len(rev) + 1u64)
+    if a.neg {
+        list.push(mut out, b'-')
+    }
+    let mut i = list.len(rev)
+    while i > 0u64 {
+        i -= 1u64
+        list.push(mut out, rev[i])
+    }
+    result.unwrap(string.from_utf8(take out))
+}

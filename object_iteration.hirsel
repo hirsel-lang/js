@@ -74,11 +74,14 @@ pkg fn object_step(mut vm: Vm, mut work: ObjectWork, reply: Option[u64]) -> Resu
         return push_object_item(mut vm, mut work, value)
     }
     let initial = vm.h.shapes[work.shape].props[at]
+    if !initial.enumerable || heap.key_is_sym(initial.key) {
+        return Ok(Continue)
+    }
     let internal = {
         let name = str_js.raw_bytes(vm.h.strs, initial.key)
         list.len(name) > 0 && name[0] == 0
     }
-    if !initial.enumerable || heap.key_is_sym(initial.key) || internal {
+    if internal {
         return Ok(Continue)
     }
     let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[oid].shape, initial.key) else {

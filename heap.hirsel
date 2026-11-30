@@ -519,6 +519,68 @@ pkg fn shape_lookup(h: JsHeap, shape_id: u32, key: u32) -> Option[ShapeProp] {
     Some(sh.props[int.widen(idx)])
 }
 
+/// The array index a property key names (ECMA-262 §6.1.7): a canonical numeric string below
+/// 2^32 - 1.
+fn key_array_index(h: JsHeap, key: u32) -> Option[u32] {
+    if key_is_sym(key) {
+        return None
+    }
+    let raw = str_js.raw_bytes(h.strs, key)
+    let size = list.len(raw)
+    if size == 0 || size > 10 || (size > 1 && raw[0] == b'0') {
+        return None
+    }
+    let mut value: u64 = 0
+    for digit in raw {
+        if digit < b'0' || digit > b'9' {
+            return None
+        }
+        value = value * 10 + int.widen(digit - b'0')
+    }
+    if value > 4294967294 {
+        None
+    } else {
+        Some(int.narrow(value))
+    }
+}
+
+/// Where a new `key` goes in `props` so that they stay in own-key order (ECMA-262 §10.1.11.1):
+/// array indices ascending, then strings in insertion order, then symbols in insertion order.
+fn own_key_position(h: JsHeap, props: List[ShapeProp], key: u32) -> u64 {
+    let mut at = list.len(props)
+    if key_is_sym(key) {
+        return at
+    }
+    let index = key_array_index(h, key)
+    while at > 0 {
+        let before = props[at - 1].key
+        if !key_is_sym(before) {
+            match index {
+                None => break,
+                Some(wanted) => match key_array_index(h, before) {
+                    Some(held) if held < wanted => break,
+                    _ => (),
+                },
+            }
+        }
+        at -= 1
+    }
+    at
+}
+
+fn insert_prop(mut props: List[ShapeProp], mut index: Map[u32, u32], at: u64, prop: ShapeProp) {
+    list.push(mut props, prop)
+    let mut from = list.len(props) - 1
+    while from > at {
+        let moved = props[from - 1]
+        props[from] = moved
+        map.insert(mut index, moved.key, int.narrow(from))
+        from -= 1
+    }
+    props[at] = prop
+    map.insert(mut index, prop.key, int.narrow(at))
+}
+
 fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> Result[u32, String] {
     if enumerable {
         if let Some(next_id) = map.get(h.shapes[int.widen(shape_id)].transitions, key) {
@@ -534,9 +596,9 @@ fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> R
     let mut props: List[ShapeProp] = clone(h.shapes[int.widen(shape_id)].props)
     let mut index: Map[u32, u32] = clone(h.shapes[int.widen(shape_id)].index)
     let slot = h.shapes[int.widen(shape_id)].slot_count
-    let p_idx: u32 = int.narrow(list.len(props))
-    list.push(mut props, ShapeProp(key: key, slot: slot, kind: PROP_DATA, enumerable: enumerable))
-    map.insert(mut index, key, p_idx)
+    let at = own_key_position(h, props, key)
+    insert_prop(mut props, mut index, at, ShapeProp(key: key, slot: slot, kind: PROP_DATA,
+        enumerable: enumerable))
     let next_id: u32 = int.narrow(list.len(h.shapes))
     list.push(mut h.shapes, Shape(props: take props, index: take index, transitions: map.new(),
         slot_count: slot + 1u32))
@@ -551,8 +613,8 @@ fn shape_storage(entries: u64) -> u64 {
         entries))
 }
 
-// Build an object's shape once, in insertion order, instead of copying a
-// growing shape for each property as ordinary shape transitions do.
+// Build an object's shape once instead of copying a growing shape for each property as ordinary
+// shape transitions do.
 pkg type ObjectMembers: send {
     props: List[ShapeProp],
     index: Map[u32, u32],
@@ -565,8 +627,8 @@ pkg fn object_members() -> ObjectMembers {
 
 pkg fn object_member(mut h: JsHeap, mut obj: ObjectMembers, key: u32, value: u64) -> Result[u64,
     String] {
-    if let Some(slot) = map.get(obj.index, key) {
-        obj.slots[int.widen(slot)] = value
+    if let Some(at) = map.get(obj.index, key) {
+        obj.slots[int.widen(obj.props[int.widen(at)].slot)] = value
         return Ok(0)
     }
     let count = list.len(obj.slots)
@@ -578,8 +640,9 @@ pkg fn object_member(mut h: JsHeap, mut obj: ObjectMembers, key: u32, value: u64
     let cost = shape_storage(count + 1) - previous + bytes[u64]
     charge(mut h, cost)?
     let slot: u32 = int.narrow(count)
-    map.insert(mut obj.index, key, slot)
-    list.push(mut obj.props, ShapeProp(key: key, slot: slot, kind: PROP_DATA, enumerable: true))
+    let at = own_key_position(h, obj.props, key)
+    insert_prop(mut obj.props, mut obj.index, at, ShapeProp(key: key, slot: slot, kind: PROP_DATA,
+        enumerable: true))
     list.push(mut obj.slots, value)
     Ok(cost)
 }
@@ -643,9 +706,9 @@ pkg fn obj_def_accessor(mut h: JsHeap, obj_id: u32, key: u32, is_setter: bool, f
     let mut props: List[ShapeProp] = clone(h.shapes[int.widen(sh_id)].props)
     let mut index: Map[u32, u32] = clone(h.shapes[int.widen(sh_id)].index)
     let slot = h.shapes[int.widen(sh_id)].slot_count
-    let p_idx: u32 = int.narrow(list.len(props))
-    list.push(mut props, ShapeProp(key: key, slot: slot, kind: PROP_ACCESSOR, enumerable: true))
-    map.insert(mut index, key, p_idx)
+    let at = own_key_position(h, props, key)
+    insert_prop(mut props, mut index, at, ShapeProp(key: key, slot: slot, kind: PROP_ACCESSOR,
+        enumerable: true))
     let next_id: u32 = int.narrow(list.len(h.shapes))
     list.push(mut h.shapes, Shape(props: take props, index: take index, transitions: map.new(),
         slot_count: slot + 2u32))

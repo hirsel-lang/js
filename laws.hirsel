@@ -176,8 +176,8 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
         string.from("[1,2]"))
     // tsc emits `E[E["A"] = 0] = "A"` for each numeric member and no reverse entry for a string one.
     assert_js(string.from(
-        "enum E { A, B = 5, C } enum S { X = 'x' } return [E[E.A], E[5], E.C, E[6], Object.keys(S), Object.keys(E).length]"),
-        string.from("[\"A\",\"B\",6,\"C\",[\"X\"],6]"))
+        "enum E { A, B = 5, C } enum S { X = 'x' } return [E[E.A], E[5], E.C, E[6], Object.keys(S), Object.keys(E)]"),
+        string.from("[\"A\",\"B\",6,\"C\",[\"X\"],[\"0\",\"5\",\"6\",\"A\",\"B\",\"C\"]]"))
     // tsc emits nothing for an abstract member, so `name` is no own field of `Sq`.
     assert_js(string.from(
         "abstract class Shape { abstract area(): number\n abstract name: string; describe() { return Object.keys(this).length + ':' + this.area(); } } class Sq extends Shape { constructor(public s: number) { super(); } area() { return this.s * this.s; } } return new Sq(3).describe()"),
@@ -239,6 +239,10 @@ fn law_control_flow_exceptions_generators_async() -> Result[(), ()] {
 
 @test
 fn law_collections_json_regex_web_apis() -> Result[(), ()] {
+    // A symbol key is no string key: Object.keys skips it (ECMA-262 §7.3.23).
+    assert_js(string.from(
+        "const s = Symbol('s'); const o = {b: 2, [s]: 1}; o.a = 3; return [Object.keys(o), o[s]]"),
+        string.from("[[\"b\",\"a\"],1]"))
     // Array ES2024
     assert_js(string.from(
         "const a = [3, 1, 4, 1, 5]; return [a.toSorted((x, y) => x - y), a.toReversed(), a.with(0, 9), a.at(-1), a.findLast(x => x < 4), a.findLastIndex(x => x === 1), a[0]]"),

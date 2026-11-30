@@ -1,0 +1,127 @@
+// Calls whose exception settles a promise instead of propagating: the Promise executor and
+// non-closure reaction handlers. The driver delivers a thrown value to the awaiting Settle
+// continuation, so the call runs as an ordinary frame.
+pkg type SettleWork: send {
+    callee: u64,
+    this_arg: u64,
+    args: List[u64],
+    target: u32,
+    adopt: bool,
+    result: u64,
+    started: bool,
+    threw: bool
+}
+
+// Promise.prototype.finally's callback runs before the original outcome passes through.
+pkg type FinallyWork: send {
+    callback: u64,
+    outcome: u64,
+    rejects: bool,
+    started: bool
+}
+
+pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork, u64] {
+    let exec_fn = arg_or(args, 0)
+    if !is_callable(exec_fn) {
+        return Err_type(mut vm, string.from("Promise resolver is not a function"))
+    }
+    let pid = match heap.alloc_promise(mut vm.h) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let res_id = match heap.alloc_native(mut vm.h, NPromiseResolve(pid), string.from("resolve"),
+        val.UNDEFINED) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let rej_id = match heap.alloc_native(mut vm.h, NPromiseReject(pid), string.from("reject"),
+        val.UNDEFINED) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let mut ca: List[u64] = list.with_capacity(2)
+    list.push(mut ca, val.box_obj(val.KIND_NATIVE, res_id))
+    list.push(mut ca, val.box_obj(val.KIND_NATIVE, rej_id))
+    Ok(settle_start(exec_fn, val.UNDEFINED, take ca, pid, false, val.box_obj(val.KIND_PROMISE,
+        pid)))
+}
+
+pkg fn settle_start(callee: u64, this_arg: u64, take args: List[u64], target: u32, adopt: bool,
+    result: u64) -> SettleWork {
+    SettleWork(callee: callee, this_arg: this_arg, args: args, target: target, adopt: adopt,
+        result: result, started: false, threw: false)
+}
+
+pkg fn settle_step(mut vm: Vm, mut work: SettleWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    if !work.started {
+        work.started = true
+        let args = replace(mut work.args, list.new())
+        return Ok(Invoke(work.callee, work.this_arg, take args))
+    }
+    let value = option.unwrap(reply)
+    if work.threw {
+        reject_promise(mut vm, work.target, value)
+    } else if work.adopt {
+        resolve_promise(mut vm, work.target, value)
+    }
+    Ok(Complete(work.result))
+}
+
+pkg fn finally_step(mut vm: Vm, mut work: FinallyWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let _ = reply
+    if !work.started && is_callable(work.callback) {
+        work.started = true
+        return Ok(Invoke(work.callback, val.UNDEFINED, list.new()))
+    }
+    if work.rejects {
+        return Error(work.outcome)
+    }
+    Ok(Complete(work.outcome))
+}
+
+/// Delivers an exception to the innermost continuation when it awaits a call whose failure it
+/// settles. Returns true when the exception was caught.
+pkg fn catch_in_work(mut vm: Vm, exc: u64) -> bool {
+    let depth = list.len(vm.frames)
+    let count = list.len(vm.callback_work)
+    if count == 0 {
+        return false
+    }
+    let at = count - 1
+    if !vm.callback_work[at].awaiting || vm.callback_work[at].depth != depth {
+        return false
+    }
+    let destination = vm.callback_work[at].destination
+    if !mark_threw(mut vm.callback_work[at].op) {
+        return false
+    }
+    vm.regs[destination] = exc
+    true
+}
+
+/// Records that the awaited call threw, for continuations that settle on failure.
+pkg fn mark_threw(mut op: CallbackOp) -> bool {
+    match op {
+        Settle(mut w) => {
+            w.threw = true
+            true
+        },
+        _ => false,
+    }
+}
+
+fn catches(op: CallbackOp) -> bool {
+    match op {
+        Settle(_) => true,
+        _ => false,
+    }
+}
+
+pkg fn settle_roots(work: SettleWork, mut roots: List[u64]) {
+    list.push(mut roots, work.callee)
+    list.push(mut roots, work.this_arg)
+    list.push(mut roots, work.result)
+    list.append(mut roots, work.args)
+}

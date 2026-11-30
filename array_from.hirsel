@@ -1,5 +1,5 @@
 pkg type FromPhase: send = FromLength | FromLengthValue | FromLengthCoerce | FromRead | FromValue
-    | FromMapped
+    | FromMapped | FromGenerated
 
 pkg type FromWork: send {
     receiver: u64,
@@ -144,6 +144,13 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         },
         FromValue => return from_map(mut vm, mut work, option.unwrap(reply)),
         FromMapped => return from_push(mut vm, mut work, option.unwrap(reply)),
+        FromGenerated => {
+            work.phase = FromRead
+            if gen_finished(mut vm, val.unbox_handle(receiver)) {
+                return from_finish(mut vm, mut work)
+            }
+            return from_map(mut vm, mut work, option.unwrap(reply))
+        },
         FromRead => (),
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
@@ -194,12 +201,12 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         return from_map(mut vm, mut work, value)
     }
     if val.is_kind(receiver, val.KIND_GEN) {
-        let (value, done) = step_generator(mut vm, val.unbox_handle(receiver), val.UNDEFINED,
-            false)?
-        if done {
+        let gid = val.unbox_handle(receiver)
+        if vm.h.gens[int.widen(gid)].state == heap.GEN_COMPLETED {
             return from_finish(mut vm, mut work)
         }
-        return from_map(mut vm, mut work, value)
+        work.phase = FromGenerated
+        return Ok(Resume(gid, val.UNDEFINED, false))
     }
     if val.is_kind(receiver, val.KIND_OBJ) {
         if vm.h.objs[oid].sub_kind == heap.SUB_URL_PARAMS {

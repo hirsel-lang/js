@@ -51,10 +51,14 @@ that admits the operation (with a minimum of one step):
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
 `Steps` limit. The metering law checks fresh-poll admission for JSON and a
-`std.regex` match, callback resumption, and sort snapshot exhaustion. It
-does not assert a VM-wide bound. Some older paths, including collection
-construction, grouping, generator resumption and some coercion call sites,
-still run synchronously.
+`std.regex` match, callback resumption, and sort snapshot exhaustion.
+
+Every call into guest code, including generator resumption, Promise
+executors and reactions, `groupBy` key functions, entry and spread getters,
+and iterables consumed by builtins, runs as a frame on the one driver loop.
+No builtin starts a nested run loop. Builtins that would need guest code to
+convert an argument (an object whose `toString` is user-defined) refuse it
+with a `TypeError` instead of calling that code.
 
 ## Wasm compute export
 

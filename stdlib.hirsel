@@ -456,7 +456,7 @@ fn def_data_prop(mut vm: Vm, oid: u32, name: String, v: u64) {
 
 fn get_prop_by_str(mut vm: Vm, target: u64, name: String) -> Result[u64, u64] {
     let sid = str_js.intern_str(mut vm.h.strs, name)
-    get_prop_by_key(mut vm, target, heap.key_from_str(sid))
+    get_data_prop_by_key(mut vm, target, heap.key_from_str(sid))
 }
 
 fn def_global_native(mut vm: Vm, name: String, bid: u32) -> Result[(), String] {
@@ -1253,10 +1253,6 @@ pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
 }
 
 pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
-    if val.is_kind(it, val.KIND_GEN) {
-        let gid = val.unbox_handle(it)
-        return step_generator(mut vm, gid, val.UNDEFINED, false)
-    }
     if val.is_kind(it, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind ==
         heap.SUB_ITER {
         let oid: u64 = int.widen(val.unbox_handle(it))
@@ -1328,18 +1324,6 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         let mut out: List[u64] = list.with_capacity(list.len(bs))
         for b in bs {
             list.push(mut out, val.box_i32(int.widen(b)))
-        }
-        return Ok(take out)
-    }
-    if val.is_kind(src, val.KIND_GEN) {
-        let gid = val.unbox_handle(src)
-        let mut out: List[u64] = list.new()
-        loop {
-            let (v, done) = step_generator(mut vm, gid, val.UNDEFINED, false)?
-            if done {
-                break
-            }
-            list.push(mut out, v)
         }
         return Ok(take out)
     }
@@ -1458,28 +1442,6 @@ fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]
 fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new: bool) -> Result[
     u64, u64] {
     let _ = is_new
-    if uses_callback_work(bid, recv, args) {
-        return run_callback_now(mut vm, bid, recv, args)
-    }
-    if bid == B_OBJ_FROM_ENTRIES {
-        return {
-            let items = collect_iterable(mut vm, arg_or(args, 0u64))?
-            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            for it in items {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let k = get_elem(mut vm, it, val.box_i32(0i32))?
-                let v = get_elem(mut vm, it, val.box_i32(1i32))?
-                let pk = to_prop_key(mut vm, k)?
-                if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pk, v, true) {
-                    return Err_range(mut vm, take e)
-                }
-            }
-            Ok(val.box_obj(val.KIND_OBJ, oid))
-        }
-    }
     if bid == B_OBJ_ASSIGN {
         return {
             let dst = arg_or(args, 0u64)
@@ -1578,45 +1540,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let oid = match heap.alloc_obj(mut vm.h, proto) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_OBJ, oid))
-        }
-    }
-    if bid == B_OBJ_GROUP_BY {
-        return {
-            let items = collect_iterable(mut vm, arg_or(args, 0u64))?
-            let cb = arg_or(args, 1u64)
-            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let mut idx: i32 = 0i32
-            for it in items {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let mut ca: List[u64] = list.with_capacity(2u64)
-                list.push(mut ca, it);
-                list.push(mut ca, val.box_i32(idx))
-                let kv = call_value_sync(mut vm, cb, val.UNDEFINED, take ca)?
-                let pk = to_prop_key(mut vm, kv)?
-                let bucket_v = match heap.shape_lookup(vm.h, vm.h.objs[int.widen(oid)].shape, pk) {
-                    Some(sp) => vm.h.objs[int.widen(oid)].slots[int.widen(sp.slot)],
-                    None => {
-                        let aid = match heap.alloc_arr(mut vm.h, list.new()) {
-                            Ok(x) => x,
-                            Error(take e) => return Err_range(mut vm, take e)
-                        }
-                        let av = val.box_obj(val.KIND_ARR, aid)
-                        if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pk, av, true) {
-                            return Err_range(mut vm, take e)
-                        }
-                        av
-                    },
-                }
-                if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-                    return Error(val.UNDEFINED)
-                }
-                list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket_v))].elems, it)
-                idx += 1i32
             }
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
@@ -2497,72 +2420,12 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- JSON ----
         }
     }
-    if bid == B_MAP_CTOR {
-        return {
-            let mid = match heap.alloc_map(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let mv = val.box_obj(val.KIND_MAP, mid)
-            if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED && args[0u64] != val.NULL {
-                let items = collect_iterable(mut vm, args[0u64])?
-                for it in items {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    let k = get_elem(mut vm, it, val.box_i32(0i32))?
-                    let v = get_elem(mut vm, it, val.box_i32(1i32))?
-                    map_set_impl(mut vm, mid, k, v)?
-                }
-            }
-            Ok(mv)
-        }
-    }
     if bid == B_MAP_CLEAR {
         return {
             let mid: u64 = int.widen(val.unbox_handle(recv))
             vm.h.maps[mid].entries = list.new()
             vm.h.maps[mid].size = 0u32
             Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_MAP_GROUP_BY {
-        return {
-            let items = collect_iterable(mut vm, arg_or(args, 0u64))?
-            let cb = arg_or(args, 1u64)
-            let mid = match heap.alloc_map(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let mut idx: i32 = 0i32
-            for it in items {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let mut ca: List[u64] = list.with_capacity(2u64)
-                list.push(mut ca, it);
-                list.push(mut ca, val.box_i32(idx))
-                let kv = call_value_sync(mut vm, cb, val.UNDEFINED, take ca)?
-                let mut bucket_v = val.UNDEFINED
-                for e in vm.h.maps[int.widen(mid)].entries {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    if e.present && same_value_zero(vm, e.key, kv) {
-                        bucket_v = e.value;
-                        break
-                    }
-                }
-                if bucket_v == val.UNDEFINED {
-                    let aid = match heap.alloc_arr(mut vm.h, list.new()) {
-                        Ok(x) => x,
-                        Error(take er) => return Err_range(mut vm, take er)
-                    }
-                    bucket_v = val.box_obj(val.KIND_ARR, aid)
-                    map_set_impl(mut vm, mid, kv, bucket_v)?
-                }
-                if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-                    return Error(val.UNDEFINED)
-                }
-                list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket_v))].elems, it)
-                idx += 1i32
-            }
-            Ok(val.box_obj(val.KIND_MAP, mid))
-            // ---- Set ----
         }
     }
     if bid == B_SET_CTOR {
@@ -2624,32 +2487,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             }
             Ok(val.box_obj(val.KIND_SET, nsid))
             // ---- Promise ----
-        }
-    }
-    if bid == B_PROM_CTOR {
-        return {
-            let exec_fn = arg_or(args, 0u64)
-            let pid = match heap.alloc_promise(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let res_id = match heap.alloc_native(mut vm.h, NPromiseResolve(pid), string.from(
-                "resolve"), val.UNDEFINED) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let rej_id = match heap.alloc_native(mut vm.h, NPromiseReject(pid), string.from(
-                "reject"), val.UNDEFINED) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            let mut ca: List[u64] = list.with_capacity(2u64)
-            list.push(mut ca, val.box_obj(val.KIND_NATIVE, res_id))
-            list.push(mut ca, val.box_obj(val.KIND_NATIVE, rej_id))
-            if let Error(exc) = call_value_sync(mut vm, exec_fn, val.UNDEFINED, take ca) {
-                reject_promise(mut vm, pid, exc)
-            }
-            Ok(val.box_obj(val.KIND_PROMISE, pid))
         }
     }
     if bid == B_PROM_RESOLVE {
@@ -2724,24 +2561,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let on_err = mk_bound_native(mut vm, B_FINALLY_ERR, string.from("finally_err"), f)?
             let t = attach_promise_then(mut vm, pid, on_ok, on_err)?
             Ok(val.box_obj(val.KIND_PROMISE, t))
-        }
-    }
-    if bid == B_FINALLY_OK {
-        return {
-            let v = arg_or(args, 0u64)
-            if is_callable(recv) {
-                let _ = call_value_sync(mut vm, recv, val.UNDEFINED, list.new())?
-            }
-            Ok(v)
-        }
-    }
-    if bid == B_FINALLY_ERR {
-        return {
-            let reason = arg_or(args, 0u64)
-            if is_callable(recv) {
-                let _ = call_value_sync(mut vm, recv, val.UNDEFINED, list.new())?
-            }
-            Error(reason)
         }
     }
     if bid == B_COMB_ALL_OK {
@@ -3232,10 +3051,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- Function.prototype.call / apply / bind ----
         }
     }
-    if bid == B_FN_CALL || bid == B_FN_APPLY {
-        let (receiver, forwarded) = forward_call(mut vm, bid, args)?
-        return call_value_sync(mut vm, recv, receiver, take forwarded)
-    }
     if bid == B_FN_BIND {
         return {
             let tv = arg_or(args, 0u64)
@@ -3254,32 +3069,12 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- Generator .next / .return / .throw ----
         }
     }
-    if bid == B_GEN_NEXT || bid == B_GEN_RETURN || bid == B_GEN_THROW {
+    if bid == B_GEN_RETURN {
         return {
             let gid = val.unbox_handle(recv)
             let is_async = vm.h.gens[int.widen(gid)].is_async
-            let (rv, done) = if bid == B_GEN_RETURN {
-                vm.h.gens[int.widen(gid)].state = heap.GEN_COMPLETED
-                (arg_or(args, 0u64), true)
-            } else {
-                step_generator(mut vm, gid, arg_or(args, 0u64), bid == B_GEN_THROW)?
-            }
-            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            def_data_prop(mut vm, oid, string.from("value"), rv)
-            def_data_prop(mut vm, oid, string.from("done"), val.box_bool(done))
-            let obj_v = val.box_obj(val.KIND_OBJ, oid)
-            if is_async {
-                let pid = match heap.alloc_promise(mut vm.h) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                resolve_promise(mut vm, pid, obj_v)
-                return Ok(val.box_obj(val.KIND_PROMISE, pid))
-            }
-            Ok(obj_v)
+            vm.h.gens[int.widen(gid)].state = heap.GEN_COMPLETED
+            iter_result(mut vm, arg_or(args, 0u64), true, is_async)
         }
     }
     Ok(val.UNDEFINED)

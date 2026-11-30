@@ -149,7 +149,7 @@ pkg fn revive_step(mut vm: Vm, mut work: ReviveWork, reply: Option[u64]) -> Resu
     work.stack[at].cursor += 1
     if val.is_kind(value, val.KIND_ARR) {
         let key = index_key(mut vm, cursor)?
-        let current = get_elem(mut vm, value, array_index(cursor))?
+        let current = array_slot(vm, value, cursor)
         push_revive(mut vm, mut work, value, key, current)?
     } else {
         let shape = work.stack[at].shape

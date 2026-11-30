@@ -1,0 +1,208 @@
+// Builders that read entry pairs or call a key function per item run on the continuation
+// driver: Object.fromEntries, the Map constructor, Object.groupBy and Map.groupBy.
+pkg type EntryPhase: send = EntryKey | EntryKeyGot | EntryValueGot | GroupKeyGot
+
+pkg type EntriesWork: send {
+    bid: u32,
+    items: List[u64],
+    index: u64,
+    key: u64,
+    callback: u64,
+    out: u64,
+    phase: EntryPhase,
+    reserved: u64
+}
+
+pkg fn uses_entries_work(bid: u32) -> bool {
+    bid == B_OBJ_FROM_ENTRIES || bid == B_MAP_CTOR || bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
+}
+
+fn groups(bid: u32) -> bool {
+    bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
+}
+
+pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[EntriesWork, u64] {
+    let source = arg_or(args, 0)
+    let callback = arg_or(args, 1)
+    if groups(bid) && !is_callable(callback) {
+        return Err_type(mut vm, string.from("groupBy callback is not a function"))
+    }
+    let items: List[u64] = if bid == B_MAP_CTOR && (source == val.UNDEFINED || source == val.NULL) {
+        list.new()
+    } else {
+        collect_iterable(mut vm, source)?
+    }
+    let reserved = list.len(items) * bytes[u64]
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    let out = if bid == B_MAP_CTOR || bid == B_MAP_GROUP_BY {
+        match heap.alloc_map(mut vm.h) {
+            Ok(mid) => val.box_obj(val.KIND_MAP, mid),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    } else {
+        match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+            Ok(oid) => val.box_obj(val.KIND_OBJ, oid),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    }
+    Ok(EntriesWork(bid: bid, items: take items, index: 0, key: val.UNDEFINED, callback: callback,
+        out: out, phase: EntryKey, reserved: reserved))
+}
+
+fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> Result[CallbackNext,
+    u64] {
+    let item = work.items[work.index]
+    match read_elem(mut vm, item, val.box_i32(slot))? {
+        Value(v) => entries_step(mut vm, mut work, Some(v), got),
+        Getter(g) => {
+            work.phase = got
+            Ok(Invoke(g, item, list.new()))
+        },
+    }
+}
+
+fn entry_store(mut vm: Vm, mut work: EntriesWork, key: u64, value: u64) -> Result[CallbackNext,
+    u64] {
+    if val.is_kind(work.out, val.KIND_MAP) {
+        map_set_impl(mut vm, val.unbox_handle(work.out), key, value)?
+    } else {
+        let pk = to_prop_key(mut vm, key)?
+        if let Error(take e) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.out), pk, value,
+            true) {
+            return Err_range(mut vm, take e)
+        }
+    }
+    work.index += 1
+    work.phase = EntryKey
+    Ok(Continue)
+}
+
+fn group_store(mut vm: Vm, mut work: EntriesWork, key: u64) -> Result[CallbackNext, u64] {
+    let item = work.items[work.index]
+    let bucket = if val.is_kind(work.out, val.KIND_MAP) {
+        let mid = val.unbox_handle(work.out)
+        let mut found = val.UNDEFINED
+        for e in vm.h.maps[int.widen(mid)].entries {
+            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
+            if e.present && same_value_zero(vm, e.key, key) {
+                found = e.value
+                break
+            }
+        }
+        if found == val.UNDEFINED {
+            found = alloc_bucket(mut vm)?
+            map_set_impl(mut vm, mid, key, found)?
+        }
+        found
+    } else {
+        let oid = val.unbox_handle(work.out)
+        let pk = to_prop_key(mut vm, key)?
+        match heap.shape_lookup(vm.h, vm.h.objs[int.widen(oid)].shape, pk) {
+            Some(sp) => vm.h.objs[int.widen(oid)].slots[int.widen(sp.slot)],
+            None => {
+                let fresh = alloc_bucket(mut vm)?
+                if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pk, fresh, true) {
+                    return Err_range(mut vm, take e)
+                }
+                fresh
+            },
+        }
+    }
+    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+        return Error(val.UNDEFINED)
+    }
+    list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket))].elems, item)
+    work.index += 1
+    work.phase = EntryKey
+    Ok(Continue)
+}
+
+fn alloc_bucket(mut vm: Vm) -> Result[u64, u64] {
+    match heap.alloc_arr(mut vm.h, list.new()) {
+        Ok(aid) => Ok(val.box_obj(val.KIND_ARR, aid)),
+        Error(take e) => Err_range(mut vm, take e),
+    }
+}
+
+pkg fn entries_next(mut vm: Vm, mut work: EntriesWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let phase = work.phase
+    entries_step(mut vm, mut work, reply, phase)
+}
+
+fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: EntryPhase) -> Result[
+    CallbackNext, u64] {
+    match phase {
+        EntryKeyGot => {
+            work.key = option.unwrap(reply)
+            return entry_read(mut vm, mut work, 1i32, EntryValueGot)
+        },
+        EntryValueGot => return entry_store(mut vm, mut work, work.key, option.unwrap(reply)),
+        GroupKeyGot => return group_store(mut vm, mut work, option.unwrap(reply)),
+        EntryKey => (),
+    }
+    if work.index >= list.len(work.items) {
+        return Ok(Complete(work.out))
+    }
+    if groups(work.bid) {
+        let mut args: List[u64] = list.with_capacity(2)
+        list.push(mut args, work.items[work.index])
+        list.push(mut args, array_index(work.index))
+        work.phase = GroupKeyGot
+        return Ok(Invoke(work.callback, val.UNDEFINED, take args))
+    }
+    entry_read(mut vm, mut work, 0i32, EntryKeyGot)
+}
+
+pkg fn entries_roots(work: EntriesWork, mut roots: List[u64]) {
+    list.append(mut roots, work.items)
+    list.push(mut roots, work.key)
+    list.push(mut roots, work.callback)
+    list.push(mut roots, work.out)
+}
+
+// Object spread copies own enumerable properties one at a time, so a getter runs as a frame.
+pkg type SpreadWork: send {
+    target: u64,
+    source: u64,
+    shape: u64,
+    cursor: u64,
+    key: u32
+}
+
+pkg fn spread_step(mut vm: Vm, mut work: SpreadWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    if let Some(value) = reply {
+        spread_store(mut vm, work, work.key, value)?
+    }
+    let sid: u64 = int.widen(val.unbox_handle(work.source))
+    if work.cursor >= list.len(vm.h.shapes[work.shape].props) {
+        return Ok(Complete(work.target))
+    }
+    let prop = vm.h.shapes[work.shape].props[work.cursor]
+    work.cursor += 1
+    if !prop.enumerable {
+        return Ok(Continue)
+    }
+    if prop.kind == heap.PROP_ACCESSOR {
+        let getter = vm.h.objs[sid].slots[int.widen(prop.slot)]
+        if !is_callable(getter) {
+            spread_store(mut vm, work, prop.key, val.UNDEFINED)?
+            return Ok(Continue)
+        }
+        work.key = prop.key
+        return Ok(Invoke(getter, work.source, list.new()))
+    }
+    spread_store(mut vm, work, prop.key, vm.h.objs[sid].slots[int.widen(prop.slot)])?
+    Ok(Continue)
+}
+
+fn spread_store(mut vm: Vm, work: SpreadWork, key: u32, value: u64) -> Result[(), u64] {
+    if let Error(take e) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.target), key, value,
+        true) {
+        return Err_range(mut vm, take e)
+    }
+    Ok(())
+}

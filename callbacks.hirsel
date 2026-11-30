@@ -18,18 +18,18 @@ pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(Colle
     | BulkArray(BulkArrayWork) | Object(ObjectWork) | Resize(ResizeWork) | ArrayEdit(ArrayEditWork)
     | Regex(RegexWork) | Primitive(CoerceWork) | OpCoercion(OpCoercionWork) | Join(JoinWork) | Flat(
     FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(StringFinishWork) | Clone(
-    CloneWork)
+    CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(SettleWork) | Finally(
+    FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
     awaiting: bool,
     destination: u64,
-    depth: u64,
-    detached: bool
+    depth: u64
 }
 
-pkg type CallbackNext: send = Continue | Invoke(u64, u64, List[u64]) | Complete(u64)
-    | PublishString(StringFinishWork)
+pkg type CallbackNext: send = Continue | Invoke(u64, u64, List[u64]) | Construct(u64, List[u64])
+    | Resume(u32, u64, bool) | Complete(u64) | PublishString(StringFinishWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_FOR_EACH ||
@@ -212,7 +212,9 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         B_SET_FOR_EACH || (bid == B_ARR_CTOR && list.len(args) == 1 && val.is_number(args[0])) ||
         (bid == B_STR_REPEAT && val.is_str(recv)) || uses_regex_work(bid, args) ||
         uses_collection_scan(bid) || uses_object_work(bid) || bid == B_JSON_STRINGIFY || bid ==
-        B_JSON_PARSE || ((bid == B_STR_CTOR || bid == B_NUM_CTOR) && is_coercible_object(arg_or(
+        B_JSON_PARSE || uses_entries_work(bid) || bid == B_PROM_CTOR || bid == B_FINALLY_OK ||
+        bid == B_FINALLY_ERR || ((bid == B_GEN_NEXT || bid == B_GEN_THROW) && val.is_kind(recv,
+        val.KIND_GEN)) || ((bid == B_STR_CTOR || bid == B_NUM_CTOR) && is_coercible_object(arg_or(
         args, 0))) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL) || bid ==
         B_STRUCTURED_CLONE
 }
@@ -236,7 +238,7 @@ fn queue_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) -> Resul
 
 fn push_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) {
     list.push(mut vm.callback_work, CallbackWork(op: take op, awaiting: false,
-        destination: destination, depth: list.len(vm.frames), detached: false))
+        destination: destination, depth: list.len(vm.frames)))
 }
 
 pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destination: u64) ->
@@ -246,7 +248,7 @@ pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], des
     }
     match prepare_callback_op(mut vm, bid, recv, args) {
         Ok(take op) => Ok(CallbackWork(op: take op, awaiting: false, destination: destination,
-            depth: list.len(vm.frames), detached: false)),
+            depth: list.len(vm.frames))),
         Error(exc) => {
             vm.h.heap_bytes -= bytes[CallbackWork]
             Error(exc)
@@ -258,6 +260,22 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
     u64] {
     if bid == B_STRUCTURED_CLONE {
         return Ok(Clone(start_clone_work(args)))
+    }
+    if uses_entries_work(bid) {
+        return Ok(Entries(start_entries_work(mut vm, bid, args)?))
+    }
+    if bid == B_PROM_CTOR {
+        return Ok(Settle(start_promise_executor(mut vm, args)?))
+    }
+    if bid == B_FINALLY_OK || bid == B_FINALLY_ERR {
+        return Ok(Finally(FinallyWork(callback: recv, outcome: arg_or(args, 0), rejects: bid ==
+            B_FINALLY_ERR, started: false)))
+    }
+    if bid == B_GEN_NEXT || bid == B_GEN_THROW {
+        let gid = val.unbox_handle(recv)
+        let is_async = vm.h.gens[int.widen(gid)].is_async
+        return Ok(GenStep(gen_step_start(gid, arg_or(args, 0), bid == B_GEN_THROW, GenObject(
+            is_async))))
     }
     if bid == B_STR_REPEAT {
         return Ok(Repeat(start_repeat_work(recv, args)))
@@ -333,6 +351,12 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
+        GenStep(mut work) => gen_step(mut vm, mut work, reply),
+        Collect(mut work) => collect_step(mut vm, mut work, reply),
+        Settle(mut work) => settle_step(mut vm, mut work, reply),
+        Finally(mut work) => finally_step(mut vm, mut work, reply),
+        Entries(mut work) => entries_next(mut vm, mut work, reply),
+        Spread(mut work) => spread_step(mut vm, mut work, reply),
     }
 }
 
@@ -358,6 +382,12 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Repeat(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
+        GenStep(_) => 0,
+        Collect(w) => w.reserved,
+        Settle(_) => 0,
+        Finally(_) => 0,
+        Entries(w) => w.reserved,
+        Spread(_) => 0,
     }
 }
 
@@ -479,6 +509,21 @@ pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
         Repeat(w) => list.push(mut roots, w.convert.value),
         StringFinish(_) => (),
         Clone(w) => clone_roots(w, mut roots),
+        GenStep(w) => {
+            list.push(mut roots, val.box_obj(val.KIND_GEN, w.gid))
+            list.push(mut roots, w.send)
+        },
+        Collect(w) => collect_roots(w, mut roots),
+        Settle(w) => settle_roots(w, mut roots),
+        Entries(w) => entries_roots(w, mut roots),
+        Spread(w) => {
+            list.push(mut roots, w.target)
+            list.push(mut roots, w.source)
+        },
+        Finally(w) => {
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.outcome)
+        },
         Scan(w) => {
             list.push(mut roots, w.recv)
             list.push(mut roots, w.key)
@@ -488,58 +533,10 @@ pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
     }
 }
 
-/// Used by native callers that have not yet been converted to a continuation.
-pkg fn run_callback_now(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
-    let mut work = start_callback_work(mut vm, bid, recv, args, 0)?
-    work.detached = true
-    let mut reply: Option[u64] = None
-    loop {
-        let next = match callback_step(mut vm, mut work.op, reply) {
-            Ok(take n) => take n,
-            Error(exc) => {
-                release_callback_work(mut vm, work)
-                return Error(exc)
-            },
-        }
-        reply = None
-        match take next {
-            PublishString(take text) => {
-                vm.h.heap_bytes -= callback_reservation(work.op)
-                work.op = StringFinish(take text)
-            },
-            Continue => {
-                if vm.slice_deferred {
-                    release_callback_work(mut vm, work)
-                    vm.stop = Some(js.limit_error(Steps))
-                    return Error(val.UNDEFINED)
-                }
-            },
-            Invoke(callback, this_arg, take call_args) => {
-                list.push(mut vm.callback_work, take work)
-                let called = call_value_sync(mut vm, callback, this_arg, take call_args)
-                work = option.unwrap(list.pop(mut vm.callback_work))
-                match called {
-                    Ok(rv) => {
-                        reply = Some(rv)
-                    },
-                    Error(exc) => {
-                        release_callback_work(mut vm, work)
-                        return Error(exc)
-                    },
-                }
-            },
-            Complete(value) => {
-                release_callback_work(mut vm, work)
-                return Ok(value)
-            },
-        }
-    }
-}
-
 /// Advances the innermost native continuation whose callback has returned.
 pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
     let ready = match list.last(vm.callback_work) {
-        Some(top) => !top.detached && top.depth == list.len(vm.frames),
+        Some(top) => top.depth == list.len(vm.frames),
         None => false,
     }
     if !ready {
@@ -570,12 +567,24 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
             let destination = work.destination
             work.awaiting = true
             list.push(mut vm.callback_work, take work)
-            if let Error(exc) = dispatch_call(mut vm, callback, this_arg, take call_args, false,
-                destination) {
-                let failed = option.unwrap(list.pop(mut vm.callback_work))
-                release_callback_work(mut vm, failed)
-                return Error(exc)
-            }
+            let called = dispatch_call(mut vm, callback, this_arg, take call_args, false,
+                destination)
+            await_call(mut vm, take called)?
+        },
+        Construct(callee, take call_args) => {
+            let destination = work.destination
+            work.awaiting = true
+            list.push(mut vm.callback_work, take work)
+            let called = dispatch_call(mut vm, callee, val.UNDEFINED, take call_args, true,
+                destination)
+            await_call(mut vm, take called)?
+        },
+        Resume(gid, send, is_throw) => {
+            let destination = work.destination
+            work.awaiting = true
+            list.push(mut vm.callback_work, take work)
+            let resumed = resume_generator(mut vm, gid, send, is_throw, destination)
+            await_call(mut vm, take resumed)?
         },
         Complete(value) => {
             release_callback_work(mut vm, work)
@@ -585,11 +594,26 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
     Ok(true)
 }
 
+// A call that failed before its frame ran releases the continuation awaiting it.
+fn await_call(mut vm: Vm, called: Result[(), u64]) -> Result[(), u64] {
+    if let Error(exc) = called {
+        if !engine_stopped(vm) && catch_in_work(mut vm, exc) {
+            return Ok(())
+        }
+        let failed = option.unwrap(list.pop(mut vm.callback_work))
+        release_callback_work(mut vm, failed)
+        return Error(exc)
+    }
+    Ok(())
+}
+
 /// Drops native continuations whose pending callback frame was unwound by an exception.
 pkg fn drop_unwound_callback_work(mut vm: Vm) {
     loop {
+        let depth = list.len(vm.frames)
         let stale = match list.last(vm.callback_work) {
-            Some(top) => !top.detached && top.depth >= list.len(vm.frames),
+            Some(top) => top.depth >= depth && !(top.awaiting && top.depth == depth && catches(
+                top.op)),
             None => false,
         }
         if !stale {

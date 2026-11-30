@@ -269,12 +269,12 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
     vm.slice_base = vm.fuel
     vm.slice_quantum = int.widen(quantum)
     vm.slice_deferred = false
-    if !root_settled(vm) && list.len(vm.frames) != 0 {
-        if let Error(exc) = run_until_depth(mut vm, 0, true) {
+    if !root_settled(vm) && driver_busy(vm) {
+        if let Error(exc) = run_driver(mut vm) {
             reject_promise(mut vm, vm.root_prom, exc)
         }
     }
-    if !root_settled(vm) && list.len(vm.frames) == 0 && !engine_stopped(vm) {
+    if !root_settled(vm) && !driver_busy(vm) && !engine_stopped(vm) {
         if let Error(exc) = drain_microtasks(mut vm) {
             reject_promise(mut vm, vm.root_prom, exc)
         }
@@ -303,7 +303,7 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
         let error = runtime_error(mut vm, value)
         return finish_error(mut vm, take error)
     }
-    if list.len(vm.frames) != 0 || deque.len(vm.microtasks) != 0 {
+    if driver_busy(vm) || deque.len(vm.microtasks) != 0 {
         return Yield
     }
     if list.len(vm.outbound_calls) != 0 {

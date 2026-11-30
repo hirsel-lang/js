@@ -1,0 +1,184 @@
+// Generator resumption runs on the shared continuation driver: the generator's frame is
+// pushed above its consumer, and its yield or return lands in the consumer's register.
+pkg type GenReply: send = GenObject(bool) | GenIter(u64)
+
+pkg type GenStepWork: send {
+    gid: u32,
+    send: u64,
+    is_throw: bool,
+    started: bool,
+    reply: GenReply
+}
+
+// Materializes an iterable whose items come from a generator, then finishes its consumer.
+pkg type CollectThen: send = CollectCall(u64, u64, List[u64], u64, bool) | CollectAppend(u64)
+    | CollectRest(u64) | CollectSpread(u64, u64, bool)
+
+pkg type CollectWork: send {
+    gid: u32,
+    items: List[u64],
+    reserved: u64,
+    then: CollectThen,
+    finishing: bool
+}
+
+pkg fn gen_step_start(gid: u32, send: u64, is_throw: bool, reply: GenReply) -> GenStepWork {
+    GenStepWork(gid: gid, send: send, is_throw: is_throw, started: false, reply: reply)
+}
+
+/// Reads the outcome of a resumed generator frame: a suspended generator yielded, any other
+/// state returned and is now completed.
+fn gen_finished(mut vm: Vm, gid: u32) -> bool {
+    let gidx: u64 = int.widen(gid)
+    if vm.h.gens[gidx].state == heap.GEN_SUSPENDED_YIELD {
+        return false
+    }
+    vm.h.gens[gidx].state = heap.GEN_COMPLETED
+    true
+}
+
+fn gen_is_completed(vm: Vm, gid: u32) -> bool {
+    vm.h.gens[int.widen(gid)].state == heap.GEN_COMPLETED
+}
+
+pkg fn gen_step(mut vm: Vm, mut work: GenStepWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let (value, done) = if !work.started {
+        work.started = true
+        if !gen_is_completed(vm, work.gid) {
+            return Ok(Resume(work.gid, work.send, work.is_throw))
+        }
+        if work.is_throw {
+            return Error(work.send)
+        }
+        (val.UNDEFINED, true)
+    } else {
+        (option.unwrap(reply), gen_finished(mut vm, work.gid))
+    }
+    match work.reply {
+        GenIter(done_reg) => {
+            vm.regs[done_reg] = val.box_bool(done)
+            Ok(Complete(value))
+        },
+        GenObject(is_async) => Ok(Complete(iter_result(mut vm, value, done, is_async)?)),
+    }
+}
+
+pkg fn iter_result(mut vm: Vm, value: u64, done: bool, is_async: bool) -> Result[u64, u64] {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    def_data_prop(mut vm, oid, string.from("value"), value)
+    def_data_prop(mut vm, oid, string.from("done"), val.box_bool(done))
+    let obj_v = val.box_obj(val.KIND_OBJ, oid)
+    if !is_async {
+        return Ok(obj_v)
+    }
+    let pid = match heap.alloc_promise(mut vm.h) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    resolve_promise(mut vm, pid, obj_v)
+    Ok(val.box_obj(val.KIND_PROMISE, pid))
+}
+
+pkg fn collect_start(gid: u32, take then: CollectThen) -> CollectWork {
+    CollectWork(gid: gid, items: list.new(), reserved: 0, then: then, finishing: false)
+}
+
+/// The native argument that a builtin materializes as an iterable, if any.
+pkg fn iterable_slot(bid: u32) -> Option[u64] {
+    if bid == B_FN_APPLY {
+        return Some(1)
+    }
+    if bid == B_OBJ_FROM_ENTRIES || bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY || bid ==
+        B_MAP_CTOR || bid == B_SET_CTOR || bid == B_PROM_ALL || bid == B_PROM_ALL_SETTLED || bid ==
+        B_PROM_RACE || bid == B_PROM_ANY || bid == B_U8_CTOR {
+        return Some(0)
+    }
+    None
+}
+
+pkg fn collect_step(mut vm: Vm, mut work: CollectWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    if work.finishing {
+        return Ok(Complete(option.unwrap(reply)))
+    }
+    if let Some(value) = reply {
+        if !gen_finished(mut vm, work.gid) {
+            if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+                return Error(val.UNDEFINED)
+            }
+            work.reserved += bytes[u64]
+            list.push(mut work.items, value)
+            return Ok(Resume(work.gid, val.UNDEFINED, false))
+        }
+    } else if !gen_is_completed(vm, work.gid) {
+        return Ok(Resume(work.gid, val.UNDEFINED, false))
+    }
+    let items = replace(mut work.items, list.new())
+    vm.h.heap_bytes -= work.reserved
+    work.reserved = 0
+    match replace(mut work.then, CollectRest(0)) {
+        CollectCall(fn_v, this_v, take args, slot, is_new) => {
+            let aid = match heap.alloc_arr(mut vm.h, take items) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            let mut call_args = take args
+            call_args[slot] = val.box_obj(val.KIND_ARR, aid)
+            work.finishing = true
+            if is_new {
+                return Ok(Construct(fn_v, take call_args))
+            }
+            Ok(Invoke(fn_v, this_v, take call_args))
+        },
+        CollectSpread(fn_v, this_v, is_new) => {
+            work.finishing = true
+            if is_new {
+                return Ok(Construct(fn_v, take items))
+            }
+            Ok(Invoke(fn_v, this_v, take items))
+        },
+        CollectAppend(target) => {
+            let aid: u64 = int.widen(val.unbox_handle(target))
+            if let Error(take e) = heap.charge(mut vm.h, list.len(items) * bytes[u64]) {
+                return Err_range(mut vm, take e)
+            }
+            for item in items {
+                list.push(mut vm.h.arrs[aid].elems, item)
+            }
+            Ok(Complete(target))
+        },
+        CollectRest(from) => {
+            let size = list.len(items)
+            let rest: List[u64] = if from < size {
+                clone(list.slice(items, from, size))
+            } else {
+                list.new()
+            }
+            match heap.alloc_arr(mut vm.h, take rest) {
+                Ok(aid) => Ok(Complete(val.box_obj(val.KIND_ARR, aid))),
+                Error(take e) => Err_range(mut vm, take e),
+            }
+        },
+    }
+}
+
+fn collect_roots(work: CollectWork, mut roots: List[u64]) {
+    list.push(mut roots, val.box_obj(val.KIND_GEN, work.gid))
+    list.append(mut roots, work.items)
+    if let CollectSpread(fn_v, this_v, _) = view work.then {
+        list.push(mut roots, fn_v)
+        list.push(mut roots, this_v)
+    }
+    if let CollectAppend(target) = view work.then {
+        list.push(mut roots, target)
+    }
+    if let CollectCall(fn_v, this_v, args, _, _) = view work.then {
+        list.push(mut roots, fn_v)
+        list.push(mut roots, this_v)
+        list.append(mut roots, args)
+    }
+}

@@ -444,10 +444,21 @@ pkg fn attach_promise_then(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64
 // ---- Property Get / Set (with IC fast path, accessors, and builtin methods) ----
 type PropertyRead: send = Value(u64) | Getter(u64)
 
-pkg fn get_prop_by_key(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
+/// Reads a property of an object the VM created and keeps data-only (Promise combinator state).
+pkg fn get_data_prop_by_key(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
     match read_prop(mut vm, target, key)? {
         Value(v) => Ok(v),
-        Getter(g) => call_value_sync(mut vm, g, target, list.new()),
+        Getter(_) => Ok(val.UNDEFINED),
+    }
+}
+
+/// An array element in bounds, or undefined; arrays hold no accessors.
+pkg fn array_slot(vm: Vm, target: u64, i: u64) -> u64 {
+    let aid: u64 = int.widen(val.unbox_handle(target))
+    if i < list.len(vm.h.arrs[aid].elems) {
+        vm.h.arrs[aid].elems[i]
+    } else {
+        val.UNDEFINED
     }
 }
 
@@ -549,10 +560,6 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
 }
 
-pkg fn set_prop_by_key(mut vm: Vm, target: u64, key: u32, value: u64) -> Result[(), u64] {
-    write_prop(mut vm, target, key, value, None)
-}
-
 fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option[u64]) -> Result[(),
     u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
@@ -568,11 +575,11 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
                 if is_callable(setter) {
                     let mut args: List[u64] = list.new()
                     list.push(mut args, value)
-                    if let Some(out) = destination {
-                        return dispatch_call(mut vm, setter, target, take args, false, out)
+                    // A native data definition (the JSON reviver) never runs a setter.
+                    let Some(out) = destination else {
+                        return Err_type(mut vm, string.from("Cannot redefine an accessor property"))
                     }
-                    let _ = call_value_sync(mut vm, setter, target, take args)?
-                    return Ok(())
+                    return dispatch_call(mut vm, setter, target, take args, false, out)
                 }
                 return Err_type(mut vm, string.from("Cannot set property which has only a getter"))
             }
@@ -627,13 +634,6 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
         Ok(())
     } else {
         Ok(())
-    }
-}
-
-pkg fn get_elem(mut vm: Vm, target: u64, idx: u64) -> Result[u64, u64] {
-    match read_elem(mut vm, target, idx)? {
-        Value(v) => Ok(v),
-        Getter(g) => call_value_sync(mut vm, g, target, list.new()),
     }
 }
 
@@ -772,56 +772,6 @@ fn push_closure_frame(mut vm: Vm, cid: u32, this_val: u64, take args: List[u64],
     Ok(base_depth)
 }
 
-pkg fn call_value_sync(mut vm: Vm, fn_val: u64, this_val: u64, take args: List[u64]) -> Result[u64,
-    u64] {
-    if !is_callable(fn_val) {
-        return Err_type(mut vm, string.from("value is not a function"))
-    }
-    if val.is_kind(fn_val, val.KIND_BOUND) {
-        let b: heap.JsBound = clone(vm.h.bounds[int.widen(val.unbox_handle(fn_val))])
-        let mut merged: List[u64] = clone(b.bound_args)
-        for a in args {
-            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-            list.push(mut merged, a)
-        }
-        return call_value_sync(mut vm, b.target, b.bound_this, take merged)
-    }
-    if val.is_kind(fn_val, val.KIND_NATIVE) {
-        return invoke_native(mut vm, val.unbox_handle(fn_val), this_val, take args, false)
-    }
-    // Closure
-    let cid = val.unbox_handle(fn_val)
-    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
-    let pr_idx = cl.proto_idx
-    let is_async = vm.prog.protos[int.widen(pr_idx)].is_async
-    let is_gen = vm.prog.protos[int.widen(pr_idx)].is_generator
-    if is_gen {
-        return instantiate_generator(mut vm, cid, this_val, take args)
-    }
-    let aprom = if is_async {
-        match heap.alloc_promise(mut vm.h) {
-            Ok(p) => p,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-    } else {
-        heap.NO_HANDLE
-    }
-    let base_depth = push_closure_frame(mut vm, cid, this_val, take args, aprom)?
-    match run_until_depth(mut vm, base_depth, false) {
-        Ok(rv) => if is_async {
-            Ok(val.box_obj(val.KIND_PROMISE, aprom))
-        } else {
-            Ok(rv)
-        },
-        Error(exc) => if is_async {
-            reject_promise(mut vm, aprom, exc)
-            Ok(val.box_obj(val.KIND_PROMISE, aprom))
-        } else {
-            Error(exc)
-        },
-    }
-}
-
 fn instantiate_generator(mut vm: Vm, cid: u32, this_val: u64, take args: List[u64]) -> Result[u64,
     u64] {
     let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
@@ -847,16 +797,21 @@ fn instantiate_generator(mut vm: Vm, cid: u32, this_val: u64, take args: List[u6
     Ok(val.box_obj(val.KIND_GEN, gid))
 }
 
-pkg fn step_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool) -> Result[(u64, bool),
-    u64] {
+/// Pushes a suspended generator's frame above the current one. The driver runs it; its next
+/// yield or its return lands in `destination`, and a consumer continuation reads the outcome.
+pkg fn resume_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool, destination: u64) ->
+    Result[(), u64] {
     let gidx: u64 = int.widen(gid)
     let st = vm.h.gens[gidx].state
-    if st == heap.GEN_COMPLETED {
-        return Ok((val.UNDEFINED, true))
+    if st == heap.GEN_EXECUTING {
+        return Err_type(mut vm, string.from("Generator is already running"))
+    }
+    let base_depth = list.len(vm.frames)
+    if base_depth >= int.widen(vm.cell_limits.depth) {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
     }
     let sf: heap.SavedFrame = clone(vm.h.gens[gidx].frame)
-    vm.h.gens[gidx].state = heap.GEN_EXECUTING
-    let base_depth = list.len(vm.frames)
     let new_base = if base_depth == 0u64 {
         0u64
     } else {
@@ -865,8 +820,11 @@ pkg fn step_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool) -> Re
     }
     let need = new_base + list.len(sf.regs) + 8u64
     ensure_regs(mut vm, need)?
+    vm.h.gens[gidx].state = heap.GEN_EXECUTING
+    vm.regs[destination] = val.UNDEFINED
     let mut i: u64 = 0u64
     while i < list.len(sf.regs) {
+        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
         vm.regs[new_base + i] = sf.regs[i]
         i += 1u64
     }
@@ -885,7 +843,7 @@ pkg fn step_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool) -> Re
         proto_idx: sf.proto_idx,
         pc: sf.pc,
         base: new_base,
-        ret_reg: new_base + list.len(sf.regs) + 1u64,
+        ret_reg: destination,
         this_val: sf.this_val,
         is_ctor: false,
         ctor_obj: val.UNDEFINED,
@@ -895,28 +853,9 @@ pkg fn step_generator(mut vm: Vm, gid: u32, send_val: u64, is_throw: bool) -> Re
         async_parents: list.new(),
     ))
     if is_throw {
-        match unwind_exception(mut vm, send_val, base_depth) {
-            Ok(()) => (),
-            Error(e) => {
-                vm.h.gens[gidx].state = heap.GEN_COMPLETED
-                return Error(e)
-            },
-        }
+        unwind_exception(mut vm, send_val, base_depth)?
     }
-    match run_until_depth(mut vm, base_depth, false) {
-        Ok(rv) => {
-            if vm.h.gens[gidx].state == heap.GEN_SUSPENDED_YIELD {
-                Ok((rv, false))
-            } else {
-                vm.h.gens[gidx].state = heap.GEN_COMPLETED
-                Ok((rv, true))
-            }
-        },
-        Error(exc) => {
-            vm.h.gens[gidx].state = heap.GEN_COMPLETED
-            Error(exc)
-        },
-    }
+    Ok(())
 }
 
 fn ensure_regs(mut vm: Vm, need: u64) -> Result[(), u64] {
@@ -945,7 +884,13 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
         let trace = capture_trace(vm, 0)
         vm.throw_trace = Some((exc, take trace))
     }
-    while list.len(vm.frames) > min_depth {
+    loop {
+        if catch_in_work(mut vm, exc) {
+            return Ok(())
+        }
+        if list.len(vm.frames) <= min_depth {
+            break
+        }
         let fidx = list.len(vm.frames) - 1u64
         let f: CallFrame = clone(vm.frames[fidx])
         let cur_pc: u32 = if f.pc > 0u64 {
@@ -975,12 +920,14 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
         }
         close_upvals_from(mut vm, f.base)
         let _ = list.pop(mut vm.frames)
+        if f.gen_handle != heap.NO_HANDLE {
+            vm.h.gens[int.widen(f.gen_handle)].state = heap.GEN_COMPLETED
+        }
         drop_unwound_callback_work(mut vm)
+        // An async frame settles its own promise; its caller already holds that promise.
         if f.async_prom != heap.NO_HANDLE {
             reject_promise(mut vm, f.async_prom, exc)
-            if list.len(vm.frames) == min_depth {
-                return Ok(())
-            }
+            return Ok(())
         }
     }
     Error(exc)
@@ -1084,13 +1031,12 @@ fn maybe_gc(mut vm: Vm, force: bool) {
 }
 
 // ---- Main Register Bytecode Dispatch Loop ----
-fn run_until_depth(mut vm: Vm, target_depth: u64, can_yield: bool) -> Result[u64, u64] {
+/// The one driver loop: runs frames and native continuations until the slice ends or no frame
+/// is left. Every call into guest code is a frame or a continuation here; nothing re-enters it.
+fn run_driver(mut vm: Vm) -> Result[u64, u64] {
+    let target_depth: u64 = 0
     loop {
-        if vm.slice_deferred && !can_yield {
-            vm.stop = Some(js.limit_error(Steps))
-            return Error(val.UNDEFINED)
-        }
-        if can_yield && slice_ended(vm) {
+        if slice_ended(vm) {
             return Ok(val.UNDEFINED)
         }
         match advance_callback_work(mut vm) {
@@ -1108,7 +1054,7 @@ fn run_until_depth(mut vm: Vm, target_depth: u64, can_yield: bool) -> Result[u64
         if list.len(vm.frames) <= target_depth {
             return Ok(val.UNDEFINED)
         }
-        if can_yield && slice_ended(vm) {
+        if slice_ended(vm) {
             return Ok(val.UNDEFINED)
         }
         take_work(mut vm, 1)?
@@ -1499,8 +1445,8 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 let k_ctor = intern_or_throw(mut vm, string.from("constructor"))?
                 if let Some((o, sp)) = heap.obj_find(vm.h, val.unbox_handle(tv), k_ctor) {
                     let ctor_v = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
-                    let sup_v = get_prop_by_key(mut vm, ctor_v, k_sup)?
-                    vm.regs[base + a] = sup_v
+                    let read = read_prop(mut vm, ctor_v, k_sup)?
+                    property_result(mut vm, ctor_v, read, base + a)?
                     return Ok(None)
                 }
             }
@@ -1685,6 +1631,11 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         50u32 => {
             let aid: u64 = int.widen(val.unbox_handle(vm.regs[base + a]))
             let src = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(src, val.KIND_GEN) {
+                let work = collect_start(val.unbox_handle(src), CollectAppend(vm.regs[base + a]))
+                queue_callback_op(mut vm, Collect(work), base + a)?
+                return Ok(None)
+            }
             let items = collect_iterable(mut vm, src)?
             if let Error(take e) = heap.charge(mut vm.h, list.len(items) * 8u64) {
                 return Err_range(mut vm, take e)
@@ -1696,31 +1647,12 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             Ok(None)
         },
         51u32 => {
-            let dst_id = val.unbox_handle(vm.regs[base + a])
+            let target = vm.regs[base + a]
             let src = vm.regs[base + bc.dec_b(ins)]
             if val.is_kind(src, val.KIND_OBJ) {
-                let sid = val.unbox_handle(src)
-                let sh = vm.h.objs[int.widen(sid)].shape
-                let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-                for pr in props {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    if !pr.enumerable {
-                        continue
-                    }
-                    let pv = if pr.kind == heap.PROP_ACCESSOR {
-                        let g = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
-                        if is_callable(g) {
-                            call_value_sync(mut vm, g, src, list.new())?
-                        } else {
-                            val.UNDEFINED
-                        }
-                    } else {
-                        vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
-                    }
-                    if let Error(take e) = heap.obj_set_data(mut vm.h, dst_id, pr.key, pv, true) {
-                        return Err_range(mut vm, take e)
-                    }
-                }
+                let shape: u64 = int.widen(vm.h.objs[int.widen(val.unbox_handle(src))].shape)
+                let work = SpreadWork(target: target, source: src, shape: shape, cursor: 0, key: 0)
+                queue_callback_op(mut vm, Spread(work), base + a)?
             }
             Ok(None)
         },
@@ -2029,7 +1961,8 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 ctor_obj: val.UNDEFINED,
                 async_parents: list.new(),
             )
-            Ok(Some(yielded))
+            vm.regs[f.ret_reg] = yielded
+            Ok(None)
         },
         68u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
@@ -2040,6 +1973,12 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         },
         69u32 => {
             let it = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(it, val.KIND_GEN) {
+                let work = gen_step_start(val.unbox_handle(it), val.UNDEFINED, false, GenIter(base +
+                    a + 1u64))
+                queue_callback_op(mut vm, GenStep(work), base + a)?
+                return Ok(None)
+            }
             let (v, done) = step_iterator(mut vm, it)?
             vm.regs[base + a] = v
             vm.regs[base + a + 1u64] = val.box_bool(done)
@@ -2092,6 +2031,11 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
         72u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
             let from = bc.dec_c(ins)
+            if val.is_kind(src, val.KIND_GEN) {
+                let work = collect_start(val.unbox_handle(src), CollectRest(from))
+                queue_callback_op(mut vm, Collect(work), base + a)?
+                return Ok(None)
+            }
             let all = collect_iterable(mut vm, src)?
             let mut out: List[u64] = list.new()
             let mut i = from
@@ -2157,6 +2101,16 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
                 _ => None,
             }
         }
+        if let Some((bid, _)) = receiver {
+            if let Some(slot) = iterable_slot(bid) {
+                if slot < list.len(args) && val.is_kind(args[slot], val.KIND_GEN) {
+                    let gid = val.unbox_handle(args[slot])
+                    let work = collect_start(gid, CollectCall(fn_v, this_v, take args, slot,
+                        is_new))
+                    return queue_callback_op(mut vm, Collect(work), ret_reg)
+                }
+            }
+        }
         match receiver {
             Some((bid, target)) if bid == B_FN_CALL || bid == B_FN_APPLY => {
                 let (this_arg, forwarded) = forward_call(mut vm, bid, args)?
@@ -2186,11 +2140,15 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
         vm.stop = Some(js.limit_error(Depth))
         return Error(val.UNDEFINED)
     }
-    let top_base = vm.frames[depth - 1u64].base
-    let top_proto = vm.frames[depth - 1u64].proto_idx
-    let top_max_r: u64 = int.widen(vm.prog.protos[int.widen(top_proto)].max_regs)
     let pr_max_r: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].max_regs)
-    let new_base = top_base + top_max_r + 2u64
+    // With no frame, registers 0 and 1 hold the driver's continuation results.
+    let new_base = if depth == 0u64 {
+        2u64
+    } else {
+        let top_base = vm.frames[depth - 1u64].base
+        let top_proto = vm.frames[depth - 1u64].proto_idx
+        top_base + int.widen(vm.prog.protos[int.widen(top_proto)].max_regs) + 2u64
+    }
     let need = new_base + pr_max_r + 16u64
     ensure_regs(mut vm, need)?
     let pcount: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
@@ -2348,6 +2306,11 @@ fn resumable_handler(vm: Vm, handler: u64) -> bool {
     !proto.is_async && !proto.is_generator
 }
 
+/// True while a frame or a native continuation is still on the driver.
+pkg fn driver_busy(vm: Vm) -> bool {
+    list.len(vm.frames) != 0 || list.len(vm.callback_work) != 0
+}
+
 fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
     while !slice_ended(vm) && deque.len(vm.microtasks) > 0 {
         take_work(mut vm, 1)?
@@ -2363,16 +2326,20 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     list.push(mut args, value)
                     let _ = push_closure_frame(mut vm, val.unbox_handle(handler), val.UNDEFINED,
                         take args, target_prom)?
-                    let _ = run_until_depth(mut vm, 0u64, true)?
-                    if list.len(vm.frames) > 0 {
+                    let _ = run_driver(mut vm)?
+                    if driver_busy(vm) {
                         return Ok(())
                     }
                 } else if is_callable(handler) {
                     let mut args: List[u64] = list.new()
                     list.push(mut args, value)
-                    match call_value_sync(mut vm, handler, val.UNDEFINED, take args) {
-                        Ok(rv) => resolve_promise(mut vm, target_prom, rv),
-                        Error(exc) => reject_promise(mut vm, target_prom, exc),
+                    ensure_regs(mut vm, 2u64)?
+                    let work = settle_start(handler, val.UNDEFINED, take args, target_prom, true,
+                        val.UNDEFINED)
+                    queue_callback_op(mut vm, Settle(work), 1u64)?
+                    let _ = run_driver(mut vm)?
+                    if driver_busy(vm) {
+                        return Ok(())
                     }
                 } else if is_fulfill {
                     resolve_promise(mut vm, target_prom, value)
@@ -2421,7 +2388,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         },
                     }
                 }
-                match run_until_depth(mut vm, 0u64, true) {
+                match run_driver(mut vm) {
                     Ok(_) => (),
                     Error(exc) => reject_promise(mut vm, sf.result_prom, exc),
                 }
@@ -2705,6 +2672,11 @@ fn exec_call_spread_op(mut vm: Vm, is_new: bool, base: u64, a: u64, ins: u32) ->
         vm.regs[base + bc.dec_b(ins)]
     }
     let arr_v = vm.regs[base + bc.dec_c(ins)]
+    if val.is_kind(arr_v, val.KIND_GEN) {
+        let work = collect_start(val.unbox_handle(arr_v), CollectSpread(fn_v, this_v, is_new))
+        queue_callback_op(mut vm, Collect(work), base + a)?
+        return Ok(None)
+    }
     let args = collect_iterable(mut vm, arr_v)?
     dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)?
     Ok(None)

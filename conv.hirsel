@@ -198,17 +198,14 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             if sk == heap.SUB_URL_PARAMS {
                 return Ok(encode_url_params(vm.h.objs[id].aux_pairs))
             }
-            // Check custom toString method on object
+            // A builtin's argument conversion never runs guest code. Operators, String() and
+            // Number() convert such objects on the continuation driver instead.
             let ts_key = intern_or_throw(mut vm, string.from("toString"))?
             if let Some((o, sp)) = heap.obj_find(vm.h, int.narrow(id), ts_key) {
-                if sp.kind == heap.PROP_DATA {
-                    let fn_v = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
-                    if is_callable(fn_v) {
-                        let r = call_value_sync(mut vm, fn_v, v, list.new())?
-                        if val.is_str(r) {
-                            return Ok(str_js.to_utf8_string(vm.h.strs, val.unbox_str(r)))
-                        }
-                    }
+                if sp.kind != heap.PROP_DATA || is_callable(vm.h.objs[int.widen(o)].slots[int.widen(
+                    sp.slot)]) {
+                    return Err_type(mut vm, string.from(
+                        "builtin arguments must be primitives when the object defines toString"))
                 }
             }
             return Ok(string.from("[object Object]"))

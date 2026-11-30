@@ -3212,12 +3212,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             append_console(mut vm, take lvl, args)
         }
     }
-    if bid == B_STRUCTURED_CLONE {
-        return {
-            let mut seen: Map[u64, u64] = map.new()
-            structured_clone_val(mut vm, arg_or(args, 0u64), mut seen, 0u32)
-        }
-    }
     if bid == B_ENCODE_URI_COMP {
         return {
             let s = to_string_native(mut vm, arg_or(args, 0u64))?

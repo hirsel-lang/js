@@ -29,9 +29,10 @@ The host tracks admission of each intent.
 
 The Code Mode continuation driver resumes ordinary property getters and
 setters, sort comparators, function replacements, Map and Set `forEach`,
-`Array.from` mapping and array-like reads, and JSON `toJSON` hooks and
-revivers. It also advances the converted bulk array and collection loops in
-steps. Sort reserves both merge buffers before copying; collection `forEach`
+`Array.from` mapping and array-like reads, JSON `toJSON` hooks and revivers,
+and `structuredClone` property reads. It also advances the converted bulk
+array and collection loops and the clone's graph walk in steps. Sort reserves
+both merge buffers before copying; collection `forEach`
 reserves its snapshot before populating it. Repeat, join, replacement and JSON
 stringification publish their output without an unmetered whole-string scan.
 
@@ -45,14 +46,15 @@ that admits the operation (with a minimum of one step):
 | JS backtracking match | `4 × (input bytes + 1) × (pattern AST nodes + 1)`; the matcher stops when that allowance is spent |
 | Regex input conversion or one matched string copy | Bytes converted or copied |
 | Default sort's UTF-16 string comparison | Combined byte lengths |
+| Structured clone copy of a byte array or URL parameter pair | Bytes copied + 1 |
 
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
 `Steps` limit. The metering law checks fresh-poll admission for JSON and a
 `std.regex` match, callback resumption, and sort snapshot exhaustion. It
-does not assert a VM-wide bound. Some older native paths, including
-collection construction, grouping, structured clone and some coercion call
-sites, still run synchronously.
+does not assert a VM-wide bound. Some older paths, including collection
+construction, grouping, generator resumption and some coercion call sites,
+still run synchronously.
 
 ## Wasm compute export
 

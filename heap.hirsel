@@ -75,7 +75,8 @@ pkg type JsObj: send {
     sub_kind: u8,
     // Auxiliary payload for Date (ms bits as i64), Error stack, URL params, etc.
     aux_i64: i64,
-    aux_pairs: List[(String, String)]
+    aux_pairs: List[(String, String)],
+    aux_charge: u64
 }
 
 pkg type JsArr: send {
@@ -316,12 +317,12 @@ pkg fn charge(mut h: JsHeap, delta: u64) -> Result[(), String] {
 pkg fn alloc_obj_raw(mut h: JsHeap, proto: u32, sub_kind: u8) -> u32 {
     if let Some(id) = list.pop(mut h.free_objs) {
         h.objs[int.widen(id)] = JsObj(alive: true, shape: 0u32, proto: proto, slots: list.new(),
-            frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new())
+            frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new(), aux_charge: 0)
         return id
     }
     let id: u32 = int.narrow(list.len(h.objs))
     list.push(mut h.objs, JsObj(alive: true, shape: 0u32, proto: proto, slots: list.new(),
-        frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new()))
+        frozen: false, sub_kind: sub_kind, aux_i64: 0i64, aux_pairs: list.new(), aux_charge: 0))
     id
 }
 
@@ -409,11 +410,21 @@ pkg fn alloc_symbol(mut h: JsHeap, take desc: String) -> Result[u32, String] {
     Ok(id)
 }
 
-pkg fn alloc_bytes(mut h: JsHeap, take data: Bytes) -> Result[u32, String] {
-    charge(mut h, 32u64 + list.len(data))?
+fn push_bytes(mut h: JsHeap, take data: Bytes) -> u32 {
     let id: u32 = int.narrow(list.len(h.bytes_list))
     list.push(mut h.bytes_list, JsBytes(alive: true, data: take data))
-    Ok(id)
+    id
+}
+
+pkg fn alloc_bytes(mut h: JsHeap, take data: Bytes) -> Result[u32, String] {
+    charge(mut h, 32u64 + list.len(data))?
+    Ok(push_bytes(mut h, take data))
+}
+
+pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
+    charge(mut h, 32u64 + list.len(h.bytes_list[source].data))?
+    let copied: Bytes = clone(h.bytes_list[source].data)
+    Ok(push_bytes(mut h, take copied))
 }
 
 pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Result[u32, String] {
@@ -496,19 +507,19 @@ fn shape_storage(entries: u64) -> u64 {
         entries))
 }
 
-// The JSON parser builds each new object's shape once, in insertion order.
-// Creating a transition for each key would copy a growing shape on each key.
-pkg type JsonObject {
+// Build an object's shape once, in insertion order, instead of copying a
+// growing shape for each property as ordinary shape transitions do.
+pkg type ObjectMembers: send {
     props: List[ShapeProp],
     index: Map[u32, u32],
     slots: List[u64]
 }
 
-pkg fn json_object() -> JsonObject {
-    JsonObject(props: list.new(), index: map.new(), slots: list.new())
+pkg fn object_members() -> ObjectMembers {
+    ObjectMembers(props: list.new(), index: map.new(), slots: list.new())
 }
 
-pkg fn json_member(mut h: JsHeap, mut obj: JsonObject, key: u32, value: u64) -> Result[u64,
+pkg fn object_member(mut h: JsHeap, mut obj: ObjectMembers, key: u32, value: u64) -> Result[u64,
     String] {
     if let Some(slot) = map.get(obj.index, key) {
         obj.slots[int.widen(slot)] = value
@@ -529,9 +540,9 @@ pkg fn json_member(mut h: JsHeap, mut obj: JsonObject, key: u32, value: u64) -> 
     Ok(cost)
 }
 
-pkg fn json_object_finish(mut h: JsHeap, oid: u32, take obj: JsonObject) {
+pkg fn object_members_finish(mut h: JsHeap, oid: u32, take obj: ObjectMembers) {
     if list.len(obj.slots) != 0 {
-        let JsonObject(props: take props, index: take index, slots: take slots) = take obj
+        let ObjectMembers(props: take props, index: take index, slots: take slots) = take obj
         let count: u32 = int.narrow(list.len(slots))
         let shape: u32 = int.narrow(list.len(h.shapes))
         list.push(mut h.shapes, Shape(props: take props, index: take index, transitions: map.new(),
@@ -782,10 +793,11 @@ pkg fn gc_collect(mut h: JsHeap, roots: List[u64]) {
     let mut i: u64 = 0u64
     while i < n_obj {
         if h.objs[i].alive && !mark_obj[i] {
-            freed += bytes[JsObj] + list.len(h.objs[i].slots) * bytes[u64]
+            freed += bytes[JsObj] + list.len(h.objs[i].slots) * bytes[u64] + h.objs[i].aux_charge
             h.objs[i].alive = false
             h.objs[i].slots = list.new()
             h.objs[i].aux_pairs = list.new()
+            h.objs[i].aux_charge = 0
             list.push(mut h.free_objs, int.narrow(i))
         }
         i += 1u64

@@ -17,7 +17,8 @@ pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(Colle
     | Replace(ReplaceWork) | JsonWrite(JsonWriteWork) | Revive(ReviveWork) | From(FromWork)
     | BulkArray(BulkArrayWork) | Object(ObjectWork) | Resize(ResizeWork) | ArrayEdit(ArrayEditWork)
     | Regex(RegexWork) | Primitive(CoerceWork) | OpCoercion(OpCoercionWork) | Join(JoinWork) | Flat(
-    FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(StringFinishWork)
+    FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(StringFinishWork) | Clone(
+    CloneWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
@@ -212,7 +213,8 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         (bid == B_STR_REPEAT && val.is_str(recv)) || uses_regex_work(bid, args) ||
         uses_collection_scan(bid) || uses_object_work(bid) || bid == B_JSON_STRINGIFY || bid ==
         B_JSON_PARSE || ((bid == B_STR_CTOR || bid == B_NUM_CTOR) && is_coercible_object(arg_or(
-        args, 0))) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL)
+        args, 0))) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL) || bid ==
+        B_STRUCTURED_CLONE
 }
 
 fn queue_resize(mut vm: Vm, work: ResizeWork, destination: u64) -> Result[(), u64] {
@@ -254,6 +256,9 @@ pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], des
 
 fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[CallbackOp,
     u64] {
+    if bid == B_STRUCTURED_CLONE {
+        return Ok(Clone(start_clone_work(args)))
+    }
     if bid == B_STR_REPEAT {
         return Ok(Repeat(start_repeat_work(recv, args)))
     }
@@ -327,6 +332,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Scan(mut work) => collection_scan_step(mut vm, mut work),
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
+        Clone(mut work) => clone_step(mut vm, mut work, reply),
     }
 }
 
@@ -351,6 +357,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Scan(w) => w.reserved,
         Repeat(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
+        Clone(w) => w.reserved,
     }
 }
 
@@ -471,6 +478,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
         },
         Repeat(w) => list.push(mut roots, w.convert.value),
         StringFinish(_) => (),
+        Clone(w) => clone_roots(w, mut roots),
         Scan(w) => {
             list.push(mut roots, w.recv)
             list.push(mut roots, w.key)

@@ -162,7 +162,7 @@ pub fn codemode_fingerprint() -> Bytes {
     let poll = code.describe(codemode_poll)
     let deliver = code.describe(codemode_deliver)
     let usage = code.describe(codemode_usage)
-    let mut descriptor: Bytes = clone(b"hirsel.ai/js@1:codemode:1:meter:1:json:1")
+    let mut descriptor: Bytes = clone(b"hirsel.ai/js@1:codemode:1:meter:2:json:1")
     append_revision(mut descriptor, compile)
     append_revision(mut descriptor, start)
     append_revision(mut descriptor, poll)

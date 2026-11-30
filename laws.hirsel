@@ -612,6 +612,18 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if snapshot_error.limit != Some(ChargedBytes) {
         fail("sort snapshot did not exhaust the byte budget")
     }
+    let mut builtin_cases: List[(String, Bytes)] = list.new()
+    // The getter sums 0 through 49. Its returned object is shared by both
+    // properties and the clone's self-reference must point to the clone.
+    list.push(mut builtin_cases, (string.from(
+        "const shared = { n: 7 }; const src = { get answer() { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }, shared, other:shared }; src.self = src; const c = structuredClone(src); return [c.answer, c.self === c, c.shared === c.other, c.shared !== shared];"),
+        clone(b"[1225,true,true,true]")))
+    for (snippet, expected) in builtin_cases {
+        let mut sample = start_cell(clone(snippet), list.new(), cell_limits())
+        if check_slices(mut sample, 1).value_json != Some(clone(expected)) {
+            fail(clone(snippet))
+        }
+    }
     Ok(())
 }
 

@@ -576,8 +576,8 @@ fn jp_parse_str(mut jp: JsonParser) -> Result[Bytes, String] {
     Error(string.from("JSON: unterminated string"))
 }
 
-fn jp_parse_members(mut vm: Vm, mut jp: JsonParser, mut obj: heap.JsonObject, mut reserved: u64) ->
-    Result[(), String] {
+fn jp_parse_members(mut vm: Vm, mut jp: JsonParser, mut obj: heap.ObjectMembers,
+    mut reserved: u64) -> Result[(), String] {
     let n = list.len(jp.src)
     loop {
         jp_skip_ws(mut jp)
@@ -589,7 +589,7 @@ fn jp_parse_members(mut vm: Vm, mut jp: JsonParser, mut obj: heap.JsonObject, mu
         }
         jp.pos += 1
         let value = jp_parse_val(mut vm, mut jp)?
-        reserved += heap.json_member(mut vm.h, mut obj, heap.key_from_str(kid), value)?
+        reserved += heap.object_member(mut vm.h, mut obj, heap.key_from_str(kid), value)?
         jp_skip_ws(mut jp)
         if jp.pos < n && jp.src[jp.pos] == b',' {
             jp.pos += 1
@@ -628,14 +628,14 @@ fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
             jp.depth -= 1u32
             return Ok(val.box_obj(val.KIND_OBJ, oid))
         }
-        let mut obj = heap.json_object()
+        let mut obj = heap.object_members()
         let mut reserved: u64 = 0
         let members = jp_parse_members(mut vm, mut jp, mut obj, mut reserved)
         if let Error(take e) = take members {
             vm.h.heap_bytes -= reserved
             return Error(take e)
         }
-        heap.json_object_finish(mut vm.h, oid, take obj)
+        heap.object_members_finish(mut vm.h, oid, take obj)
         jp.depth -= 1u32
         return Ok(val.box_obj(val.KIND_OBJ, oid))
     }
@@ -735,117 +735,4 @@ pkg fn json_parse_bytes(mut vm: Vm, take raw: Bytes, preserve_bigint: bool) -> R
         return Error(string.from("JSON: unexpected trailing data"))
     }
     Ok(v)
-}
-
-// ---- structuredClone (cycle-safe deep clone) ----
-pkg fn structured_clone_val(mut vm: Vm, v: u64, mut seen: Map[u64, u64], depth: u32) -> Result[u64,
-    u64] {
-    if depth >= 64u32 {
-        return Err_range(mut vm, string.from("structuredClone maximum depth exceeded"))
-    }
-    if !val.is_obj(v) {
-        return Ok(v)
-    }
-    if let Some(cloned) = map.get(seen, v) {
-        return Ok(cloned)
-    }
-    let kind = val.obj_kind(v)
-    let id: u64 = int.widen(val.unbox_handle(v))
-    if kind == val.KIND_BIGINT {
-        return Ok(v)
-    }
-    if kind == val.KIND_BYTES {
-        let data: Bytes = clone(vm.h.bytes_list[id].data)
-        let nid = match heap.alloc_bytes(mut vm.h, take data) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        return Ok(val.box_obj(val.KIND_BYTES, nid))
-    }
-    if kind == val.KIND_ARR {
-        let elems: List[u64] = clone(vm.h.arrs[id].elems)
-        let empty: List[u64] = list.with_capacity(list.len(elems))
-        let nid = match heap.alloc_arr(mut vm.h, take empty) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        let nv = val.box_obj(val.KIND_ARR, nid)
-        map.insert(mut seen, v, nv)
-        for el in elems {
-            let cel = structured_clone_val(mut vm, el, mut seen, depth + 1u32)?
-            if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-                return Error(val.UNDEFINED)
-            }
-            list.push(mut vm.h.arrs[int.widen(nid)].elems, cel)
-        }
-        return Ok(nv)
-    }
-    if kind == val.KIND_OBJ {
-        let sk = vm.h.objs[id].sub_kind
-        let aux_i64 = vm.h.objs[id].aux_i64
-        let aux_pairs: List[(String, String)] = clone(vm.h.objs[id].aux_pairs)
-        let nid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        vm.h.objs[int.widen(nid)].sub_kind = sk
-        vm.h.objs[int.widen(nid)].aux_i64 = aux_i64
-        vm.h.objs[int.widen(nid)].aux_pairs = take aux_pairs
-        let nv = val.box_obj(val.KIND_OBJ, nid)
-        map.insert(mut seen, v, nv)
-        let sh = vm.h.objs[id].shape
-        let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-        let slots: List[u64] = clone(vm.h.objs[id].slots)
-        for pr in props {
-            if !pr.enumerable || pr.kind != heap.PROP_DATA || heap.key_is_sym(pr.key) {
-                continue
-            }
-            let cv = structured_clone_val(mut vm, slots[int.widen(pr.slot)], mut seen, depth +
-                1u32)?
-            if let Error(take e) = heap.obj_set_data(mut vm.h, nid, pr.key, cv, true) {
-                return Err_range(mut vm, take e)
-            }
-        }
-        return Ok(nv)
-    }
-    if kind == val.KIND_MAP {
-        let entries: List[heap.MapEntry] = clone(vm.h.maps[id].entries)
-        let nid = match heap.alloc_map(mut vm.h) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        let nv = val.box_obj(val.KIND_MAP, nid)
-        map.insert(mut seen, v, nv)
-        for e in entries {
-            if !e.present {
-                continue
-            }
-            let ck = structured_clone_val(mut vm, e.key, mut seen, depth + 1u32)?
-            let cv = structured_clone_val(mut vm, e.value, mut seen, depth + 1u32)?
-            list.push(mut vm.h.maps[int.widen(nid)].entries, heap.MapEntry(present: true, key: ck,
-                value: cv))
-            vm.h.maps[int.widen(nid)].size += 1u32
-        }
-        return Ok(nv)
-    }
-    if kind == val.KIND_SET {
-        let entries: List[heap.MapEntry] = clone(vm.h.sets[id].entries)
-        let nid = match heap.alloc_set(mut vm.h) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        let nv = val.box_obj(val.KIND_SET, nid)
-        map.insert(mut seen, v, nv)
-        for e in entries {
-            if !e.present {
-                continue
-            }
-            let ck = structured_clone_val(mut vm, e.key, mut seen, depth + 1u32)?
-            list.push(mut vm.h.sets[int.widen(nid)].entries, heap.MapEntry(present: true, key: ck,
-                value: val.TRUE))
-            vm.h.sets[int.widen(nid)].size += 1u32
-        }
-        return Ok(nv)
-    }
-    Err_type(mut vm, string.from("DataCloneError: value could not be cloned"))
 }

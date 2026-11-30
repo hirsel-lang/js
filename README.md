@@ -84,14 +84,17 @@ continuations; once it has filled half of the heap that was free when the
 collection began; and when a new object or array has no room, where a whole
 collection runs before the allocation can fail.
 
-A collector unit does 64 points of work, two points to a step: one point to
-visit a live object or array, one for each slot, element or root value read,
-and three for each handle swept. The constants come from timing collections
-on this VM against a spin loop, at 22.5 ns per step: build a heap of one
-shape, force K collections, and divide the time between the first and the
-Kth by K - 1. The dearest shapes cost 0.41 steps per array element and 1.18
-steps per freed handle; the charges are 0.5 and 1.5, a margin of 22% and 27%.
-A live empty object costs 1.16 steps and is charged 2.5.
+A collector unit does at most 60 points of work and is charged 32 steps:
+one point to visit a live object or array, one for each slot, element or
+root value read, two for each Map or Set entry, and three for each handle
+swept. The constants come from timing whole incremental collections on the
+release build against a spin loop: build a heap of one shape, run K
+collections unit by unit while counting units and points, and divide the time
+between K = 1 and the larger K by the points. A spin-loop step costs 19.7 ns
+on the measuring host. The dearest work is array element reads at 0.44 steps
+per point; Set entries cost 0.46 steps each, Map entries 0.59. A full unit of
+the dearest work therefore costs 26.3 steps against its 32-step charge, a
+margin of 22%.
 
 ## Wasm compute export
 

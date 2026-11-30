@@ -825,11 +825,9 @@ pkg const GC_MARK: u8 = 1u8
 
 pkg const GC_SWEEP: u8 = 2u8
 
-/// Collector work is counted in points; two points are one step. A gray object costs one point
-/// to visit and one per slot or element read, a root-table value costs one, and the sweep costs
-/// three per handle.
-pkg const GC_POINTS_PER_STEP: u64 = 2
-
+/// Collector work is counted in points; the VM debits 32 steps for each unit of at most 60 points
+/// (`vm.GC_CHUNK_STEPS`). A gray object costs one point to visit and one per slot or element read,
+/// a root-table value costs one, a Map or Set entry two, and the sweep costs three per handle.
 const GC_SWEEP_POINTS: u64 = 3
 
 fn gc_new_mark(h: JsHeap) -> bool {
@@ -1109,7 +1107,7 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         }
         let count = list.len(h.sets[at].entries)
         let from = order.min(h.gc_inner, count)
-        let end = order.min(count, from + room)
+        let end = order.min(count, from + room / 2 + 1)
         let mut i = from
         while i < end {
             let entry = h.sets[at].entries[i]
@@ -1118,7 +1116,7 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
             }
             i += 1
         }
-        let used = end - from + 1
+        let used = (end - from) * 2 + 1
         gc_table_advance(mut h, end, count)
         return (used, false)
     }

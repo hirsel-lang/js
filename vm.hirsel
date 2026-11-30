@@ -1045,11 +1045,11 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
 
 // ---- Collector driver ----
 /// A collection runs as units of this many steps between instructions. A unit does at most
-/// `GC_CHUNK_POINTS` points of work plus `GC_WORK_POINTS` of overshoot, which is the 64 points
-/// that 32 steps pay for (`heap.GC_POINTS_PER_STEP`).
+/// `GC_CHUNK_POINTS` points of work plus `GC_WORK_POINTS` of overshoot: 60 points for 32 steps,
+/// timed in README "Native work and poll budgets".
 const GC_CHUNK_STEPS: u64 = 32
 
-const GC_CHUNK_POINTS: u64 = 58
+const GC_CHUNK_POINTS: u64 = 54
 
 /// Charged for each window read of a continuation, on top of one point per value.
 const GC_WORK_POINTS: u64 = 6

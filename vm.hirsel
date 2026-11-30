@@ -76,6 +76,11 @@ pkg opaque type Vm: send {
     next_call_id: u64,
     issued_before: u64,
     root_prom: u32,
+    // Builtin properties by receiver class and interned key; see intrinsics.hirsel.
+    intrinsics: Map[u64, Intrinsic],
+    key_length: u32,
+    key_prototype: u32,
+    key_name: u32,
     done: Option[js.CellOutcome]
 }
 
@@ -227,6 +232,10 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         next_call_id: 1u64,
         issued_before: 1,
         root_prom: heap.NO_HANDLE,
+        intrinsics: map.new(),
+        key_length: 0,
+        key_prototype: 0,
+        key_name: 0,
         done: None,
     )
     if let Error(_) = install_builtins(mut vm) {
@@ -299,6 +308,10 @@ fn debit(mut vm: Vm, amount: u64) -> bool {
 /// indivisible native work is chunked to at most this many units, so no slice exceeds
 /// `quantum + SLICE_OVERRUN`.
 pkg const SLICE_OVERRUN: u64 = 64
+
+/// Fixed work of one native call beyond its instruction: builtin dispatch, argument checks and
+/// receiver handling, measured with its method lookup (README).
+pkg const NATIVE_CALL_STEPS: u64 = 12
 
 fn slice_ended(vm: Vm) -> bool {
     vm.slice_deferred || vm.slice_base - vm.fuel >= vm.slice_quantum
@@ -559,18 +572,15 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     }
     if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
-        if !heap.key_is_sym(key) {
-            let kname = str_js.to_utf8_string(vm.h.strs, key)
-            if kname == "prototype" {
-                let cp = vm.h.closures[int.widen(cid)].class_proto
-                if cp != heap.NO_HANDLE {
-                    return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
-                }
+        if key == vm.key_prototype {
+            let cp = vm.h.closures[int.widen(cid)].class_proto
+            if cp != heap.NO_HANDLE {
+                return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
             }
-            if kname == "name" {
-                let cname: String = clone(vm.h.closures[int.widen(cid)].name)
-                return Ok(Value(alloc_str_val(mut vm, take cname)?))
-            }
+        }
+        if key == vm.key_name {
+            let cname: String = clone(vm.h.closures[int.widen(cid)].name)
+            return Ok(Value(alloc_str_val(mut vm, take cname)?))
         }
         let st_obj = vm.h.closures[int.widen(cid)].static_obj
         if st_obj != heap.NO_HANDLE {
@@ -588,38 +598,32 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
     if val.is_kind(target, val.KIND_ARR) {
-        if !heap.key_is_sym(key) {
-            let kstr = str_js.to_utf8_string(vm.h.strs, key)
-            if kstr == "length" {
-                return Ok(Value(val.box_i32(int.narrow(list.len(vm.h.arrs[int.widen(
-                    val.unbox_handle(target))].elems)))))
+        if key == vm.key_length {
+            return Ok(Value(val.box_i32(int.narrow(list.len(vm.h.arrs[int.widen(val.unbox_handle(
+                target))].elems)))))
+        }
+        if let Some(idx) = key_index(vm, key) {
+            let aid: u64 = int.widen(val.unbox_handle(target))
+            if idx < list.len(vm.h.arrs[aid].elems) {
+                return Ok(Value(vm.h.arrs[aid].elems[idx]))
             }
-            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
-                let aid: u64 = int.widen(val.unbox_handle(target))
-                if idx < list.len(vm.h.arrs[aid].elems) {
-                    return Ok(Value(vm.h.arrs[aid].elems[idx]))
-                }
-                return Ok(Value(val.UNDEFINED))
-            }
+            return Ok(Value(val.UNDEFINED))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
     if val.is_str(target) {
-        if !heap.key_is_sym(key) {
-            let kstr = str_js.to_utf8_string(vm.h.strs, key)
-            let sid = val.unbox_str(target)
-            if kstr == "length" {
-                return Ok(Value(val.box_i32(int.truncate(str_js.utf16_len(vm.h.strs, sid)))))
+        let sid = val.unbox_str(target)
+        if key == vm.key_length {
+            return Ok(Value(val.box_i32(int.truncate(str_js.utf16_len(vm.h.strs, sid)))))
+        }
+        if let Some(idx) = key_index(vm, key) {
+            let len: u64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+            if idx < len {
+                let sub = str_js.slice_u16(mut vm.h.strs, sid, int.narrow(idx), int.narrow(idx +
+                    1u64))
+                return Ok(Value(val.box_str(sub)))
             }
-            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
-                let len: u64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
-                if idx < len {
-                    let sub = str_js.slice_u16(mut vm.h.strs, sid, int.narrow(idx), int.narrow(idx +
-                        1u64))
-                    return Ok(Value(val.box_str(sub)))
-                }
-                return Ok(Value(val.UNDEFINED))
-            }
+            return Ok(Value(val.UNDEFINED))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
@@ -2366,6 +2370,7 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
         }, take merged, is_new, ret_reg)
     }
     if val.is_kind(fn_v, val.KIND_NATIVE) {
+        admit_bulk(mut vm, NATIVE_CALL_STEPS)?
         let receiver = {
             let native = view vm.h.natives[int.widen(val.unbox_handle(fn_v))]
             match native.id {

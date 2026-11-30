@@ -632,11 +632,13 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         fail("bulk array work did not resume with its complete value")
     }
     // A 32-byte input fills a fresh poll. The regex likewise takes 30 bytes
-    // plus one capture slot (the full match) and one fixed step.
+    // plus one capture slot (the full match) and one fixed step. A poll may end inside one native
+    // call's fixed charge, so the slack is that charge less its first step.
     let mut atomic = start_cell(string.from(
         "return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"), list.new(),
         cell_limits())
-    if check_poll_bound(mut atomic, 32, 0).value_json != Some(clone(b"[42,true]")) {
+    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(clone(
+        b"[42,true]")) {
         fail("atomic JSON or regex leaf did not wait for a fresh poll")
     }
     let mut oversized = start_cell(string.from("return JSON.parse(' '.repeat(31) + '42')"),
@@ -726,6 +728,29 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if built.usage.steps < 241632 {
         let mut detail = string.from("Map and Set inserts were charged under the cost model: ")
         string.push_u64(mut detail, built.usage.steps)
+        fail(take detail)
+    }
+    // A builtin call is charged its instruction plus vm.NATIVE_CALL_STEPS (README cost model), and
+    // reading a builtin method allocates nothing (ECMA-262 §23.1.3, §21.4.3: one function object
+    // per intrinsic, so `[].at === [].at`). The cells differ only by three builtin calls per
+    // iteration, so the extra steps are at least 50,000 * 3 * (1 + 12) = 1,950,000. 100,000 method
+    // reads must also fit the 4 MiB heap limit.
+    limits = cell_limits()
+    let mut bare = start_cell(string.from(
+        "const a = [1]; for (let i = 0; i < 50000; i++) { } return [a.at === [].at, Date.now === Date.now];"),
+        list.new(), limits)
+    let mut calls = start_cell(string.from(
+        "const a = [1]; for (let i = 0; i < 50000; i++) { Math.abs(i); a.at(0); Date.now(); } return [a.at === [].at, Date.now === Date.now];"),
+        list.new(), limits)
+    let bare_out = check_slices(mut bare, 4096)
+    let calls_out = check_slices(mut calls, 4096)
+    if calls_out.value_json != Some(clone(b"[true,true]")) || bare_out.value_json != Some(clone(
+        b"[true,true]")) {
+        fail("builtin method reads were not one intrinsic each or ran out of memory")
+    }
+    if calls_out.usage.steps < bare_out.usage.steps + 1950000 {
+        let mut detail = string.from("builtin calls were charged under the cost model: ")
+        string.push_u64(mut detail, calls_out.usage.steps - bare_out.usage.steps)
         fail(take detail)
     }
     Ok(())

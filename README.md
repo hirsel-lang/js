@@ -118,6 +118,23 @@ insert into a large Map with its share of migration, costs 35.8 steps against
 this index, an insert scanned every entry: 50,000 inserts ran 4.8 s in a
 30-million-step poll.
 
+Each builtin method and constructor static is one function object, made when
+the VM starts (`intrinsics.hirsel`). Reading one, such as `arr.at` or
+`Date.now`, is a single table lookup by the interned key that allocates
+nothing, and the same function comes back every time (`[].at === [].at`).
+Methods are unbound and take their receiver from the call. A native call is
+charged its instruction plus 12 steps for dispatch, argument and receiver
+handling (`NATIVE_CALL_STEPS`). The constant comes from timing 2,000,000
+iterations of a loop around one call against the same loop at 200,000, on the
+release build pinned to one CPU, with each call loop bracketed by spin loops
+(a spin-loop step cost a median 22.3 ns, 17.3 to 37.5 ns on the loaded
+measuring host). Over 5 runs a native call cost a median 5.4 to 8.8 steps
+more than its instruction, including its method lookup; the dearest,
+`Date.now()`, is charged 12 against 8.8, a margin of 36%. A closure call costs
+what its instructions charge. Before this, every method read allocated a
+48-byte function that was never freed, so 100,000 reads exhausted a 4 MiB
+cell.
+
 ## Wasm compute export
 
 Build the TypeScript bindings and wasm32 module with

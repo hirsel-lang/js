@@ -576,6 +576,33 @@ fn jp_parse_str(mut jp: JsonParser) -> Result[Bytes, String] {
     Error(string.from("JSON: unterminated string"))
 }
 
+fn jp_parse_members(mut vm: Vm, mut jp: JsonParser, mut obj: heap.JsonObject, mut reserved: u64) ->
+    Result[(), String] {
+    let n = list.len(jp.src)
+    loop {
+        jp_skip_ws(mut jp)
+        let kbs = jp_parse_str(mut jp)?
+        let kid = heap.intern_bytes(mut vm.h, take kbs)?
+        jp_skip_ws(mut jp)
+        if jp.pos >= n || jp.src[jp.pos] != b':' {
+            return Error(string.from("JSON: expected ':'"))
+        }
+        jp.pos += 1
+        let value = jp_parse_val(mut vm, mut jp)?
+        reserved += heap.json_member(mut vm.h, mut obj, heap.key_from_str(kid), value)?
+        jp_skip_ws(mut jp)
+        if jp.pos < n && jp.src[jp.pos] == b',' {
+            jp.pos += 1
+            continue
+        }
+        if jp.pos < n && jp.src[jp.pos] == b'}' {
+            jp.pos += 1
+            return Ok(())
+        }
+        return Error(string.from("JSON: expected ',' or '}'"))
+    }
+}
+
 fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
     if jp.depth >= 96u32 {
         return Error(string.from("JSON: maximum nesting depth exceeded"))
@@ -601,45 +628,31 @@ fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
             jp.depth -= 1u32
             return Ok(val.box_obj(val.KIND_OBJ, oid))
         }
-        loop {
-            jp_skip_ws(mut jp)
-            let kbs = jp_parse_str(mut jp)?
-            let kid = heap.intern_bytes(mut vm.h, take kbs)?
-            jp_skip_ws(mut jp)
-            if jp.pos >= n || jp.src[jp.pos] != b':' {
-                return Error(string.from("JSON: expected ':'"))
-            }
-            jp.pos += 1u64
-            let v = jp_parse_val(mut vm, mut jp)?
-            let _ = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(kid), v, true)?
-            jp_skip_ws(mut jp)
-            if jp.pos < n && jp.src[jp.pos] == b',' {
-                jp.pos += 1u64;
-                continue
-            }
-            if jp.pos < n && jp.src[jp.pos] == b'}' {
-                jp.pos += 1u64;
-                break
-            }
-            return Error(string.from("JSON: expected ',' or '}'"))
+        let mut obj = heap.json_object()
+        let mut reserved: u64 = 0
+        let members = jp_parse_members(mut vm, mut jp, mut obj, mut reserved)
+        if let Error(take e) = take members {
+            vm.h.heap_bytes -= reserved
+            return Error(take e)
         }
+        heap.json_object_finish(mut vm.h, oid, take obj)
         jp.depth -= 1u32
         return Ok(val.box_obj(val.KIND_OBJ, oid))
     }
     if b == b'[' {
         jp.pos += 1u64
         jp.depth += 1u32
-        let mut elems: List[u64] = list.new()
+        let aid = heap.alloc_arr(mut vm.h, list.new())?
         jp_skip_ws(mut jp)
         if jp.pos < n && jp.src[jp.pos] == b']' {
             jp.pos += 1u64
             jp.depth -= 1u32
-            let aid = heap.alloc_arr(mut vm.h, take elems)?
             return Ok(val.box_obj(val.KIND_ARR, aid))
         }
         loop {
             let v = jp_parse_val(mut vm, mut jp)?
-            list.push(mut elems, v)
+            heap.charge(mut vm.h, bytes[u64])?
+            list.push(mut vm.h.arrs[int.widen(aid)].elems, v)
             jp_skip_ws(mut jp)
             if jp.pos < n && jp.src[jp.pos] == b',' {
                 jp.pos += 1u64;
@@ -652,7 +665,6 @@ fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
             return Error(string.from("JSON: expected ',' or ']'"))
         }
         jp.depth -= 1u32
-        let aid = heap.alloc_arr(mut vm.h, take elems)?
         return Ok(val.box_obj(val.KIND_ARR, aid))
     }
     if b == b't' && jp.pos + 4u64 <= n && list.slice(jp.src, jp.pos, jp.pos + 4u64) == b"true" {
@@ -715,223 +727,14 @@ fn jp_parse_val(mut vm: Vm, mut jp: JsonParser) -> Result[u64, String] {
     Error(string.from("JSON: unexpected character"))
 }
 
-pkg fn json_parse_bytes(mut vm: Vm, raw: Bytes, preserve_bigint: bool) -> Result[u64, String] {
-    let mut jp = JsonParser(src: clone(raw), pos: 0u64, preserve_bigint: preserve_bigint,
-        depth: 0u32)
+pkg fn json_parse_bytes(mut vm: Vm, take raw: Bytes, preserve_bigint: bool) -> Result[u64, String] {
+    let mut jp = JsonParser(src: take raw, pos: 0u64, preserve_bigint: preserve_bigint, depth: 0u32)
     let v = jp_parse_val(mut vm, mut jp)?
     jp_skip_ws(mut jp)
     if jp.pos != list.len(jp.src) {
         return Error(string.from("JSON: unexpected trailing data"))
     }
     Ok(v)
-}
-
-// ---- JSON Stringify (with toJSON, cycle detection, indent, optional BigInt raw output for tool args) ----
-fn write_json_str(mut out: Bytes, s: String) {
-    std.json.append_quoted(mut out, s)
-}
-
-fn push_indent(mut out: Bytes, indent: String, depth: u32) {
-    if string.byte_len(indent) == 0u64 {
-        return
-    }
-    list.push(mut out, b'\n')
-    let mut i: u32 = 0u32
-    while i < depth {
-        list.append(mut out, string.as_bytes(indent))
-        i += 1u32
-    }
-}
-
-fn stringify_val(mut vm: Vm, v_in: u64, allow_bigint: bool, indent: String, depth: u32,
-    mut seen: List[u64], mut out: Bytes) -> Result[bool, u64] {
-    if depth >= 64u32 {
-        return Err_range(mut vm, string.from("JSON.stringify maximum nesting depth exceeded"))
-    }
-    let mut v = v_in
-    // Honour `.toJSON()` method on objects
-    if val.is_kind(v, val.KIND_OBJ) {
-        let oid = val.unbox_handle(v)
-        if vm.h.objs[int.widen(oid)].sub_kind == heap.SUB_DATE {
-            let iso = format_iso_date(vm.h.objs[int.widen(oid)].aux_i64)
-            write_json_str(mut out, iso)
-            return Ok(true)
-        }
-        let tj_key = intern_or_throw(mut vm, string.from("toJSON"))?
-        if let Some((owner, sp)) = heap.obj_find(vm.h, oid, tj_key) {
-            if sp.kind == heap.PROP_DATA {
-                let fn_v = vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]
-                if is_callable(fn_v) {
-                    v = call_value_sync(mut vm, fn_v, v, list.new())?
-                }
-            }
-        }
-    }
-    if v == val.UNDEFINED || v == val.HOLE || is_callable(v) || val.is_kind(v, val.KIND_SYMBOL) {
-        return Ok(false) // omitted in object / null in array
-    }
-    if v == val.NULL {
-        list.append(mut out, b"null");
-        return Ok(true)
-    }
-    if v == val.TRUE {
-        list.append(mut out, b"true");
-        return Ok(true)
-    }
-    if v == val.FALSE {
-        list.append(mut out, b"false");
-        return Ok(true)
-    }
-    if val.is_i32(v) {
-        let mut s = string.new()
-        std.string.push_i64(mut s, val.widen_i64(val.unbox_i32(v)))
-        list.append(mut out, string.as_bytes(s))
-        return Ok(true)
-    }
-    if val.is_f64(v) {
-        let f = float.from_bits64(v)
-        if !std.float.is_finite(f) {
-            list.append(mut out, b"null")
-        } else {
-            let s = num_to_string(f)
-            list.append(mut out, string.as_bytes(s))
-        }
-        return Ok(true)
-    }
-    if val.is_str(v) {
-        let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(v))
-        write_json_str(mut out, s)
-        return Ok(true)
-    }
-    if val.is_kind(v, val.KIND_BIGINT) {
-        if allow_bigint {
-            let s = bigint_js.to_string(vm.h.bigints[int.widen(val.unbox_handle(v))].value, 10u32)
-            list.append(mut out, string.as_bytes(s))
-            return Ok(true)
-        }
-        return Err_type(mut vm, string.from("Do not know how to serialize a BigInt"))
-    }
-    if val.is_kind(v, val.KIND_SET) && allow_bigint {
-        // Boundary table: Set crosses as array
-        let entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(v))].entries)
-        list.push(mut out, b'[')
-        let mut first = true
-        for e in entries {
-            if !e.present {
-                continue
-            }
-            if !first {
-                list.push(mut out, b',')
-            }
-            first = false
-            if !stringify_val(mut vm, e.key, allow_bigint, indent, depth + 1u32, mut seen,
-                mut out)? {
-                list.append(mut out, b"null")
-            }
-        }
-        list.push(mut out, b']')
-        return Ok(true)
-    }
-    if val.is_kind(v, val.KIND_ARR) {
-        for sv in seen {
-            if sv == v {
-                return Err_type(mut vm, string.from("Converting circular structure to JSON"))
-            }
-        }
-        list.push(mut seen, v)
-        let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(v))].elems)
-        list.push(mut out, b'[')
-        let n = list.len(elems)
-        let mut i: u64 = 0u64
-        while i < n {
-            if i > 0u64 {
-                list.push(mut out, b',')
-            }
-            push_indent(mut out, indent, depth + 1u32)
-            if !stringify_val(mut vm, elems[i], allow_bigint, indent, depth + 1u32, mut seen,
-                mut out)? {
-                list.append(mut out, b"null")
-            }
-            i += 1u64
-        }
-        if n > 0u64 {
-            push_indent(mut out, indent, depth)
-        }
-        list.push(mut out, b']')
-        let _ = list.pop(mut seen)
-        return Ok(true)
-    }
-    if val.is_kind(v, val.KIND_OBJ) {
-        for sv in seen {
-            if sv == v {
-                return Err_type(mut vm, string.from("Converting circular structure to JSON"))
-            }
-        }
-        list.push(mut seen, v)
-        let oid = val.unbox_handle(v)
-        let sh_id = vm.h.objs[int.widen(oid)].shape
-        let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh_id)].props)
-        list.push(mut out, b'{')
-        let mut wrote = false
-        for pr in props {
-            if !pr.enumerable || heap.key_is_sym(pr.key) {
-                continue
-            }
-            let kstr = str_js.to_utf8_string(vm.h.strs, pr.key)
-            // Skip internal mangled private fields (`\0#...`) and `__super__`
-            if string.byte_len(kstr) > 0u64 && string.as_bytes(kstr)[0u64] == 0u8 {
-                continue
-            }
-            if kstr == "__super__" {
-                continue
-            }
-            let pv = if pr.kind == heap.PROP_ACCESSOR {
-                let g = vm.h.objs[int.widen(oid)].slots[int.widen(pr.slot)]
-                if is_callable(g) {
-                    call_value_sync(mut vm, g, v, list.new())?
-                } else {
-                    val.UNDEFINED
-                }
-            } else {
-                vm.h.objs[int.widen(oid)].slots[int.widen(pr.slot)]
-            }
-            let mut val_buf: Bytes = list.new()
-            if stringify_val(mut vm, pv, allow_bigint, indent, depth + 1u32, mut seen,
-                mut val_buf)? {
-                if wrote {
-                    list.push(mut out, b',')
-                }
-                wrote = true
-                push_indent(mut out, indent, depth + 1u32)
-                write_json_str(mut out, kstr)
-                list.push(mut out, b':')
-                if string.byte_len(indent) > 0u64 {
-                    list.push(mut out, b' ')
-                }
-                list.append(mut out, val_buf)
-            }
-        }
-        if wrote {
-            push_indent(mut out, indent, depth)
-        }
-        list.push(mut out, b'}')
-        let _ = list.pop(mut seen)
-        return Ok(true)
-    }
-    // Map, Set (in standard JSON.stringify), RegExp, Promise -> `{}`
-    list.append(mut out, b"{}")
-    Ok(true)
-}
-
-pkg fn json_stringify_val(mut vm: Vm, v: u64, allow_bigint: bool, indent: String) -> Result[Option[
-    Bytes], u64] {
-    let mut out: Bytes = list.new()
-    let mut seen: List[u64] = list.new()
-    if stringify_val(mut vm, v, allow_bigint, indent, 0u32, mut seen, mut out)? {
-        Ok(Some(take out))
-    } else {
-        Ok(None)
-    }
 }
 
 // ---- structuredClone (cycle-safe deep clone) ----
@@ -970,6 +773,9 @@ pkg fn structured_clone_val(mut vm: Vm, v: u64, mut seen: Map[u64, u64], depth: 
         map.insert(mut seen, v, nv)
         for el in elems {
             let cel = structured_clone_val(mut vm, el, mut seen, depth + 1u32)?
+            if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+                return Error(val.UNDEFINED)
+            }
             list.push(mut vm.h.arrs[int.widen(nid)].elems, cel)
         }
         return Ok(nv)
@@ -1042,22 +848,4 @@ pkg fn structured_clone_val(mut vm: Vm, v: u64, mut seen: Map[u64, u64], depth: 
         return Ok(nv)
     }
     Err_type(mut vm, string.from("DataCloneError: value could not be cloned"))
-}
-
-// ---- Console formatting ----
-pkg fn format_log_arg(mut vm: Vm, v: u64) -> String {
-    if val.is_str(v) {
-        return str_js.to_utf8_string(vm.h.strs, val.unbox_str(v))
-    }
-    if val.is_kind(v, val.KIND_OBJ) || val.is_kind(v, val.KIND_ARR) {
-        if let Ok(Some(take bs)) = json_stringify_val(mut vm, v, true, string.new()) {
-            if let Ok(take s) = string.from_utf8(take bs) {
-                return take s
-            }
-        }
-    }
-    match to_string_native(mut vm, v) {
-        Ok(take s) => take s,
-        Error(_) => string.from("[unprintable]"),
-    }
 }

@@ -1,0 +1,170 @@
+pkg type ArrayEditWork: send {
+    bid: u32,
+    recv: u64,
+    args: List[u64],
+    size: u64,
+    first: u64,
+    deleted: u64,
+    cursor: u64,
+    part: u64,
+    inner: u64,
+    out: List[u64],
+    removed: List[u64],
+    reserved: u64
+}
+
+fn uses_array_edit(bid: u32) -> bool {
+    bid == B_ARR_PUSH || bid == B_ARR_POP || bid == B_ARR_SHIFT || bid == B_ARR_UNSHIFT || bid ==
+        B_ARR_SPLICE || bid == B_ARR_TO_SPLICED || bid == B_ARR_CONCAT
+}
+
+pkg fn start_array_edit(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[ArrayEditWork,
+    u64] {
+    let mut first: u64 = 0
+    let mut deleted: u64 = if bid == B_ARR_SHIFT {
+        1
+    } else {
+        0
+    }
+    let aid: u64 = int.widen(val.unbox_handle(recv))
+    let size = list.len(vm.h.arrs[aid].elems)
+    if bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED {
+        let len: i64 = int.narrow(size)
+        let from = array_arg_index(mut vm, arg_or(args, 0), if list.len(args) == 0 {
+            len
+        } else {
+            0
+        })?
+        first = int.narrow(array_clamp(from, len))
+        let remaining: i64 = int.narrow(size - first)
+        let count = if list.len(args) < 2 {
+            remaining
+        } else {
+            array_arg_index(mut vm, args[1], 0)?
+        }
+        deleted = int.narrow(order.min(remaining, order.max(0, count)))
+    }
+    let reserved = list.len(args) * bytes[u64]
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    let copied_args: List[u64] = clone(args)
+    let part: u64 = if bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED {
+        2
+    } else {
+        0
+    }
+    Ok(ArrayEditWork(bid: bid, recv: recv, args: take copied_args, size: size, first: first,
+        deleted: deleted, cursor: 0, part: part, inner: 0, out: list.new(), removed: list.new(),
+        reserved: reserved))
+}
+
+fn array_edit_append(mut vm: Vm, mut work: ArrayEditWork, value: u64, removed: bool) -> Result[
+    CallbackNext, u64] {
+    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += bytes[u64]
+    if removed {
+        list.push(mut work.removed, value)
+    } else {
+        list.push(mut work.out, value)
+    }
+    Ok(Continue)
+}
+
+fn array_edit_result(mut vm: Vm, mut work: ArrayEditWork, take values: List[u64]) -> Result[
+    CallbackNext, u64] {
+    let moved = list.len(values) * bytes[u64]
+    vm.h.heap_bytes -= moved
+    work.reserved -= moved
+    match heap.alloc_arr(mut vm.h, take values) {
+        Ok(aid) => Ok(Complete(val.box_obj(val.KIND_ARR, aid))),
+        Error(take e) => Err_range(mut vm, take e),
+    }
+}
+
+pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNext, u64] {
+    let aid: u64 = int.widen(val.unbox_handle(work.recv))
+    let bid = work.bid
+    if bid == B_ARR_POP {
+        if let Some(value) = list.pop(mut vm.h.arrs[aid].elems) {
+            vm.h.heap_bytes -= bytes[u64]
+            return Ok(Complete(value))
+        }
+        return Ok(Complete(val.UNDEFINED))
+    }
+    if bid == B_ARR_PUSH {
+        if work.cursor == list.len(work.args) {
+            return Ok(Complete(array_index(list.len(vm.h.arrs[aid].elems))))
+        }
+        if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+            return Error(val.UNDEFINED)
+        }
+        list.push(mut vm.h.arrs[aid].elems, work.args[work.cursor])
+        work.cursor += 1
+        return Ok(Continue)
+    }
+    if bid == B_ARR_CONCAT {
+        if work.cursor < work.size {
+            let value = vm.h.arrs[aid].elems[work.cursor]
+            work.cursor += 1
+            return array_edit_append(mut vm, mut work, value, false)
+        }
+        if work.part >= list.len(work.args) {
+            let values = replace(mut work.out, list.new())
+            return array_edit_result(mut vm, mut work, take values)
+        }
+        let part = work.args[work.part]
+        if val.is_kind(part, val.KIND_ARR) {
+            let other: u64 = int.widen(val.unbox_handle(part))
+            if work.inner < list.len(vm.h.arrs[other].elems) {
+                let value = vm.h.arrs[other].elems[work.inner]
+                work.inner += 1
+                return array_edit_append(mut vm, mut work, value, false)
+            }
+            work.inner = 0
+            work.part += 1
+            return Ok(Continue)
+        }
+        work.part += 1
+        return array_edit_append(mut vm, mut work, part, false)
+    }
+    if work.cursor >= work.first && work.part < list.len(work.args) && bid != B_ARR_SHIFT {
+        let value = work.args[work.part]
+        work.part += 1
+        return array_edit_append(mut vm, mut work, value, false)
+    }
+    if work.cursor < work.size {
+        let value = if work.cursor < list.len(vm.h.arrs[aid].elems) {
+            vm.h.arrs[aid].elems[work.cursor]
+        } else {
+            val.UNDEFINED
+        }
+        let removed = work.cursor >= work.first && work.cursor < work.first + work.deleted
+        work.cursor += 1
+        if removed && bid == B_ARR_TO_SPLICED {
+            return Ok(Continue)
+        }
+        return array_edit_append(mut vm, mut work, value, removed)
+    }
+    let values = replace(mut work.out, list.new())
+    if bid == B_ARR_TO_SPLICED {
+        return array_edit_result(mut vm, mut work, take values)
+    }
+    vm.h.heap_bytes -= list.len(vm.h.arrs[aid].elems) * bytes[u64]
+    work.reserved -= list.len(values) * bytes[u64]
+    vm.h.arrs[aid].elems = take values
+    if bid == B_ARR_SHIFT {
+        return Ok(Complete(if list.len(work.removed) == 0 {
+            val.UNDEFINED
+        } else {
+            work.removed[0]
+        }))
+    }
+    if bid == B_ARR_UNSHIFT {
+        return Ok(Complete(array_index(list.len(vm.h.arrs[aid].elems))))
+    }
+    let removed = replace(mut work.removed, list.new())
+    array_edit_result(mut vm, mut work, take removed)
+}

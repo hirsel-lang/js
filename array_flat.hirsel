@@ -1,0 +1,83 @@
+pkg type FlatFrame: send {
+    array: u64,
+    index: u64,
+    depth: i32
+}
+
+pkg type FlatWork: send {
+    recv: u64,
+    convert: Option[CoerceWork],
+    stack: List[FlatFrame],
+    out: List[u64],
+    reserved: u64
+}
+
+fn start_flat_work(recv: u64, args: List[u64]) -> FlatWork {
+    let depth = arg_or(args, 0)
+    FlatWork(recv: recv, convert: Some(coerce_start(if depth == val.UNDEFINED {
+        val.box_i32(1)
+    } else {
+        depth
+    }, false)), stack: list.new(), out: list.new(), reserved: 0)
+}
+
+fn flat_push(mut vm: Vm, mut work: FlatWork, array: u64, depth: i32) -> Result[(), u64] {
+    if list.len(work.stack) >= int.widen(vm.cell_limits.depth) {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
+    }
+    if let Error(_) = heap.charge(mut vm.h, bytes[FlatFrame]) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += bytes[FlatFrame]
+    list.push(mut work.stack, FlatFrame(array: array, index: 0, depth: depth))
+    Ok(())
+}
+
+fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if let Some(take pending) = replace(mut work.convert, None) {
+        let mut cursor = take pending
+        match coerce_step(mut vm, mut cursor, reply)? {
+            Complete(value) => {
+                let depth = val.to_int32(to_number(mut vm, value)?)
+                let array = work.recv
+                flat_push(mut vm, mut work, array, depth)?
+                return Ok(Continue)
+            },
+            take next => {
+                work.convert = Some(take cursor)
+                return Ok(take next)
+            },
+        }
+    }
+    let levels = list.len(work.stack)
+    if levels == 0 {
+        let values = replace(mut work.out, list.new())
+        vm.h.heap_bytes -= work.reserved
+        work.reserved = 0
+        return match heap.alloc_arr(mut vm.h, take values) {
+            Ok(id) => Ok(Complete(val.box_obj(val.KIND_ARR, id))),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    }
+    let frame = work.stack[levels - 1]
+    let aid: u64 = int.widen(val.unbox_handle(frame.array))
+    if frame.index == list.len(vm.h.arrs[aid].elems) {
+        let _ = list.pop(mut work.stack)
+        work.reserved -= bytes[FlatFrame]
+        vm.h.heap_bytes -= bytes[FlatFrame]
+        return Ok(Continue)
+    }
+    work.stack[levels - 1].index += 1
+    let value = vm.h.arrs[aid].elems[frame.index]
+    if frame.depth > 0 && val.is_kind(value, val.KIND_ARR) {
+        flat_push(mut vm, mut work, value, frame.depth - 1)?
+    } else {
+        if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+            return Error(val.UNDEFINED)
+        }
+        work.reserved += bytes[u64]
+        list.push(mut work.out, value)
+    }
+    Ok(Continue)
+}

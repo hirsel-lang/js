@@ -1,0 +1,404 @@
+pkg type ReplacePhase: send = Pattern | Template | ReplaceRegexText | Search | Captures
+    | ConvertReply | Prefix | Replacement | Expand | Suffix
+
+pkg type ReplaceWork: send {
+    recv: u64,
+    callback: u64,
+    pattern: u64,
+    convert: CoerceWork,
+    regex_text: String,
+    capture_spans: Option[re_js.ExecResult],
+    capture_args: List[u64],
+    match_reservation: u64,
+    expansion: Option[(u64, u64)],
+    offset_at: u64,
+    offset_units: u64,
+    global: bool,
+    phase: ReplacePhase,
+    search_at: u64,
+    matched: u64,
+    from: u64,
+    match_start: u64,
+    end: u64,
+    replacement: u64,
+    copied: u64,
+    out: Bytes,
+    reserved: u64
+}
+
+pkg fn start_replace_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[ReplaceWork,
+    u64] {
+    let receiver = to_str_val(mut vm, recv)?
+    let pattern = arg_or(args, 0)
+    let replacement = arg_or(args, 1)
+    let regex = val.is_kind(pattern, val.KIND_REGEX)
+    let all = bid == B_STR_REPLACE_ALL
+    let global = if regex {
+        re_js.flags_of(vm.h.regexes[int.widen(val.unbox_handle(pattern))].compiled).global
+    } else {
+        all
+    }
+    if regex && all && !global {
+        return Err_type(mut vm, string.from("replaceAll requires a global regular expression"))
+    }
+    let callback = if is_callable(replacement) {
+        replacement
+    } else {
+        val.UNDEFINED
+    }
+    Ok(ReplaceWork(recv: receiver, callback: callback, pattern: pattern, convert: coerce_start(
+        if regex {
+        replacement
+    } else {
+        pattern
+    }, true), regex_text: string.new(), capture_spans: None, capture_args: list.new(),
+        match_reservation: 0, expansion: None, offset_at: 0, offset_units: 0, global: global,
+        phase: if !regex {
+        Pattern
+    } else if is_callable(callback) {
+        ReplaceRegexText
+    } else {
+        Template
+    }, search_at: 0, matched: 0, from: 0, match_start: 0, end: 0, replacement: replacement,
+        copied: 0, out: list.new(), reserved: 0))
+}
+
+fn replace_size(vm: Vm, work: ReplaceWork) -> u64 {
+    if val.is_kind(work.pattern, val.KIND_REGEX) {
+        string.byte_len(work.regex_text)
+    } else {
+        list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)))
+    }
+}
+
+fn replace_byte(vm: Vm, work: ReplaceWork, at: u64) -> u8 {
+    if val.is_kind(work.pattern, val.KIND_REGEX) {
+        string.as_bytes(work.regex_text)[at]
+    } else {
+        str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv))[at]
+    }
+}
+
+fn replace_reserve(mut vm: Vm, mut work: ReplaceWork, count: u64) -> Result[(), u64] {
+    if let Error(_) = heap.charge(mut vm.h, count) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += count
+    Ok(())
+}
+
+fn replace_call_arg(mut vm: Vm, mut work: ReplaceWork, value: u64) -> Result[(), u64] {
+    replace_reserve(mut vm, mut work, bytes[u64])?
+    list.push(mut work.capture_args, value)
+    Ok(())
+}
+
+fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u64] {
+    let at = list.len(work.capture_args)
+    let regex = val.is_kind(work.pattern, val.KIND_REGEX)
+    if regex {
+        let (count, span) = {
+            let Some(m) = view work.capture_spans else {
+                fail("missing replacement match")
+            }
+            let count = list.len(m.groups) + 1
+            let span = if at == 0 {
+                Some(m.full)
+            } else if at < count {
+                m.groups[at - 1]
+            } else {
+                None
+            }
+            (count, span)
+        }
+        if at < count {
+            let value = match span {
+                Some(piece) => {
+                    if !admit_native_leaf(mut vm, piece.end - piece.start)? {
+                        return Ok(Continue)
+                    }
+                    regex_piece(mut vm, work.regex_text, piece.start, piece.end)?
+                },
+                None => val.UNDEFINED,
+            }
+            replace_call_arg(mut vm, mut work, value)?
+            return Ok(Continue)
+        }
+    } else if at == 0 {
+        let value = work.pattern
+        replace_call_arg(mut vm, mut work, value)?
+        return Ok(Continue)
+    }
+    if work.offset_at < work.match_start {
+        let begin = work.offset_at
+        let mut end = order.min(begin + 60, work.match_start)
+        while end < work.match_start && (replace_byte(vm, work, end) & 0xc0u8) == 0x80u8 {
+            end += 1
+        }
+        let raw = if regex {
+            string.as_bytes(work.regex_text)
+        } else {
+            str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv))
+        }
+        let (_, count) = str_js.measure_wtf8(list.slice(raw, begin, end))
+        work.offset_at = end
+        work.offset_units += int.widen(count)
+        return Ok(Continue)
+    }
+    let offset = array_index(work.offset_units)
+    let receiver = work.recv
+    replace_call_arg(mut vm, mut work, offset)?
+    replace_call_arg(mut vm, mut work, receiver)?
+    let args = replace(mut work.capture_args, list.new())
+    let moved = list.len(args) * bytes[u64]
+    work.reserved -= moved
+    vm.h.heap_bytes -= moved
+    work.convert = coerce_start(val.HOLE, true)
+    work.phase = ConvertReply
+    Ok(Invoke(work.callback, val.UNDEFINED, take args))
+}
+
+fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
+    if let Some((at, end)) = work.expansion {
+        let stop = order.min(end, at + 64)
+        replace_reserve(mut vm, mut work, stop - at)?
+        list.append(mut work.out, list.slice(string.as_bytes(work.regex_text), at, stop))
+        work.expansion = if stop == end {
+            None
+        } else {
+            Some((stop, end))
+        }
+        return Ok(false)
+    }
+    let sid = val.unbox_str(work.replacement)
+    let at = work.copied
+    let (count, first, next) = {
+        let raw = str_js.raw_bytes(vm.h.strs, sid)
+        let count = list.len(raw)
+        (count, if at < count {
+            raw[at]
+        } else {
+            0
+        }, if at + 1 < count {
+            raw[at + 1]
+        } else {
+            0
+        })
+    }
+    if at == count {
+        return Ok(true)
+    }
+    work.copied += 1
+    if first == b'$' && at + 1 < count {
+        if next == b'$' {
+            work.copied += 1
+        } else if next == b'&' || (next >= b'1' && next <= b'9') {
+            let span = {
+                let Some(m) = view work.capture_spans else {
+                    fail("missing replacement match")
+                }
+                if next == b'&' {
+                    Some(m.full)
+                } else {
+                    let i: u64 = int.widen(next - b'1')
+                    if i < list.len(m.groups) {
+                        m.groups[i]
+                    } else {
+                        None
+                    }
+                }
+            }
+            if let Some(piece) = span {
+                work.expansion = Some((piece.start, piece.end))
+            }
+            work.copied += 1
+            return Ok(false)
+        }
+    }
+    replace_reserve(mut vm, mut work, 1)?
+    list.push(mut work.out, first)
+    Ok(false)
+}
+
+fn finish_replacement(mut vm: Vm, mut work: ReplaceWork, size: u64) {
+    work.capture_spans = None
+    vm.h.heap_bytes -= work.match_reservation
+    work.match_reservation = 0
+    work.from = work.end
+    work.search_at = work.end
+    if work.end == work.match_start {
+        work.search_at += 1
+        while work.search_at < size && (replace_byte(vm, work, work.search_at) & 0xc0u8) == 0x80u8 {
+            work.search_at += 1
+        }
+    }
+    work.matched = 0
+    work.phase = if work.global {
+        Search
+    } else {
+        Suffix
+    }
+}
+
+fn replace_conversion(mut vm: Vm, mut work: ReplaceWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let is_reply = match work.phase {
+        ConvertReply => true,
+        _ => false
+    }
+    let is_pattern = match work.phase {
+        Pattern => true,
+        _ => false
+    }
+    let mut answer = reply
+    if is_reply && work.convert.value == val.HOLE {
+        work.convert = coerce_start(option.unwrap(reply), true)
+        answer = None
+    }
+    match coerce_step(mut vm, mut work.convert, answer)? {
+        Complete(value) => {
+            let text = to_str_val(mut vm, value)?
+            if is_pattern {
+                work.pattern = text
+                if is_callable(work.callback) {
+                    work.phase = Search
+                } else {
+                    work.convert = coerce_start(work.replacement, true)
+                    work.phase = Template
+                }
+            } else {
+                work.replacement = text
+                work.copied = 0
+                work.phase = if is_reply {
+                    Prefix
+                } else if val.is_kind(work.pattern, val.KIND_REGEX) {
+                    ReplaceRegexText
+                } else {
+                    Search
+                }
+            }
+        },
+        take pending => return Ok(take pending),
+    }
+    Ok(Continue)
+}
+
+pkg fn replace_step(mut vm: Vm, mut work: ReplaceWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let size = replace_size(vm, work)
+    match work.phase {
+        Pattern => return replace_conversion(mut vm, mut work, reply),
+        Template => return replace_conversion(mut vm, mut work, reply),
+        ConvertReply => return replace_conversion(mut vm, mut work, reply),
+        ReplaceRegexText => {
+            let sid = val.unbox_str(work.recv)
+            let width = list.len(str_js.raw_bytes(vm.h.strs, sid))
+            if !admit_native_leaf(mut vm, width)? {
+                return Ok(Continue)
+            }
+            replace_reserve(mut vm, mut work, width)?
+            work.regex_text = str_js.to_utf8_string(vm.h.strs, sid)
+            work.phase = Search
+        },
+        Captures => return replace_callback(mut vm, mut work),
+        Search => {
+            if work.search_at > size {
+                work.phase = Suffix
+            } else if val.is_kind(work.pattern, val.KIND_REGEX) {
+                let rid: u64 = int.widen(val.unbox_handle(work.pattern))
+                match regex_leaf(mut vm, rid, work.regex_text, work.search_at,
+                    mut work.match_reservation)? {
+                    None => (),
+                    Some(None) => {
+                        work.phase = Suffix
+                    },
+                    Some(Some(take m)) => {
+                        work.match_start = m.full.start
+                        work.end = m.full.end
+                        work.capture_spans = Some(take m)
+                        work.copied = 0
+                        work.phase = if is_callable(work.callback) {
+                            Captures
+                        } else {
+                            Prefix
+                        }
+                    },
+                }
+            } else {
+                let pat = val.unbox_str(work.pattern)
+                let width = list.len(str_js.raw_bytes(vm.h.strs, pat))
+                if width > size - work.search_at {
+                    work.phase = Suffix
+                } else if work.matched == width {
+                    work.match_start = work.search_at
+                    work.end = work.match_start + width
+                    work.copied = 0
+                    work.phase = if is_callable(work.callback) {
+                        Captures
+                    } else {
+                        Prefix
+                    }
+                } else if replace_byte(vm, work, work.search_at + work.matched) == str_js.raw_bytes(
+                    vm.h.strs, pat)[work.matched] {
+                    work.matched += 1
+                } else {
+                    work.search_at += 1
+                    work.matched = 0
+                }
+            }
+        },
+        Prefix => {
+            if work.from < work.match_start {
+                replace_append_source(mut vm, mut work, work.match_start)?
+            } else {
+                work.phase = if !is_callable(work.callback) && val.is_kind(work.pattern,
+                    val.KIND_REGEX) {
+                    Expand
+                } else {
+                    Replacement
+                }
+            }
+        },
+        Replacement => {
+            let sid = val.unbox_str(work.replacement)
+            let count = order.min(64, list.len(str_js.raw_bytes(vm.h.strs, sid)) - work.copied)
+            if count != 0 {
+                replace_reserve(mut vm, mut work, count)?
+                list.append(mut work.out, list.slice(str_js.raw_bytes(vm.h.strs, sid), work.copied,
+                    work.copied + count))
+                work.copied += count
+            } else {
+                finish_replacement(mut vm, mut work, size)
+            }
+        },
+        Expand => {
+            if replace_expand(mut vm, mut work)? {
+                finish_replacement(mut vm, mut work, size)
+            }
+        },
+        Suffix => {
+            if work.from < size {
+                replace_append_source(mut vm, mut work, size)?
+            } else {
+                let out = replace(mut work.out, list.new())
+                return Ok(finish_native_string(take out, mut work.reserved))
+            }
+        },
+    }
+    Ok(Continue)
+}
+
+fn replace_append_source(mut vm: Vm, mut work: ReplaceWork, end: u64) -> Result[(), u64] {
+    let count = order.min(64, end - work.from)
+    replace_reserve(mut vm, mut work, count)?
+    // Take the source from the arena or the retained regex input without cloning it.
+    if val.is_kind(work.pattern, val.KIND_REGEX) {
+        list.append(mut work.out, list.slice(string.as_bytes(work.regex_text), work.from,
+            work.from + count))
+    } else {
+        list.append(mut work.out, list.slice(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)),
+            work.from, work.from + count))
+    }
+    work.from += count
+    Ok(())
+}

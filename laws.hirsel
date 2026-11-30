@@ -560,15 +560,71 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if iterated.value_json != Some(clone(b"[2,4,6,1225,1225,11,3]")) {
         fail("array callbacks did not resume between slices")
     }
+    let mut callbacks = start_cell(string.from(
+        "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; const sorted = [3,1,2].sort((a,b) => ({valueOf(){slow(); return a-b}})); let m = 0, s = 0; new Map([[1,2],[3,4]]).forEach((v,k) => { m += slow() + v*k; }); new Set([1,2]).forEach(v => { s += slow() + v; }); const a = Array.from({get length(){slow(); return 2}, get 0(){return slow()}, 1:2}, v => slow()+v); const r = 'a-a'.replaceAll('a', () => ({toString(){return slow()}})); const re = 'a1a2'.replace(/a(.)/g, (x,n) => slow()+n); const o = {get n(){return slow()}, toJSON(){return [this.n]}}; const j = JSON.parse({toString(){return JSON.stringify({o})}}, (k,v) => typeof v == 'number' ? v + slow() : v); const v = Number({valueOf(){return slow()}}); const t = String({[Symbol.toPrimitive](hint){return hint + slow()}}); return [sorted,m,s,a,r,re,o.n,j,v,t];"),
+        list.new(), cell_limits())
+    if check_slices(mut callbacks, 32).value_json != Some(clone(
+        b"[[1,2,3],2464,2453,[2450,1227],\"1225-1225\",\"1225112252\",1225,{\"o\":[2450]},1225,\"string1225\"]")) {
+        fail("native callback continuation lost its result")
+    }
+    let mut bulk = start_cell(string.from(
+        "const a = []; a[1023] = 1; a.fill(7); const b = a.slice(1); b[0] = 2; b.reverse(); const c = new Array(64).fill(1); return [b.length,b[0],b[1022],b.lastIndexOf(7),[c,c].flat().join(',').length];"),
+        list.new(), cell_limits())
+    // Flattening two 64-element arrays produces 128 ones with 127 commas.
+    if check_slices(mut bulk, 32).value_json != Some(clone(b"[1023,7,2,1021,255]")) {
+        fail("bulk array work did not resume with its complete value")
+    }
+    // A 32-byte input fills a fresh poll. The regex likewise takes 30 bytes
+    // plus one capture slot (the full match) and one fixed step.
+    let mut atomic = start_cell(string.from(
+        "return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"), list.new(),
+        cell_limits())
+    if check_poll_bound(mut atomic, 32, 0).value_json != Some(clone(b"[42,true]")) {
+        fail("atomic JSON or regex leaf did not wait for a fresh poll")
+    }
+    let mut oversized = start_cell(string.from("return JSON.parse(' '.repeat(31) + '42')"),
+        list.new(), cell_limits())
+    let stopped_parse = check_slices(mut oversized, 32)
+    let Some(parse_error) = view stopped_parse.error else {
+        fail("oversized atomic JSON parse did not stop")
+    }
+    if parse_error.limit != Some(Steps) {
+        fail("oversized atomic JSON parse did not report a typed work limit")
+    }
+    // With the same compiled program, turning on sort needs another 2,048 words for
+    // the input snapshot alone. The 4 KiB allowance covers base VM bookkeeping,
+    // but cannot cover that 16 KiB snapshot.
+    let source = "const a = []; a[2047] = 1; if (Date.now()) a.sort((a,b) => 0); return null;"
+    let control_program = result.unwrap(js.codemode_compile(string.from(source), list.new(),
+        cell_limits()))
+    let mut control = result.unwrap(js.codemode_start(take control_program, 42, 0))
+    let control_result = finish_cell(mut control)
+    if control_result.value_json != Some(clone(b"null")) {
+        fail("snapshot control did not complete")
+    }
+    limits = cell_limits()
+    limits.charged_bytes = control_result.usage.peak_bytes + 4096
+    let mut snapshot = start_cell(string.from(source), list.new(), limits)
+    let failed_snapshot = finish_cell(mut snapshot)
+    let Some(snapshot_error) = view failed_snapshot.error else {
+        fail("temporary sort buffers escaped the byte ledger")
+    }
+    if snapshot_error.limit != Some(ChargedBytes) {
+        fail("sort snapshot did not exhaust the byte budget")
+    }
     Ok(())
 }
 
 fn check_slices(mut cell: js.CellVm, quantum: u32) -> js.CellOutcome {
+    check_poll_bound(mut cell, quantum, vm.SLICE_OVERRUN)
+}
+
+fn check_poll_bound(mut cell: js.CellVm, quantum: u32, overrun: u64) -> js.CellOutcome {
     loop {
         let before = js.codemode_usage(cell).steps
         let event = js.codemode_poll(mut cell, quantum)
-        if js.codemode_usage(cell).steps - before > (int.widen(quantum) : u64) + vm.SLICE_OVERRUN {
-            fail("Promise reaction ran past its work quantum")
+        if js.codemode_usage(cell).steps - before > (int.widen(quantum) : u64) + overrun {
+            fail("Code Mode poll ran past its work quantum")
         }
         match take event {
             Yield => (),

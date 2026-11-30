@@ -1,0 +1,155 @@
+// A ToPrimitive request advances one property read or method call at a time.
+// Native representations (arrays, dates, errors, and URLs) retain their own
+// primitive formatting in conv.hirsel.
+pkg type CoercePhase: send = CoerceLookup | CoerceGetter | CoerceMethod
+
+pkg type CoerceWork: send {
+    value: u64,
+    string_hint: bool,
+    default_hint: bool,
+    method: u64,
+    phase: CoercePhase
+}
+
+fn coerce_start(value: u64, string_hint: bool) -> CoerceWork {
+    CoerceWork(value: value, string_hint: string_hint, default_hint: false, method: 0,
+        phase: CoerceLookup)
+}
+
+pkg type OpCoercionWork: send {
+    op: u32,
+    destination: u64,
+    left: u64,
+    right: u64,
+    have_left: bool,
+    convert: CoerceWork
+}
+
+fn start_primitive_op(op: u32, destination: u64, left: u64, right: u64) -> OpCoercionWork {
+    let mut convert = coerce_start(left, op == bc.OP_IN)
+    convert.default_hint = op == bc.OP_ADD
+    OpCoercionWork(op: op, destination: destination, left: left, right: right, have_left: false,
+        convert: convert)
+}
+
+fn primitive_op_step(mut vm: Vm, mut work: OpCoercionWork, reply: Option[u64]) -> Result[
+    CallbackNext, u64] {
+    let op = work.op
+    match coerce_step(mut vm, mut work.convert, reply)? {
+        Complete(value) => {
+            if !work.have_left {
+                work.left = value
+                work.have_left = true
+                if op != bc.OP_IN && ordinary_coercion(vm, work.right) {
+                    work.convert = coerce_start(work.right, false)
+                    work.convert.default_hint = op == bc.OP_ADD
+                    return Ok(Continue)
+                }
+            } else {
+                work.right = value
+            }
+            let destination = work.destination
+            let _ = prim_op(mut vm, op, destination, work.left, work.right)?
+            Ok(Complete(vm.regs[destination]))
+        },
+        take pending => Ok(take pending),
+    }
+}
+
+fn is_coercible_object(value: u64) -> bool {
+    val.is_kind(value, val.KIND_OBJ)
+}
+
+fn primitive_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    match coerce_step(mut vm, mut work, reply)? {
+        Complete(value) => {
+            if work.string_hint {
+                return Ok(Complete(to_str_val(mut vm, value)?))
+            }
+            let number = if val.is_kind(value, val.KIND_BIGINT) {
+                bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(value))].value)
+            } else {
+                to_number(mut vm, value)?
+            }
+            Ok(Complete(val.box_num(number)))
+        },
+        take pending => Ok(take pending),
+    }
+}
+
+fn ordinary_coercion(vm: Vm, value: u64) -> bool {
+    val.is_kind(value, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind ==
+        heap.SUB_PLAIN
+}
+
+fn coerce_primitive(value: u64) -> bool {
+    !val.is_obj(value) || val.is_kind(value, val.KIND_BIGINT) || val.is_kind(value, val.KIND_SYMBOL)
+}
+
+fn coerce_invoke(mut vm: Vm, mut work: CoerceWork, method: u64) -> Result[CallbackNext, u64] {
+    if !is_callable(method) {
+        if work.method == 0 && method != val.UNDEFINED && method != val.NULL {
+            return Err_type(mut vm, string.from("Symbol.toPrimitive is not callable"))
+        }
+        work.method += 1
+        work.phase = CoerceLookup
+        return Ok(Continue)
+    }
+    let mut args: List[u64] = list.new()
+    if work.method == 0 {
+        let hint = if work.default_hint {
+            "default"
+        } else if work.string_hint {
+            "string"
+        } else {
+            "number"
+        }
+        list.push(mut args, val.box_str(intern_or_throw(mut vm, string.from(hint))?))
+    }
+    work.phase = CoerceMethod
+    Ok(Invoke(method, work.value, take args))
+}
+
+fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if !ordinary_coercion(vm, work.value) {
+        return Ok(Complete(work.value))
+    }
+    match work.phase {
+        CoerceGetter => return coerce_invoke(mut vm, mut work, option.unwrap(reply)),
+        CoerceMethod => {
+            let value = option.unwrap(reply)
+            if coerce_primitive(value) {
+                return Ok(Complete(value))
+            }
+            if work.method == 0 {
+                return Err_type(mut vm, string.from("Symbol.toPrimitive must return a primitive"))
+            }
+            work.method += 1
+            work.phase = CoerceLookup
+            return Ok(Continue)
+        },
+        CoerceLookup => (),
+    }
+    if work.method > 2 {
+        return Err_type(mut vm, string.from("Cannot convert object to primitive value"))
+    }
+    let key = if work.method == 0 {
+        heap.key_from_sym(heap.SYM_TO_PRIMITIVE)
+    } else {
+        let name = if (work.method == 1) == work.string_hint {
+            "toString"
+        } else {
+            "valueOf"
+        }
+        heap.key_from_str(intern_or_throw(mut vm, string.from(name))?)
+    }
+    let value = work.value
+    match read_prop(mut vm, value, key)? {
+        Value(method) => coerce_invoke(mut vm, mut work, method),
+        Getter(getter) => {
+            work.phase = CoerceGetter
+            Ok(Invoke(getter, value, list.new()))
+        },
+    }
+}

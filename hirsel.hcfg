@@ -7,7 +7,12 @@ pkg_v1.Package(
         ("str_js.hirsel", "str_js"), ("re_js.hirsel", "re_js"), ("lex.hirsel", "lex"), (
         "ast.hirsel", "ast"), ("parse.hirsel", "parse"), ("bc.hirsel", "bc"), ("comp.hirsel",
         "comp"), ("heap.hirsel", "heap"), ("conv.hirsel", "vm"), ("cell_vm.hirsel", "vm"), (
-        "cell_wire.hirsel", "vm"), ("repeat.hirsel", "vm"), ("callbacks.hirsel", "vm"), ("vm.hirsel", "vm"), ("stdlib.hirsel",
+        "cell_wire.hirsel", "vm"), ("repeat.hirsel", "vm"), ("string_finish.hirsel", "vm"), ("callbacks.hirsel", "vm"),
+        ("coercion.hirsel", "vm"), ("regex_work.hirsel", "vm"),
+        ("array_join.hirsel", "vm"), ("array_flat.hirsel", "vm"),
+        ("collection_callbacks.hirsel", "vm"), ("collection_scan.hirsel", "vm"), ("sort.hirsel", "vm"), ("replace.hirsel", "vm"),
+        ("array_resize.hirsel", "vm"), ("array_edit.hirsel", "vm"), ("array_bulk.hirsel", "vm"), ("object_iteration.hirsel", "vm"),
+        ("array_from.hirsel", "vm"), ("json_reviver.hirsel", "vm"), ("json_stringify.hirsel", "vm"), ("vm.hirsel", "vm"), ("stdlib.hirsel",
         "vm"), ("js.hirsel", "js")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     compute_exports: Some(["js.evaluate"]),

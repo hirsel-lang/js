@@ -99,26 +99,30 @@ fn wire_string_at(mut vm: Vm, mut writer: WireWriter, id: u32, at: u64) -> Resul
     if let Error(_) = heap.charge(mut vm.h, cost) {
         return Error(MeterLimit)
     }
+    append_json_byte(mut writer.out, byte)
+    push_wire_task(mut vm, mut writer, WriteString(id, at + 1))
+}
+
+fn append_json_byte(mut output: Bytes, byte: u8) {
     match byte {
-        b'"' => list.append(mut writer.out, b"\\\""),
-        b'\\' => list.append(mut writer.out, b"\\\\"),
-        8u8 => list.append(mut writer.out, b"\\b"),
-        9u8 => list.append(mut writer.out, b"\\t"),
-        10u8 => list.append(mut writer.out, b"\\n"),
-        12u8 => list.append(mut writer.out, b"\\f"),
-        13u8 => list.append(mut writer.out, b"\\r"),
+        b'"' => list.append(mut output, b"\\\""),
+        b'\\' => list.append(mut output, b"\\\\"),
+        8u8 => list.append(mut output, b"\\b"),
+        9u8 => list.append(mut output, b"\\t"),
+        10u8 => list.append(mut output, b"\\n"),
+        12u8 => list.append(mut output, b"\\f"),
+        13u8 => list.append(mut output, b"\\r"),
         _ => {
             if byte < 32u8 {
                 let (hi, lo) = std.hex.encode_byte(byte, false)
-                list.append(mut writer.out, b"\\u00")
-                list.push(mut writer.out, hi)
-                list.push(mut writer.out, lo)
+                list.append(mut output, b"\\u00")
+                list.push(mut output, hi)
+                list.push(mut output, lo)
             } else {
-                list.push(mut writer.out, byte)
+                list.push(mut output, byte)
             }
         },
     }
-    push_wire_task(mut vm, mut writer, WriteString(id, at + 1))
 }
 
 fn wire_value(mut vm: Vm, mut writer: WireWriter, value: u64, depth: u32) -> Result[(), WireError] {

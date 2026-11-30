@@ -77,11 +77,16 @@ pkg fn alloc_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
     if list.len(raw) <= 48u64 {
         return intern_bytes(mut a, take raw)
     }
-    let id: u32 = int.narrow(list.len(a.entries))
     let (ascii, u16_len) = measure_wtf8(raw)
-    let h = std.check.xxh3(raw, 0u64, list.len(raw))
+    let hash = std.check.xxh3(raw, 0u64, list.len(raw))
+    alloc_measured(mut a, take raw, ascii, u16_len, hash)
+}
+
+pkg fn alloc_measured(mut a: StrArena, take raw: Bytes, ascii: bool, u16_len: u32, hash: u64) ->
+    u32 {
+    let id: u32 = int.narrow(list.len(a.entries))
     a.bytes_used += list.len(raw) + 32u64
-    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h))
+    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: hash))
     id
 }
 

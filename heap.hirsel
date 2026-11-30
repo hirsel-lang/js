@@ -221,6 +221,8 @@ pkg const SYM_ASYNC_ITERATOR: u32 = 1u32
 
 pkg const SYM_TO_STRING_TAG: u32 = 2u32
 
+pkg const SYM_TO_PRIMITIVE: u32 = 3u32
+
 pkg type JsHeap: send {
     strs: str_js.StrArena,
     shapes: List[Shape],
@@ -264,6 +266,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
     list.push(mut symbols, JsSymbol(desc: string.from("Symbol.iterator")))
     list.push(mut symbols, JsSymbol(desc: string.from("Symbol.asyncIterator")))
     list.push(mut symbols, JsSymbol(desc: string.from("Symbol.toStringTag")))
+    list.push(mut symbols, JsSymbol(desc: string.from("Symbol.toPrimitive")))
     let mut h = JsHeap(
         strs: str_js.new_arena(),
         shapes: take shapes,
@@ -491,6 +494,51 @@ fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> R
 fn shape_storage(entries: u64) -> u64 {
     bytes[Shape] + entries * bytes[ShapeProp] + option.unwrap(charge.map(bytes[u32], bytes[u32],
         entries))
+}
+
+// The JSON parser builds each new object's shape once, in insertion order.
+// Creating a transition for each key would copy a growing shape on each key.
+pkg type JsonObject {
+    props: List[ShapeProp],
+    index: Map[u32, u32],
+    slots: List[u64]
+}
+
+pkg fn json_object() -> JsonObject {
+    JsonObject(props: list.new(), index: map.new(), slots: list.new())
+}
+
+pkg fn json_member(mut h: JsHeap, mut obj: JsonObject, key: u32, value: u64) -> Result[u64,
+    String] {
+    if let Some(slot) = map.get(obj.index, key) {
+        obj.slots[int.widen(slot)] = value
+        return Ok(0)
+    }
+    let count = list.len(obj.slots)
+    let previous = if count == 0 {
+        0u64
+    } else {
+        shape_storage(count)
+    }
+    let cost = shape_storage(count + 1) - previous + bytes[u64]
+    charge(mut h, cost)?
+    let slot: u32 = int.narrow(count)
+    map.insert(mut obj.index, key, slot)
+    list.push(mut obj.props, ShapeProp(key: key, slot: slot, kind: PROP_DATA, enumerable: true))
+    list.push(mut obj.slots, value)
+    Ok(cost)
+}
+
+pkg fn json_object_finish(mut h: JsHeap, oid: u32, take obj: JsonObject) {
+    if list.len(obj.slots) != 0 {
+        let JsonObject(props: take props, index: take index, slots: take slots) = take obj
+        let count: u32 = int.narrow(list.len(slots))
+        let shape: u32 = int.narrow(list.len(h.shapes))
+        list.push(mut h.shapes, Shape(props: take props, index: take index, transitions: map.new(),
+            slot_count: count))
+        h.objs[int.widen(oid)].shape = shape
+        h.objs[int.widen(oid)].slots = take slots
+    }
 }
 
 pkg fn obj_set_data(mut h: JsHeap, obj_id: u32, key: u32, value: u64, enumerable: bool) -> Result[

@@ -1,0 +1,169 @@
+pkg type ReviveFrame: send {
+    holder: u64,
+    key: u64,
+    value: u64,
+    cursor: u64,
+    width: u64,
+    shape: u64
+}
+
+pkg type ReviveWork: send {
+    callback: u64,
+    convert: Option[CoerceWork],
+    input: u64,
+    parsed: bool,
+    stack: List[ReviveFrame],
+    reading: Option[(u64, u64)],
+    reserved: u64
+}
+
+fn push_revive(mut vm: Vm, mut work: ReviveWork, holder: u64, key: u64, value: u64) -> Result[(),
+    u64] {
+    if list.len(work.stack) >= int.widen(vm.cell_limits.depth) {
+        vm.stop = Some(js.limit_error(Depth))
+        return Error(val.UNDEFINED)
+    }
+    if let Error(_) = heap.charge(mut vm.h, bytes[ReviveFrame]) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += bytes[ReviveFrame]
+    let oid: u64 = int.widen(val.unbox_handle(value))
+    let shape: u64 = if val.is_kind(value, val.KIND_OBJ) {
+        int.widen(vm.h.objs[oid].shape)
+    } else {
+        0
+    }
+    let width = if val.is_kind(value, val.KIND_OBJ) {
+        list.len(vm.h.shapes[shape].props)
+    } else if val.is_kind(value, val.KIND_ARR) {
+        list.len(vm.h.arrs[oid].elems)
+    } else {
+        0
+    }
+    list.push(mut work.stack, ReviveFrame(holder: holder, key: key, value: value, cursor: 0,
+        width: width, shape: shape))
+    Ok(())
+}
+
+pkg fn start_revive_work(args: List[u64]) -> ReviveWork {
+    ReviveWork(callback: arg_or(args, 1), convert: Some(coerce_start(arg_or(args, 0), true)),
+        input: val.UNDEFINED, parsed: false, stack: list.new(), reading: None, reserved: 0)
+}
+
+fn parse_step(mut vm: Vm, mut work: ReviveWork) -> Result[CallbackNext, u64] {
+    let size = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.input)))
+    if !admit_native_leaf(mut vm, size)? {
+        return Ok(Continue)
+    }
+    if let Error(_) = heap.charge(mut vm.h, 2 * size) {
+        return Error(val.UNDEFINED)
+    }
+    let text = str_js.to_utf8_string(vm.h.strs, val.unbox_str(work.input))
+    let parsed = json_parse_bytes(mut vm, string.into_bytes(take text), false)
+    vm.h.heap_bytes -= 2 * size
+    let value = match take parsed {
+        Ok(value) => value,
+        Error(take e) => return Err_syntax(mut vm, take e),
+    }
+    if !is_callable(work.callback) {
+        return Ok(Complete(value))
+    }
+    let key = intern_or_throw(mut vm, string.new())?
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(id) => id,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, key, value, true) {
+        return Err_range(mut vm, take e)
+    }
+    push_revive(mut vm, mut work, val.box_obj(val.KIND_OBJ, oid), val.box_str(key), value)?
+    work.parsed = true
+    Ok(Continue)
+}
+
+fn index_key(mut vm: Vm, index: u64) -> Result[u64, u64] {
+    let mut text = string.new()
+    string.push_u64(mut text, index)
+    Ok(val.box_str(intern_or_throw(mut vm, take text)?))
+}
+
+pkg fn revive_step(mut vm: Vm, mut work: ReviveWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    if let Some(take convert) = replace(mut work.convert, None) {
+        let mut cursor = take convert
+        match coerce_step(mut vm, mut cursor, reply)? {
+            Complete(value) => {
+                work.input = to_str_val(mut vm, value)?
+                return Ok(Continue)
+            },
+            take pending => {
+                work.convert = Some(take cursor)
+                return Ok(take pending)
+            },
+        }
+    }
+    if !work.parsed {
+        return parse_step(mut vm, mut work)
+    }
+    if let Some((holder, key)) = work.reading {
+        work.reading = None
+        push_revive(mut vm, mut work, holder, key, option.unwrap(reply))?
+        return Ok(Continue)
+    }
+    if let Some(rv) = reply {
+        let child = option.unwrap(list.pop(mut work.stack))
+        vm.h.heap_bytes -= bytes[ReviveFrame]
+        work.reserved -= bytes[ReviveFrame]
+        if list.len(work.stack) == 0 {
+            return Ok(Complete(rv))
+        }
+        let holder = val.unbox_handle(child.holder)
+        if val.is_kind(child.holder, val.KIND_ARR) {
+            let parent_at = list.len(work.stack) - 1
+            let index = work.stack[parent_at].cursor - 1
+            let aid: u64 = int.widen(holder)
+            if index < list.len(vm.h.arrs[aid].elems) {
+                vm.h.arrs[aid].elems[index] = rv
+            } else if rv != val.UNDEFINED {
+                set_elem(mut vm, child.holder, array_index(index), rv)?
+            }
+        } else {
+            let key = val.unbox_str(child.key)
+            if rv == val.UNDEFINED {
+                let _ = heap.obj_delete(mut vm.h, holder, key)
+            } else if let Error(take e) = heap.obj_set_data(mut vm.h, holder, key, rv, true) {
+                return Err_range(mut vm, take e)
+            }
+        }
+        return Ok(Continue)
+    }
+    let at = list.len(work.stack) - 1
+    let value = work.stack[at].value
+    let cursor = work.stack[at].cursor
+    if cursor == work.stack[at].width {
+        let mut args: List[u64] = list.with_capacity(2)
+        list.push(mut args, work.stack[at].key)
+        list.push(mut args, value)
+        return Ok(Invoke(work.callback, work.stack[at].holder, take args))
+    }
+    work.stack[at].cursor += 1
+    if val.is_kind(value, val.KIND_ARR) {
+        let key = index_key(mut vm, cursor)?
+        let current = get_elem(mut vm, value, array_index(cursor))?
+        push_revive(mut vm, mut work, value, key, current)?
+    } else {
+        let shape = work.stack[at].shape
+        let prop = vm.h.shapes[shape].props[cursor]
+        if prop.enumerable && !heap.key_is_sym(prop.key) {
+            let key = val.box_str(prop.key)
+            match read_prop(mut vm, value, prop.key)? {
+                Value(current) => push_revive(mut vm, mut work, value, key, current)?,
+                Getter(getter) => {
+                    work.reading = Some((value, key))
+                    return Ok(Invoke(getter, value, list.new()))
+                },
+            }
+        }
+    }
+    Ok(Continue)
+}

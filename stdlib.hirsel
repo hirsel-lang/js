@@ -1164,6 +1164,9 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
             if name == "toStringTag" {
                 return Ok(val.box_obj(val.KIND_SYMBOL, heap.SYM_TO_STRING_TAG))
             }
+            if name == "toPrimitive" {
+                return Ok(val.box_obj(val.KIND_SYMBOL, heap.SYM_TO_PRIMITIVE))
+            }
         } else if nname == "Map" {
             if name == "groupBy" {
                 return mk_bound_native(mut vm, B_MAP_GROUP_BY, name, val.UNDEFINED)
@@ -1432,84 +1435,31 @@ pkg fn invoke_native(mut vm: Vm, nid: u32, this_v: u64, take args: List[u64], is
     }
 }
 
+fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]), u64] {
+    let receiver = arg_or(args, 0)
+    if bid == B_FN_APPLY {
+        let source = arg_or(args, 1)
+        let rest: List[u64] = if source == val.UNDEFINED || source == val.NULL {
+            list.new()
+        } else {
+            collect_iterable(mut vm, source)?
+        }
+        return Ok((receiver, take rest))
+    }
+    let size = list.len(args)
+    let rest: List[u64] = if size > 1 {
+        clone(list.slice(args, 1, size))
+    } else {
+        list.new()
+    }
+    Ok((receiver, take rest))
+}
+
 fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new: bool) -> Result[
     u64, u64] {
     let _ = is_new
-    if bid == B_OBJ_KEYS || bid == B_OBJ_VALUES || bid == B_OBJ_ENTRIES {
-        return {
-            let target = arg_or(args, 0u64)
-            let mut out: List[u64] = list.new()
-            if val.is_kind(target, val.KIND_OBJ) {
-                let oid = val.unbox_handle(target)
-                let sh = vm.h.objs[int.widen(oid)].shape
-                let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-                for pr in props {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    if !pr.enumerable || heap.key_is_sym(pr.key) {
-                        continue
-                    }
-                    let kstr = str_js.to_utf8_string(vm.h.strs, pr.key)
-                    if string.byte_len(kstr) > 0u64 && string.as_bytes(kstr)[0u64] == 0u8 {
-                        continue
-                    }
-                    if bid == B_OBJ_KEYS {
-                        list.push(mut out, val.box_str(pr.key))
-                    } else {
-                        let pv = if pr.kind == heap.PROP_ACCESSOR {
-                            let g = vm.h.objs[int.widen(oid)].slots[int.widen(pr.slot)]
-                            if is_callable(g) {
-                                call_value_sync(mut vm, g, target, list.new())?
-                            } else {
-                                val.UNDEFINED
-                            }
-                        } else {
-                            vm.h.objs[int.widen(oid)].slots[int.widen(pr.slot)]
-                        }
-                        if bid == B_OBJ_VALUES {
-                            list.push(mut out, pv)
-                        } else {
-                            let mut pair: List[u64] = list.with_capacity(2u64)
-                            list.push(mut pair, val.box_str(pr.key))
-                            list.push(mut pair, pv)
-                            let paid = match heap.alloc_arr(mut vm.h, take pair) {
-                                Ok(x) => x,
-                                Error(take e) => return Err_range(mut vm, take e)
-                            }
-                            list.push(mut out, val.box_obj(val.KIND_ARR, paid))
-                        }
-                    }
-                }
-            } else if val.is_kind(target, val.KIND_ARR) {
-                let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
-                let mut i: u64 = 0u64
-                while i < list.len(elems) {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    let mut ks = string.new();
-                    string.push_u64(mut ks, i)
-                    let kv = alloc_str_val(mut vm, take ks)?
-                    if bid == B_OBJ_KEYS {
-                        list.push(mut out, kv)
-                    } else if bid == B_OBJ_VALUES {
-                        list.push(mut out, elems[i])
-                    } else {
-                        let mut pair: List[u64] = list.with_capacity(2u64)
-                        list.push(mut pair, kv);
-                        list.push(mut pair, elems[i])
-                        let paid = match heap.alloc_arr(mut vm.h, take pair) {
-                            Ok(x) => x,
-                            Error(take e) => return Err_range(mut vm, take e)
-                        }
-                        list.push(mut out, val.box_obj(val.KIND_ARR, paid))
-                    }
-                    i += 1u64
-                }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
+    if uses_callback_work(bid, recv, args) {
+        return run_callback_now(mut vm, bid, recv, args)
     }
     if bid == B_OBJ_FROM_ENTRIES {
         return {
@@ -1662,6 +1612,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                         av
                     },
                 }
+                if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+                    return Error(val.UNDEFINED)
+                }
                 list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket_v))].elems, it)
                 idx += 1i32
             }
@@ -1676,16 +1629,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_ARR_CTOR {
         return {
-            if list.len(args) == 1u64 && val.is_number(args[0u64]) {
-                let n = val.to_uint32(val.unbox_f64(args[0u64]))
-                let mut elems: List[u64] = list.with_capacity(int.widen(n))
-                list.fill(mut elems, int.widen(n), val.UNDEFINED)
-                let aid = match heap.alloc_arr(mut vm.h, take elems) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                return Ok(val.box_obj(val.KIND_ARR, aid))
-            }
             let aid = match heap.alloc_arr(mut vm.h, take args) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
@@ -1707,305 +1650,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             Ok(val.box_obj(val.KIND_ARR, aid))
         }
     }
-    if bid == B_ARR_FROM {
-        return {
-            let src = arg_or(args, 0u64)
-            let map_fn = arg_or(args, 1u64)
-            let mut items: List[u64] = if val.is_kind(src, val.KIND_OBJ) {
-                // Support array-like `{ length: N }`!
-                let lk = intern_or_throw(mut vm, string.from("length"))?
-                let lv = get_prop_by_key(mut vm, src, heap.key_from_str(lk))?
-                if val.is_number(lv) {
-                    let n = val.to_uint32(val.unbox_f64(lv))
-                    let mut out: List[u64] = list.with_capacity(int.widen(n))
-                    let mut i: u32 = 0u32
-                    while i < n {
-                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                        list.push(mut out, get_elem(mut vm, src, val.box_i32(int.truncate(i)))?)
-                        i += 1u32
-                    }
-                    take out
-                } else {
-                    collect_iterable(mut vm, src)?
-                }
-            } else {
-                collect_iterable(mut vm, src)?
-            }
-            if is_callable(map_fn) {
-                let mut mapped: List[u64] = list.with_capacity(list.len(items))
-                let mut i: u64 = 0u64
-                while i < list.len(items) {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    let mut ca: List[u64] = list.with_capacity(2u64)
-                    list.push(mut ca, items[i]);
-                    list.push(mut ca, val.box_i32(int.narrow(i)))
-                    list.push(mut mapped, call_value_sync(mut vm, map_fn, val.UNDEFINED, take ca)?)
-                    i += 1u64
-                }
-                items = take mapped
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take items) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_ARR_PUSH {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            if let Error(take e) = heap.charge(mut vm.h, list.len(args) * 8u64) {
-                return Err_range(mut vm, take e)
-            }
-            for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut vm.h.arrs[aid].elems, a)
-            }
-            Ok(val.box_i32(int.narrow(list.len(vm.h.arrs[aid].elems))))
-        }
-    }
-    if bid == B_ARR_POP {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            Ok(match list.pop(mut vm.h.arrs[aid].elems) {
-                Some(v) => v,
-                None => val.UNDEFINED
-            })
-        }
-    }
-    if bid == B_ARR_SHIFT {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            if list.len(vm.h.arrs[aid].elems) == 0u64 {
-                return Ok(val.UNDEFINED)
-            }
-            Ok(std.list.remove(mut vm.h.arrs[aid].elems, 0u64))
-        }
-    }
-    if bid == B_ARR_UNSHIFT {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            let mut next: List[u64] = list.with_capacity(list.len(args) + list.len(
-                vm.h.arrs[aid].elems))
-            for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut next, a)
-            }
-            for e in vm.h.arrs[aid].elems {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut next, e)
-            }
-            vm.h.arrs[aid].elems = take next
-            Ok(val.box_i32(int.narrow(list.len(vm.h.arrs[aid].elems))))
-        }
-    }
-    if bid == B_ARR_SLICE {
-        return {
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let len: i64 = int.narrow(list.len(elems))
-            let mut s: i64 = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[0u64])?))
-            } else {
-                0i64
-            }
-            let mut e: i64 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[1u64])?))
-            } else {
-                len
-            }
-            if s < 0i64 {
-                s = order.max(len + s, 0i64)
-            } else {
-                s = order.min(s, len)
-            }
-            if e < 0i64 {
-                e = order.max(len + e, 0i64)
-            } else {
-                e = order.min(e, len)
-            }
-            let mut out: List[u64] = list.new()
-            let mut i = s
-            while i < e {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut out, elems[int.narrow(i)]);
-                i += 1i64
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            let elems: List[u64] = clone(vm.h.arrs[aid].elems)
-            let len: i64 = int.narrow(list.len(elems))
-            let mut s: i64 = if list.len(args) >= 1u64 {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[0u64])?))
-            } else {
-                len
-            }
-            if s < 0i64 {
-                s = order.max(len + s, 0i64)
-            } else {
-                s = order.min(s, len)
-            }
-            let del: i64 = if list.len(args) >= 2u64 {
-                order.max(0i64, order.min(val.widen_i64(val.to_int32(to_number(mut vm,
-                    args[1u64])?)), len - s))
-            } else {
-                len - s
-            }
-            let mut removed: List[u64] = list.new()
-            let mut next: List[u64] = list.new()
-            let mut i: i64 = 0i64
-            while i < s {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut next, elems[int.narrow(i)]);
-                i += 1i64
-            }
-            let mut k: u64 = 2u64
-            while k < list.len(args) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut next, args[k]);
-                k += 1u64
-            }
-            while i < s + del {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut removed, elems[int.narrow(i)]);
-                i += 1i64
-            }
-            while i < len {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut next, elems[int.narrow(i)]);
-                i += 1i64
-            }
-            if bid == B_ARR_TO_SPLICED {
-                let naid = match heap.alloc_arr(mut vm.h, take next) {
-                    Ok(x) => x,
-                    Error(take er) => return Err_range(mut vm, take er)
-                }
-                return Ok(val.box_obj(val.KIND_ARR, naid))
-            }
-            vm.h.arrs[aid].elems = take next
-            let raid = match heap.alloc_arr(mut vm.h, take removed) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, raid))
-        }
-    }
-    if bid == B_ARR_CONCAT {
-        return {
-            let mut out: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if val.is_kind(a, val.KIND_ARR) {
-                    for e in vm.h.arrs[int.widen(val.unbox_handle(a))].elems {
-                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                        list.push(mut out, e)
-                    }
-                } else {
-                    list.push(mut out, a)
-                }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_ARR_JOIN {
-        return {
-            let sep = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                to_string_native(mut vm, args[0u64])?
-            } else {
-                string.from(",")
-            }
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let mut out = string.new()
-            let mut i: u64 = 0u64
-            while i < list.len(elems) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if i > 0u64 {
-                    string.push(mut out, sep)
-                }
-                let ev = elems[i]
-                if ev != val.NULL && ev != val.UNDEFINED && ev != val.HOLE {
-                    string.push(mut out, to_string_native(mut vm, ev)?)
-                }
-                i += 1u64
-            }
-            alloc_str_val(mut vm, take out)
-        }
-    }
-    if bid == B_ARR_INDEX_OF || bid == B_ARR_INCLUDES {
-        return {
-            let needle = arg_or(args, 0u64)
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let len: i64 = int.narrow(list.len(elems))
-            let mut i: i64 = if list.len(args) >= 2u64 {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[1u64])?))
-            } else {
-                0i64
-            }
-            if i < 0i64 {
-                i = order.max(len + i, 0i64)
-            }
-            while i < len {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let eq = if bid == B_ARR_INCLUDES {
-                    same_value_zero(vm, elems[int.narrow(i)], needle)
-                } else {
-                    strict_eq(vm, elems[int.narrow(i)], needle)
-                }
-                if eq {
-                    return Ok(if bid == B_ARR_INCLUDES {
-                        val.TRUE
-                    } else {
-                        val.box_i32(int.narrow(i))
-                    })
-                }
-                i += 1i64
-            }
-            Ok(if bid == B_ARR_INCLUDES {
-                val.FALSE
-            } else {
-                val.box_i32(-1i32)
-            })
-        }
-    }
-    if bid == B_ARR_LAST_INDEX_OF {
-        return {
-            let needle = arg_or(args, 0u64)
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let len: i64 = int.narrow(list.len(elems))
-            if len == 0i64 {
-                return Ok(val.box_i32(-1i32))
-            }
-            let mut i: i64 = if list.len(args) >= 2u64 {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[1u64])?))
-            } else {
-                len - 1i64
-            }
-            if i < 0i64 {
-                i = len + i
-            } else if i >= len {
-                i = len - 1i64
-            }
-            while i >= 0i64 {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if strict_eq(vm, elems[int.narrow(i)], needle) {
-                    return Ok(val.box_i32(int.narrow(i)))
-                }
-                i -= 1i64
-            }
-            Ok(val.box_i32(-1i32))
-        }
-    }
     if bid == B_ARR_AT {
         return {
             let aid: u64 = int.widen(val.unbox_handle(recv))
@@ -2018,145 +1662,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 return Ok(val.UNDEFINED)
             }
             Ok(vm.h.arrs[aid].elems[int.narrow(i)])
-        }
-    }
-    if bid == B_ARR_WITH {
-        return {
-            let mut elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let len: i64 = int.narrow(list.len(elems))
-            let mut i: i64 = val.widen_i64(val.to_int32(to_number(mut vm, arg_or(args, 0u64))?))
-            if i < 0i64 {
-                i = len + i
-            }
-            if i < 0i64 || i >= len {
-                return Err_range(mut vm, string.from("Invalid index"))
-            }
-            elems[int.narrow(i)] = arg_or(args, 1u64)
-            let aid = match heap.alloc_arr(mut vm.h, take elems) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_ARR_REVERSE || bid == B_ARR_TO_REVERSED {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            let mut out: List[u64] = clone(vm.h.arrs[aid].elems)
-            std.list.reverse(mut out)
-            if bid == B_ARR_TO_REVERSED {
-                let naid = match heap.alloc_arr(mut vm.h, take out) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                return Ok(val.box_obj(val.KIND_ARR, naid))
-            }
-            vm.h.arrs[aid].elems = take out
-            Ok(recv)
-        }
-    }
-    if bid == B_ARR_FILL {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            let fv = arg_or(args, 0u64)
-            let len: i64 = int.narrow(list.len(vm.h.arrs[aid].elems))
-            let mut s: i64 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[1u64])?))
-            } else {
-                0i64
-            }
-            let mut e: i64 = if list.len(args) >= 3u64 && args[2u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[2u64])?))
-            } else {
-                len
-            }
-            if s < 0i64 {
-                s = order.max(len + s, 0i64)
-            } else {
-                s = order.min(s, len)
-            }
-            if e < 0i64 {
-                e = order.max(len + e, 0i64)
-            } else {
-                e = order.min(e, len)
-            }
-            let mut i = s
-            while i < e {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                vm.h.arrs[aid].elems[int.narrow(i)] = fv;
-                i += 1i64
-            }
-            Ok(recv)
-        }
-    }
-    if bid == B_ARR_SORT || bid == B_ARR_TO_SORTED {
-        return {
-            let aid: u64 = int.widen(val.unbox_handle(recv))
-            let cmp_fn = arg_or(args, 0u64)
-            let mut elems: List[u64] = clone(vm.h.arrs[aid].elems)
-            // Stable merge sort in pure Hirsel (supports JS comparator callbacks cleanly!)
-            let sorted = merge_sort_js(mut vm, take elems, cmp_fn)?
-            elems = take sorted
-            if bid == B_ARR_TO_SORTED {
-                let naid = match heap.alloc_arr(mut vm.h, take elems) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                return Ok(val.box_obj(val.KIND_ARR, naid))
-            }
-            vm.h.arrs[aid].elems = take elems
-            Ok(recv)
-        }
-    }
-    if bid == B_ARR_FLAT {
-        return {
-            let depth: i32 = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                val.to_int32(to_number(mut vm, args[0u64])?)
-            } else {
-                1i32
-            }
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let mut out: List[u64] = list.new()
-            flatten_into(vm, elems, depth, mut out)
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if is_array_callback(bid) {
-        return run_array_now(mut vm, bid, recv, args)
-    }
-    if bid == B_ARR_ENTRIES || bid == B_ARR_KEYS || bid == B_ARR_VALUES {
-        return {
-            let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-            let mut out: List[u64] = list.with_capacity(list.len(elems))
-            let mut i: u64 = 0u64
-            while i < list.len(elems) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if bid == B_ARR_KEYS {
-                    list.push(mut out, val.box_i32(int.narrow(i)))
-                } else if bid == B_ARR_VALUES {
-                    list.push(mut out, elems[i])
-                } else {
-                    let mut p: List[u64] = list.with_capacity(2u64)
-                    list.push(mut p, val.box_i32(int.narrow(i)));
-                    list.push(mut p, elems[i])
-                    let paid = match heap.alloc_arr(mut vm.h, take p) {
-                        Ok(x) => x,
-                        Error(take e) => return Err_range(mut vm, take e)
-                    }
-                    list.push(mut out, val.box_obj(val.KIND_ARR, paid))
-                }
-                i += 1u64
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-            // ---- String ----
         }
     }
     if bid == B_STR_CTOR {
@@ -2394,9 +1899,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             alloc_str_val(mut vm, std.string.to_lower(s))
         }
     }
-    if bid == B_STR_REPEAT {
-        return repeat_now(mut vm, recv, args)
-    }
     if bid == B_STR_PAD_START || bid == B_STR_PAD_END {
         return {
             let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
@@ -2442,43 +1944,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let mut out: List[u64] = list.new()
             if sep_v == val.UNDEFINED {
                 list.push(mut out, recv)
-            } else if val.is_kind(sep_v, val.KIND_REGEX) {
-                let rid: u64 = int.widen(val.unbox_handle(sep_v))
-                let raw = string.as_bytes(s)
-                let mut pos: u64 = 0u64
-                loop {
-                    let mut fuel = vm.fuel
-                    let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, pos, mut fuel)
-                    vm.fuel = fuel
-                    match res {
-                        Error(take e) => return Err_range(mut vm, take e),
-                        Ok(None) => {
-                            let tail: Bytes = clone(list.slice(raw, pos, list.len(raw)))
-                            let sid = match heap.alloc_str_bytes(mut vm.h, take tail) {
-                                Ok(x) => x,
-                                Error(take er) => return Err_range(mut vm, take er)
-                            }
-                            list.push(mut out, val.box_str(sid))
-                            break
-                        },
-                        Ok(Some(m)) => {
-                            let piece: Bytes = clone(list.slice(raw, pos, m.full.start))
-                            let sid = match heap.alloc_str_bytes(mut vm.h, take piece) {
-                                Ok(x) => x,
-                                Error(take er) => return Err_range(mut vm, take er)
-                            }
-                            list.push(mut out, val.box_str(sid))
-                            if m.full.end == pos {
-                                if pos >= list.len(raw) {
-                                    break
-                                }
-                                pos += 1u64
-                            } else {
-                                pos = m.full.end
-                            }
-                        },
-                    }
-                }
             } else {
                 let sep = to_string_native(mut vm, sep_v)?
                 if string.byte_len(sep) == 0u64 {
@@ -2499,206 +1964,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                         at = next
                     }
                 }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let pat_v = arg_or(args, 0u64)
-            let rep_v = arg_or(args, 1u64)
-            if val.is_kind(pat_v, val.KIND_REGEX) {
-                let rid: u64 = int.widen(val.unbox_handle(pat_v))
-                let is_global = re_js.flags_of(vm.h.regexes[rid].compiled).global || bid ==
-                    B_STR_REPLACE_ALL
-                let raw = string.as_bytes(s)
-                let mut out: Bytes = list.new()
-                let mut pos: u64 = 0u64
-                loop {
-                    let mut fuel = vm.fuel
-                    let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, pos, mut fuel)
-                    vm.fuel = fuel
-                    match res {
-                        Error(take e) => return Err_range(mut vm, take e),
-                        Ok(None) => {
-                            list.append(mut out, list.slice(raw, pos, list.len(raw)))
-                            break
-                        },
-                        Ok(Some(m)) => {
-                            list.append(mut out, list.slice(raw, pos, m.full.start))
-                            let mtext = result.unwrap(string.from_utf8(clone(list.slice(raw,
-                                m.full.start, m.full.end))))
-                            let rep_str = if is_callable(rep_v) {
-                                let mut ca: List[u64] = list.new()
-                                list.push(mut ca, alloc_str_val(mut vm, take mtext)?)
-                                for gopt in m.groups {
-                                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                                    match gopt {
-                                        Some(gsp) => {
-                                            let gt = result.unwrap(string.from_utf8(clone(
-                                                list.slice(raw, gsp.start, gsp.end))))
-                                            list.push(mut ca, alloc_str_val(mut vm, take gt)?)
-                                        },
-                                        None => list.push(mut ca, val.UNDEFINED),
-                                    }
-                                }
-                                list.push(mut ca, val.box_i32(int.narrow(m.full.start)))
-                                list.push(mut ca, recv)
-                                let cv = call_value_sync(mut vm, rep_v, val.UNDEFINED, take ca)?
-                                to_string_native(mut vm, cv)?
-                            } else {
-                                let tpl = to_string_native(mut vm, rep_v)?
-                                expand_regex_replacement(tpl, raw, m)
-                            }
-                            list.append(mut out, string.as_bytes(rep_str))
-                            if !is_global {
-                                list.append(mut out, list.slice(raw, m.full.end, list.len(raw)))
-                                break
-                            }
-                            if m.full.end == pos {
-                                if pos >= list.len(raw) {
-                                    break
-                                }
-                                list.push(mut out, raw[pos])
-                                pos += 1u64
-                            } else {
-                                pos = m.full.end
-                            }
-                        },
-                    }
-                }
-                let sid = match heap.alloc_str_bytes(mut vm.h, take out) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                return Ok(val.box_str(sid))
-            }
-            let pat = to_string_native(mut vm, pat_v)?
-            let rep = if is_callable(rep_v) {
-                let mut ca: List[u64] = list.new()
-                list.push(mut ca, alloc_str_val(mut vm, clone(pat))?)
-                let cv = call_value_sync(mut vm, rep_v, val.UNDEFINED, take ca)?
-                to_string_native(mut vm, cv)?
-            } else {
-                to_string_native(mut vm, rep_v)?
-            }
-            if bid == B_STR_REPLACE_ALL {
-                return alloc_str_val(mut vm, std.string.replace(s, pat, rep))
-            }
-            match std.string.find(s, 0u64, pat) {
-                None => Ok(recv),
-                Some(idx) => {
-                    let raw = string.as_bytes(s)
-                    let mut out: Bytes = list.new()
-                    list.append(mut out, list.slice(raw, 0u64, idx))
-                    list.append(mut out, string.as_bytes(rep))
-                    list.append(mut out, list.slice(raw, idx + string.byte_len(pat), list.len(raw)))
-                    let sid = match heap.alloc_str_bytes(mut vm.h, take out) {
-                        Ok(x) => x,
-                        Error(take e) => return Err_range(mut vm, take e)
-                    }
-                    Ok(val.box_str(sid))
-                },
-            }
-        }
-    }
-    if bid == B_STR_MATCH || bid == B_STR_MATCH_ALL || bid == B_STR_SEARCH {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let pv = arg_or(args, 0u64)
-            let rv = if val.is_kind(pv, val.KIND_REGEX) {
-                pv
-            } else {
-                let pstr = to_string_native(mut vm, pv)?
-                let comp = match re_js.compile(pstr, string.new()) {
-                    Ok(take c) => take c,
-                    Error(take e) => return Err_syntax(mut vm, take e)
-                }
-                let rid = match heap.alloc_regex(mut vm.h, take comp) {
-                    Ok(x) => x,
-                    Error(take e) => return Err_range(mut vm, take e)
-                }
-                val.box_obj(val.KIND_REGEX, rid)
-            }
-            let rid: u64 = int.widen(val.unbox_handle(rv))
-            if bid == B_STR_SEARCH {
-                let mut fuel = vm.fuel
-                let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, 0u64, mut fuel)
-                vm.fuel = fuel
-                return match res {
-                    Error(take e) => Err_range(mut vm, take e),
-                    Ok(None) => Ok(val.box_i32(-1i32)),
-                    Ok(Some(m)) => Ok(val.box_i32(int.narrow(m.full.start))),
-                }
-            }
-            let is_g = re_js.flags_of(vm.h.regexes[rid].compiled).global || bid == B_STR_MATCH_ALL
-            if !is_g {
-                return exec_regex_into_array(mut vm, rid, s, 0u64, false)
-            }
-            let raw = string.as_bytes(s)
-            let mut out: List[u64] = list.new()
-            let mut pos: u64 = 0u64
-            loop {
-                let mut fuel = vm.fuel
-                let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, pos, mut fuel)
-                vm.fuel = fuel
-                match res {
-                    Error(take e) => return Err_range(mut vm, take e),
-                    Ok(None) => break,
-                    Ok(Some(m)) => {
-                        if bid == B_STR_MATCH_ALL {
-                            let mut entry: List[u64] = list.new()
-                            let ftxt: Bytes = clone(list.slice(raw, m.full.start, m.full.end))
-                            let fsid = match heap.alloc_str_bytes(mut vm.h, take ftxt) {
-                                Ok(x) => x,
-                                Error(take er) => return Err_range(mut vm, take er)
-                            }
-                            list.push(mut entry, val.box_str(fsid))
-                            for gopt in m.groups {
-                                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                                match gopt {
-                                    Some(gsp) => {
-                                        let gtxt: Bytes = clone(list.slice(raw, gsp.start, gsp.end))
-                                        let gsid = match heap.alloc_str_bytes(mut vm.h, take gtxt) {
-                                            Ok(x) => x,
-                                            Error(take er) => return Err_range(mut vm, take er)
-                                        }
-                                        list.push(mut entry, val.box_str(gsid))
-                                    },
-                                    None => list.push(mut entry, val.UNDEFINED),
-                                }
-                            }
-                            let eaid = match heap.alloc_arr(mut vm.h, take entry) {
-                                Ok(x) => x,
-                                Error(take er) => return Err_range(mut vm, take er)
-                            }
-                            list.push(mut out, val.box_obj(val.KIND_ARR, eaid))
-                        } else {
-                            let ftxt: Bytes = clone(list.slice(raw, m.full.start, m.full.end))
-                            let fsid = match heap.alloc_str_bytes(mut vm.h, take ftxt) {
-                                Ok(x) => x,
-                                Error(take er) => return Err_range(mut vm, take er)
-                            }
-                            list.push(mut out, val.box_str(fsid))
-                        }
-                        if m.full.end == pos {
-                            if pos >= list.len(raw) {
-                                break
-                            };
-                            pos += 1u64
-                        } else {
-                            pos = m.full.end
-                        }
-                    },
-                }
-            }
-            if bid == B_STR_MATCH && list.len(out) == 0u64 {
-                return Ok(val.NULL)
             }
             let aid = match heap.alloc_arr(mut vm.h, take out) {
                 Ok(x) => x,
@@ -3232,40 +2497,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- JSON ----
         }
     }
-    if bid == B_JSON_PARSE {
-        return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            match json_parse_bytes(mut vm, string.into_bytes(take s), false) {
-                Ok(v) => Ok(v),
-                Error(take e) => Err_syntax(mut vm, take e),
-            }
-        }
-    }
-    if bid == B_JSON_STRINGIFY {
-        return {
-            let v = arg_or(args, 0u64)
-            let space_v = arg_or(args, 2u64)
-            let indent = if val.is_number(space_v) {
-                let n = order.min(val.to_uint32(val.unbox_f64(space_v)), 10u32)
-                std.string.repeat(string.from(" "), int.widen(n))
-            } else if val.is_str(space_v) {
-                str_js.to_utf8_string(vm.h.strs, val.unbox_str(space_v))
-            } else {
-                string.new()
-            }
-            match json_stringify_val(mut vm, v, false, indent)? {
-                Some(take bs) => {
-                    let sid = match heap.alloc_str_bytes(mut vm.h, take bs) {
-                        Ok(x) => x,
-                        Error(take e) => return Err_range(mut vm, take e)
-                    }
-                    Ok(val.box_str(sid))
-                },
-                None => Ok(val.UNDEFINED),
-            }
-            // ---- Map ----
-        }
-    }
     if bid == B_MAP_CTOR {
         return {
             let mid = match heap.alloc_map(mut vm.h) {
@@ -3285,112 +2516,11 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             Ok(mv)
         }
     }
-    if bid == B_MAP_GET {
-        return {
-            let mid: u64 = int.widen(val.unbox_handle(recv))
-            let k = arg_or(args, 0u64)
-            for e in vm.h.maps[mid].entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if e.present && same_value_zero(vm, e.key, k) {
-                    return Ok(e.value)
-                }
-            }
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_MAP_SET {
-        return {
-            map_set_impl(mut vm, val.unbox_handle(recv), arg_or(args, 0u64), arg_or(args, 1u64))?
-            Ok(recv)
-        }
-    }
-    if bid == B_MAP_HAS {
-        return {
-            let mid: u64 = int.widen(val.unbox_handle(recv))
-            let k = arg_or(args, 0u64)
-            for e in vm.h.maps[mid].entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if e.present && same_value_zero(vm, e.key, k) {
-                    return Ok(val.TRUE)
-                }
-            }
-            Ok(val.FALSE)
-        }
-    }
-    if bid == B_MAP_DELETE {
-        return {
-            let mid: u64 = int.widen(val.unbox_handle(recv))
-            let k = arg_or(args, 0u64)
-            let mut i: u64 = 0u64
-            while i < list.len(vm.h.maps[mid].entries) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let e = vm.h.maps[mid].entries[i]
-                if e.present && same_value_zero(vm, e.key, k) {
-                    vm.h.maps[mid].entries[i].present = false
-                    vm.h.maps[mid].size -= 1u32
-                    return Ok(val.TRUE)
-                }
-                i += 1u64
-            }
-            Ok(val.FALSE)
-        }
-    }
     if bid == B_MAP_CLEAR {
         return {
             let mid: u64 = int.widen(val.unbox_handle(recv))
             vm.h.maps[mid].entries = list.new()
             vm.h.maps[mid].size = 0u32
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_MAP_KEYS || bid == B_MAP_VALUES || bid == B_MAP_ENTRIES {
-        return {
-            let entries: List[heap.MapEntry] = clone(vm.h.maps[int.widen(val.unbox_handle(
-                recv))].entries)
-            let mut out: List[u64] = list.new()
-            for e in entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if !e.present {
-                    continue
-                }
-                if bid == B_MAP_KEYS {
-                    list.push(mut out, e.key)
-                } else if bid == B_MAP_VALUES {
-                    list.push(mut out, e.value)
-                } else {
-                    let mut p: List[u64] = list.with_capacity(2u64)
-                    list.push(mut p, e.key);
-                    list.push(mut p, e.value)
-                    let paid = match heap.alloc_arr(mut vm.h, take p) {
-                        Ok(x) => x,
-                        Error(take er) => return Err_range(mut vm, take er)
-                    }
-                    list.push(mut out, val.box_obj(val.KIND_ARR, paid))
-                }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_MAP_FOR_EACH {
-        return {
-            let cb = arg_or(args, 0u64)
-            let entries: List[heap.MapEntry] = clone(vm.h.maps[int.widen(val.unbox_handle(
-                recv))].entries)
-            for e in entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if !e.present {
-                    continue
-                }
-                let mut ca: List[u64] = list.with_capacity(3u64)
-                list.push(mut ca, e.value);
-                list.push(mut ca, e.key);
-                list.push(mut ca, recv)
-                let _ = call_value_sync(mut vm, cb, arg_or(args, 1u64), take ca)?
-            }
             Ok(val.UNDEFINED)
         }
     }
@@ -3425,6 +2555,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                     bucket_v = val.box_obj(val.KIND_ARR, aid)
                     map_set_impl(mut vm, mid, kv, bucket_v)?
                 }
+                if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+                    return Error(val.UNDEFINED)
+                }
                 list.push(mut vm.h.arrs[int.widen(val.unbox_handle(bucket_v))].elems, it)
                 idx += 1i32
             }
@@ -3448,91 +2581,11 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             Ok(val.box_obj(val.KIND_SET, sid))
         }
     }
-    if bid == B_SET_ADD {
-        return {
-            {
-                set_add_impl(mut vm, val.unbox_handle(recv), arg_or(args, 0u64))?;
-                Ok(recv)
-            }
-        }
-    }
-    if bid == B_SET_HAS {
-        return {
-            Ok(val.box_bool(set_has_impl(vm, val.unbox_handle(recv), arg_or(args, 0u64))))
-        }
-    }
-    if bid == B_SET_DELETE {
-        return {
-            let sid: u64 = int.widen(val.unbox_handle(recv))
-            let k = arg_or(args, 0u64)
-            let mut i: u64 = 0u64
-            while i < list.len(vm.h.sets[sid].entries) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                let e = vm.h.sets[sid].entries[i]
-                if e.present && same_value_zero(vm, e.key, k) {
-                    vm.h.sets[sid].entries[i].present = false
-                    vm.h.sets[sid].size -= 1u32
-                    return Ok(val.TRUE)
-                }
-                i += 1u64
-            }
-            Ok(val.FALSE)
-        }
-    }
     if bid == B_SET_CLEAR {
         return {
             let sid: u64 = int.widen(val.unbox_handle(recv))
             vm.h.sets[sid].entries = list.new()
             vm.h.sets[sid].size = 0u32
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_SET_VALUES || bid == B_SET_ENTRIES {
-        return {
-            let entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
-                recv))].entries)
-            let mut out: List[u64] = list.new()
-            for e in entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if !e.present {
-                    continue
-                }
-                if bid == B_SET_VALUES {
-                    list.push(mut out, e.key)
-                } else {
-                    let mut p: List[u64] = list.with_capacity(2u64)
-                    list.push(mut p, e.key);
-                    list.push(mut p, e.key)
-                    let paid = match heap.alloc_arr(mut vm.h, take p) {
-                        Ok(x) => x,
-                        Error(take er) => return Err_range(mut vm, take er)
-                    }
-                    list.push(mut out, val.box_obj(val.KIND_ARR, paid))
-                }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        }
-    }
-    if bid == B_SET_FOR_EACH {
-        return {
-            let cb = arg_or(args, 0u64)
-            let entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
-                recv))].entries)
-            for e in entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                if !e.present {
-                    continue
-                }
-                let mut ca: List[u64] = list.with_capacity(3u64)
-                list.push(mut ca, e.key);
-                list.push(mut ca, e.key);
-                list.push(mut ca, recv)
-                let _ = call_value_sync(mut vm, cb, arg_or(args, 1u64), take ca)?
-            }
             Ok(val.UNDEFINED)
         }
     }
@@ -3805,50 +2858,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 Error(take e) => return Err_range(mut vm, take e)
             }
             Ok(val.box_obj(val.KIND_REGEX, rid))
-        }
-    }
-    if bid == B_RE_TEST {
-        return {
-            let rid: u64 = int.widen(val.unbox_handle(recv))
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let fl = re_js.flags_of(vm.h.regexes[rid].compiled)
-            let start_pos: u64 = if fl.global || fl.sticky {
-                int.widen(vm.h.regexes[rid].last_index)
-            } else {
-                0u64
-            }
-            let mut fuel = vm.fuel
-            let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, start_pos, mut fuel)
-            vm.fuel = fuel
-            match res {
-                Error(take e) => Err_range(mut vm, take e),
-                Ok(None) => {
-                    if fl.global || fl.sticky {
-                        vm.h.regexes[rid].last_index = 0u32
-                    }
-                    Ok(val.FALSE)
-                },
-                Ok(Some(m)) => {
-                    if fl.global || fl.sticky {
-                        vm.h.regexes[rid].last_index = int.narrow(m.full.end)
-                    }
-                    Ok(val.TRUE)
-                },
-            }
-        }
-    }
-    if bid == B_RE_EXEC {
-        return {
-            let rid: u64 = int.widen(val.unbox_handle(recv))
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let fl = re_js.flags_of(vm.h.regexes[rid].compiled)
-            let start_pos: u64 = if fl.global || fl.sticky {
-                int.widen(vm.h.regexes[rid].last_index)
-            } else {
-                0u64
-            }
-            exec_regex_into_array(mut vm, rid, s, start_pos, fl.global || fl.sticky)
-            // ---- Date (logical store clock, ISO-8601, fixed en-US/UTC) ----
         }
     }
     if bid == B_DATE_NOW {
@@ -4229,30 +3238,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             // ---- Function.prototype.call / apply / bind ----
         }
     }
-    if bid == B_FN_CALL {
-        return {
-            let tv = arg_or(args, 0u64)
-            let mut rest: List[u64] = list.new()
-            let mut i: u64 = 1u64
-            while i < list.len(args) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                list.push(mut rest, args[i]);
-                i += 1u64
-            }
-            call_value_sync(mut vm, recv, tv, take rest)
-        }
-    }
-    if bid == B_FN_APPLY {
-        return {
-            let tv = arg_or(args, 0u64)
-            let rest = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED && args[1u64] !=
-                val.NULL {
-                collect_iterable(mut vm, args[1u64])?
-            } else {
-                list.new()
-            }
-            call_value_sync(mut vm, recv, tv, take rest)
-        }
+    if bid == B_FN_CALL || bid == B_FN_APPLY {
+        let (receiver, forwarded) = forward_call(mut vm, bid, args)?
+        return call_value_sync(mut vm, recv, receiver, take forwarded)
     }
     if bid == B_FN_BIND {
         return {
@@ -4344,152 +3332,6 @@ fn set_add_impl(mut vm: Vm, sid: u32, k: u64) -> Result[(), u64] {
     list.push(mut vm.h.sets[idx].entries, heap.MapEntry(present: true, key: k, value: val.TRUE))
     vm.h.sets[idx].size += 1u32
     Ok(())
-}
-
-fn flatten_into(vm: Vm, elems: List[u64], depth: i32, mut out: List[u64]) {
-    for el in elems {
-        if depth > 0i32 && val.is_kind(el, val.KIND_ARR) {
-            let sub: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(el))].elems)
-            flatten_into(vm, sub, depth - 1i32, mut out)
-        } else {
-            list.push(mut out, el)
-        }
-    }
-}
-
-fn merge_sort_js(mut vm: Vm, take xs: List[u64], cmp_fn: u64) -> Result[List[u64], u64] {
-    let n = list.len(xs)
-    if n <= 1u64 {
-        return Ok(take xs)
-    }
-    let mid = n / 2u64
-    let left = merge_sort_js(mut vm, clone(list.slice(xs, 0u64, mid)), cmp_fn)?
-    let right = merge_sort_js(mut vm, clone(list.slice(xs, mid, n)), cmp_fn)?
-    let mut out: List[u64] = list.with_capacity(n)
-    let mut i: u64 = 0u64
-    let mut j: u64 = 0u64
-    while i < list.len(left) && j < list.len(right) {
-        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-        let ord = if is_callable(cmp_fn) {
-            let mut ca: List[u64] = list.with_capacity(2u64)
-            list.push(mut ca, left[i]);
-            list.push(mut ca, right[j])
-            let cv = call_value_sync(mut vm, cmp_fn, val.UNDEFINED, take ca)?
-            let f = to_number(mut vm, cv)?
-            if float.lt(f, 0.0) {
-                -1i32
-            } else if float.gt(f, 0.0) {
-                1i32
-            } else {
-                0i32
-            }
-        } else {
-            let sa = val.unbox_str(to_str_val(mut vm, left[i])?)
-            let sb = val.unbox_str(to_str_val(mut vm, right[j])?)
-            str_js.cmp(vm.h.strs, sa, sb)
-        }
-        if ord <= 0i32 {
-            list.push(mut out, left[i]);
-            i += 1u64
-        } else {
-            list.push(mut out, right[j]);
-            j += 1u64
-        }
-    }
-    while i < list.len(left) {
-        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-        list.push(mut out, left[i]);
-        i += 1u64
-    }
-    while j < list.len(right) {
-        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-        list.push(mut out, right[j]);
-        j += 1u64
-    }
-    Ok(take out)
-}
-
-fn expand_regex_replacement(tpl: String, raw: Bytes, m: re_js.ExecResult) -> String {
-    let tb = string.as_bytes(tpl)
-    let n = list.len(tb)
-    let mut out: Bytes = list.with_capacity(n)
-    let mut i: u64 = 0u64
-    while i < n {
-        if tb[i] == b'$' && i + 1u64 < n {
-            let nxt = tb[i + 1u64]
-            if nxt == b'$' {
-                list.push(mut out, b'$');
-                i += 2u64;
-                continue
-            }
-            if nxt == b'&' {
-                list.append(mut out, list.slice(raw, m.full.start, m.full.end));
-                i += 2u64;
-                continue
-            }
-            if nxt >= b'1' && nxt <= b'9' {
-                let gidx: u64 = int.widen(nxt - b'1')
-                if gidx < list.len(m.groups) {
-                    if let Some(sp) = m.groups[gidx] {
-                        list.append(mut out, list.slice(raw, sp.start, sp.end))
-                    }
-                }
-                i += 2u64;
-                continue
-            }
-        }
-        list.push(mut out, tb[i])
-        i += 1u64
-    }
-    result.unwrap(string.from_utf8(take out))
-}
-
-fn exec_regex_into_array(mut vm: Vm, rid: u64, s: String, start_pos: u64, update_last: bool) ->
-    Result[u64, u64] {
-    let mut fuel = vm.fuel
-    let res = re_js.exec(mut vm.h.regexes[rid].compiled, s, start_pos, mut fuel)
-    vm.fuel = fuel
-    match res {
-        Error(take e) => Err_range(mut vm, take e),
-        Ok(None) => {
-            if update_last {
-                vm.h.regexes[rid].last_index = 0u32
-            }
-            Ok(val.NULL)
-        },
-        Ok(Some(m)) => {
-            if update_last {
-                vm.h.regexes[rid].last_index = int.narrow(m.full.end)
-            }
-            let raw = string.as_bytes(s)
-            let mut out: List[u64] = list.with_capacity(list.len(m.groups) + 1u64)
-            let ftxt: Bytes = clone(list.slice(raw, m.full.start, m.full.end))
-            let fsid = match heap.alloc_str_bytes(mut vm.h, take ftxt) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            list.push(mut out, val.box_str(fsid))
-            for gopt in m.groups {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                match gopt {
-                    Some(gsp) => {
-                        let gtxt: Bytes = clone(list.slice(raw, gsp.start, gsp.end))
-                        let gsid = match heap.alloc_str_bytes(mut vm.h, take gtxt) {
-                            Ok(x) => x,
-                            Error(take er) => return Err_range(mut vm, take er)
-                        }
-                        list.push(mut out, val.box_str(gsid))
-                    },
-                    None => list.push(mut out, val.UNDEFINED),
-                }
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_ARR, aid))
-        },
-    }
 }
 
 fn format_en_us_number(s: String) -> String {

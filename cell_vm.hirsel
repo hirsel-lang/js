@@ -155,7 +155,7 @@ fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64
         } else {
             let formatted = if val.is_number(value) || val.is_bool(value) || value ==
                 val.UNDEFINED || value == val.NULL {
-                format_log_arg(mut vm, value)
+                to_string_native(mut vm, value)?
             } else if val.is_kind(value, val.KIND_ARR) {
                 string.from("[object Array]")
             } else if is_callable(value) {
@@ -268,6 +268,7 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
     }
     vm.slice_base = vm.fuel
     vm.slice_quantum = int.widen(quantum)
+    vm.slice_deferred = false
     if !root_settled(vm) && list.len(vm.frames) != 0 {
         if let Error(exc) = run_until_depth(mut vm, 0, true) {
             reject_promise(mut vm, vm.root_prom, exc)
@@ -361,7 +362,7 @@ pkg fn deliver(mut vm: Vm, id: u64, take reply: js.CellReply, now_ms: u64) -> Re
                         if !valid {
                             return Error(InvalidReply)
                         }
-                        match json_parse_bytes(mut vm, data, true) {
+                        match json_parse_bytes(mut vm, take data, true) {
                             Ok(v) => resolve_promise(mut vm, pid, v),
                             Error(_) => {
                                 if !engine_stopped(vm) {

@@ -1,0 +1,47 @@
+// Finish a charged string without scanning the entire output at publication.
+pkg type StringFinishWork: send {
+    raw: Bytes,
+    at: u64,
+    ascii: bool,
+    units: u32,
+    hash: std.check.Xxh3
+}
+
+fn finish_native_string(take raw: Bytes, mut reserved: u64) -> CallbackNext {
+    reserved -= list.len(raw)
+    PublishString(StringFinishWork(raw: take raw, at: 0, ascii: true, units: 0,
+        hash: std.check.start()))
+}
+
+fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[CallbackNext, u64] {
+    let size = list.len(work.raw)
+    if size <= 48 {
+        let raw = replace(mut work.raw, list.new())
+        vm.h.heap_bytes -= size
+        return match heap.alloc_str_bytes(mut vm.h, take raw) {
+            Ok(id) => Ok(Complete(val.box_str(id))),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    }
+    if work.at == size {
+        if let Error(_) = heap.charge(mut vm.h, 32) {
+            return Error(val.UNDEFINED)
+        }
+        let raw = replace(mut work.raw, list.new())
+        let id = str_js.alloc_measured(mut vm.h.strs, take raw, work.ascii, work.units,
+            std.check.finish(work.hash))
+        return Ok(Complete(val.box_str(id)))
+    }
+    let first = work.at
+    let mut end = order.min(first + 60, size)
+    // Do not split a WTF-8 code point across chunks.
+    while end < size && end < first + 63 && (work.raw[end] & 0xc0u8) == 0x80u8 {
+        end += 1
+    }
+    let (ascii, units) = str_js.measure_wtf8(list.slice(work.raw, first, end))
+    work.ascii = work.ascii && ascii
+    work.units += units
+    std.check.add(mut work.hash, work.raw, first, end)
+    work.at = end
+    Ok(Continue)
+}

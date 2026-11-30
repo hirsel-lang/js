@@ -1,0 +1,98 @@
+pkg type ObjectWork: send {
+    bid: u32,
+    target: u64,
+    shape: u64,
+    size: u64,
+    cursor: u64,
+    key: u64,
+    out: List[u64],
+    reserved: u64
+}
+
+fn uses_object_work(bid: u32) -> bool {
+    bid == B_OBJ_KEYS || bid == B_OBJ_VALUES || bid == B_OBJ_ENTRIES
+}
+
+pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
+    let target = arg_or(args, 0)
+    let oid: u64 = int.widen(val.unbox_handle(target))
+    let shape: u64 = if val.is_kind(target, val.KIND_OBJ) {
+        int.widen(vm.h.objs[oid].shape)
+    } else {
+        0
+    }
+    let size = if val.is_kind(target, val.KIND_ARR) {
+        list.len(vm.h.arrs[oid].elems)
+    } else if val.is_kind(target, val.KIND_OBJ) {
+        list.len(vm.h.shapes[shape].props)
+    } else {
+        0
+    }
+    ObjectWork(bid: bid, target: target, shape: shape, size: size, cursor: 0, key: val.UNDEFINED,
+        out: list.new(), reserved: 0)
+}
+
+fn push_object_item(mut vm: Vm, mut work: ObjectWork, value: u64) -> Result[CallbackNext, u64] {
+    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += bytes[u64]
+    let item = if work.bid == B_OBJ_KEYS {
+        work.key
+    } else if work.bid == B_OBJ_VALUES {
+        value
+    } else {
+        from_pair(mut vm, work.key, value)?
+    }
+    list.push(mut work.out, item)
+    Ok(Continue)
+}
+
+pkg fn object_step(mut vm: Vm, mut work: ObjectWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    if let Some(value) = reply {
+        return push_object_item(mut vm, mut work, value)
+    }
+    let at = work.cursor
+    if at == work.size {
+        let out = replace(mut work.out, list.new())
+        vm.h.heap_bytes -= work.reserved
+        work.reserved = 0
+        return match heap.alloc_arr(mut vm.h, take out) {
+            Ok(aid) => Ok(Complete(val.box_obj(val.KIND_ARR, aid))),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    }
+    work.cursor += 1
+    let target = work.target
+    let oid: u64 = int.widen(val.unbox_handle(target))
+    if val.is_kind(target, val.KIND_ARR) {
+        if work.bid != B_OBJ_VALUES {
+            work.key = index_key(mut vm, at)?
+        }
+        let value = vm.h.arrs[oid].elems[at]
+        return push_object_item(mut vm, mut work, value)
+    }
+    let initial = vm.h.shapes[work.shape].props[at]
+    let internal = {
+        let name = str_js.raw_bytes(vm.h.strs, initial.key)
+        list.len(name) > 0 && name[0] == 0
+    }
+    if !initial.enumerable || heap.key_is_sym(initial.key) || internal {
+        return Ok(Continue)
+    }
+    let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[oid].shape, initial.key) else {
+        return Ok(Continue)
+    }
+    if !prop.enumerable {
+        return Ok(Continue)
+    }
+    work.key = val.box_str(prop.key)
+    if work.bid == B_OBJ_KEYS {
+        return push_object_item(mut vm, mut work, val.UNDEFINED)
+    }
+    match read_prop(mut vm, target, prop.key)? {
+        Value(v) => push_object_item(mut vm, mut work, v),
+        Getter(g) => Ok(Invoke(g, target, list.new())),
+    }
+}

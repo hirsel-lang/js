@@ -1,6 +1,4 @@
-// Array iteration builtins that call guest callbacks. One state machine serves both drivers: a
-// resumable driver that runs each callback as an ordinary frame, so the slice can end between
-// calls, and a synchronous driver for nested native callers.
+// Native continuations use the same callback frame, exception unwinding, and poll boundary.
 pkg type ArrayWork: send {
     bid: u32,
     recv: u64,
@@ -11,12 +9,26 @@ pkg type ArrayWork: send {
     acc: u64,
     out: List[u64],
     reserved: u64,
-    awaiting: bool,
-    destination: u64,
-    depth: u64
+    size: u64,
+    flatten: Option[(u64, u64)]
 }
 
-type ArrayNext: send = Invoke(List[u64]) | Complete(u64)
+pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(CollectionWork)
+    | Replace(ReplaceWork) | JsonWrite(JsonWriteWork) | Revive(ReviveWork) | From(FromWork)
+    | BulkArray(BulkArrayWork) | Object(ObjectWork) | Resize(ResizeWork) | ArrayEdit(ArrayEditWork)
+    | Regex(RegexWork) | Primitive(CoerceWork) | OpCoercion(OpCoercionWork) | Join(JoinWork) | Flat(
+    FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(StringFinishWork)
+
+pkg type CallbackWork: send {
+    op: CallbackOp,
+    awaiting: bool,
+    destination: u64,
+    depth: u64,
+    detached: bool
+}
+
+pkg type CallbackNext: send = Continue | Invoke(u64, u64, List[u64]) | Complete(u64)
+    | PublishString(StringFinishWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_FOR_EACH ||
@@ -29,22 +41,23 @@ fn reverse_walk(bid: u32) -> bool {
     bid == B_ARR_FIND_LAST || bid == B_ARR_FIND_LAST_INDEX || bid == B_ARR_REDUCE_RIGHT
 }
 
-pkg fn start_array_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destination: u64) ->
-    Result[ArrayWork, u64] {
-    let callback = arg_or(args, 0u64)
+fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Result[ArrayWork, u64] {
+    let recv = target
+    let callback = arg_or(args, 0)
     if !is_callable(callback) {
         return Err_type(mut vm, string.from("callback is not a function"))
     }
+    let reducing = bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT
+    let has_init = list.len(args) >= 2u64
     let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-    let reserved = n * 16 + bytes[ArrayWork]
+    if reducing && !has_init && n == 0 {
+        return Err_type(mut vm, string.from("Reduce of empty array with no initial value"))
+    }
+    let reserved = n * bytes[u64]
     if let Error(_) = heap.charge(mut vm.h, reserved) {
         return Error(val.UNDEFINED)
     }
-    take_work(mut vm, n / 8 + 1)?
-    let elems: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-    let reducing = bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT
-    let has_init = list.len(args) >= 2u64
-    let mut index: u64 = if reverse_walk(bid) {
+    let mut index = if reverse_walk(bid) {
         n
     } else {
         0
@@ -53,31 +66,49 @@ pkg fn start_array_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destin
     if reducing {
         if has_init {
             acc = args[1u64]
-        } else if n == 0 {
-            vm.h.heap_bytes -= reserved
-            return Err_type(mut vm, string.from("Reduce of empty array with no initial value"))
-        } else if bid == B_ARR_REDUCE {
-            acc = elems[0u64]
-            index = 1
         } else {
-            index = n - 1
-            acc = elems[index]
+            let i: u64 = if bid == B_ARR_REDUCE {
+                0
+            } else {
+                n - 1
+            }
+            acc = vm.h.arrs[int.widen(val.unbox_handle(recv))].elems[i]
+            index = if bid == B_ARR_REDUCE {
+                1
+            } else {
+                i
+            }
         }
     }
     Ok(ArrayWork(bid: bid, recv: recv, callback: callback, this_arg: if reducing {
         val.UNDEFINED
     } else {
-        arg_or(args, 1u64)
-    }, elems: take elems, index: index, acc: acc, out: list.new(), reserved: reserved,
-        awaiting: false, destination: destination, depth: 0))
+        arg_or(args, 1)
+    }, elems: list.new(), index: index, acc: acc, out: list.new(), reserved: reserved, size: n,
+        flatten: None))
 }
 
 fn array_index(i: u64) -> u64 {
     val.box_num(float.from_int(i))
 }
 
-fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[ArrayNext, u64] {
+fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
     let bid = work.bid
+    if list.len(work.elems) < work.size {
+        let aid: u64 = int.widen(val.unbox_handle(work.recv))
+        let i = list.len(work.elems)
+        list.push(mut work.elems, vm.h.arrs[aid].elems[i])
+        return Ok(Continue)
+    }
+    if let Some((aid, at)) = work.flatten {
+        if at < list.len(vm.h.arrs[aid].elems) {
+            charge_out(mut vm, mut work, 1)?
+            list.push(mut work.out, vm.h.arrs[aid].elems[at])
+            work.flatten = Some((aid, at + 1))
+            return Ok(Continue)
+        }
+        work.flatten = None
+    }
     if let Some(rv) = reply {
         let i = work.index
         if bid == B_ARR_MAP {
@@ -90,12 +121,9 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Arr
             }
         } else if bid == B_ARR_FLAT_MAP {
             if val.is_kind(rv, val.KIND_ARR) {
-                let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(rv))].elems)
-                take_work(mut vm, width)?
-                charge_out(mut vm, mut work, width)?
-                for sub in vm.h.arrs[int.widen(val.unbox_handle(rv))].elems {
-                    list.push(mut work.out, sub)
-                }
+                work.flatten = Some((int.widen(val.unbox_handle(rv)), 0))
+                work.index += 1
+                return Ok(Continue)
             } else {
                 charge_out(mut vm, mut work, 1)?
                 list.push(mut work.out, rv)
@@ -129,7 +157,6 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Arr
         work.index < list.len(work.elems)
     }
     if more {
-        take_work(mut vm, 1)?
         if reverse_walk(bid) {
             work.index -= 1
         }
@@ -141,10 +168,13 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Arr
         list.push(mut args, work.elems[i])
         list.push(mut args, array_index(i))
         list.push(mut args, work.recv)
-        return Ok(Invoke(take args))
+        return Ok(Invoke(work.callback, work.this_arg, take args))
     }
     if bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP {
         let out = replace(mut work.out, list.new())
+        let moved = list.len(out) * bytes[u64]
+        vm.h.heap_bytes -= moved
+        work.reserved -= moved
         let aid = match heap.alloc_arr(mut vm.h, take out) {
             Ok(x) => x,
             Error(take e) => return Err_range(mut vm, take e),
@@ -174,98 +204,390 @@ fn charge_out(mut vm: Vm, mut work: ArrayWork, count: u64) -> Result[(), u64] {
     Ok(())
 }
 
-fn release_array_work(mut vm: Vm, work: ArrayWork) {
-    vm.h.heap_bytes -= work.reserved
+pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
+    (val.is_kind(recv, val.KIND_ARR) && (is_array_callback(bid) || uses_bulk_array(bid) ||
+        uses_array_edit(bid) || bid == B_ARR_JOIN || bid == B_ARR_FLAT || bid == B_ARR_SORT ||
+        bid == B_ARR_TO_SORTED)) || bid == B_ARR_FROM || bid == B_MAP_FOR_EACH || bid ==
+        B_SET_FOR_EACH || (bid == B_ARR_CTOR && list.len(args) == 1 && val.is_number(args[0])) ||
+        (bid == B_STR_REPEAT && val.is_str(recv)) || uses_regex_work(bid, args) ||
+        uses_collection_scan(bid) || uses_object_work(bid) || bid == B_JSON_STRINGIFY || bid ==
+        B_JSON_PARSE || ((bid == B_STR_CTOR || bid == B_NUM_CTOR) && is_coercible_object(arg_or(
+        args, 0))) || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL)
 }
 
-/// Runs every callback to completion on the native stack.
-pkg fn run_array_now(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
-    let mut work = start_array_work(mut vm, bid, recv, args, 0)?
+fn queue_resize(mut vm: Vm, work: ResizeWork, destination: u64) -> Result[(), u64] {
+    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+        vm.h.heap_bytes -= work.unfilled
+        return Error(val.UNDEFINED)
+    }
+    push_callback_op(mut vm, Resize(work), destination)
+    Ok(())
+}
+
+fn queue_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) -> Result[(), u64] {
+    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+        return Error(val.UNDEFINED)
+    }
+    push_callback_op(mut vm, take op, destination)
+    Ok(())
+}
+
+fn push_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) {
+    list.push(mut vm.callback_work, CallbackWork(op: take op, awaiting: false,
+        destination: destination, depth: list.len(vm.frames), detached: false))
+}
+
+pkg fn start_callback_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64], destination: u64) ->
+    Result[CallbackWork, u64] {
+    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+        return Error(val.UNDEFINED)
+    }
+    match prepare_callback_op(mut vm, bid, recv, args) {
+        Ok(take op) => Ok(CallbackWork(op: take op, awaiting: false, destination: destination,
+            depth: list.len(vm.frames), detached: false)),
+        Error(exc) => {
+            vm.h.heap_bytes -= bytes[CallbackWork]
+            Error(exc)
+        },
+    }
+}
+
+fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[CallbackOp,
+    u64] {
+    if bid == B_STR_REPEAT {
+        return Ok(Repeat(start_repeat_work(recv, args)))
+    }
+    if bid == B_ARR_JOIN {
+        return Ok(Join(start_join_work(mut vm, recv, args)?))
+    }
+    if bid == B_ARR_FLAT {
+        return Ok(Flat(start_flat_work(recv, args)))
+    }
+    if uses_collection_scan(bid) {
+        return Ok(Scan(start_collection_scan(mut vm, bid, recv, args)?))
+    }
+    if bid == B_ARR_CTOR {
+        return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
+    }
+    if bid == B_STR_CTOR || bid == B_NUM_CTOR {
+        return Ok(Primitive(coerce_start(arg_or(args, 0), bid == B_STR_CTOR)))
+    }
+    if uses_regex_work(bid, args) {
+        return Ok(Regex(start_regex_work(bid, recv, args)))
+    }
+    if bid == B_ARR_SORT || bid == B_ARR_TO_SORTED {
+        return Ok(Sort(start_sort_work(mut vm, bid, recv, args)?))
+    }
+    if bid == B_MAP_FOR_EACH || bid == B_SET_FOR_EACH {
+        return Ok(Collection(start_collection_work(mut vm, bid, recv, args)?))
+    }
+    if bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL {
+        return Ok(Replace(start_replace_work(mut vm, bid, recv, args)?))
+    }
+    if bid == B_JSON_STRINGIFY {
+        return Ok(JsonWrite(start_json_write(mut vm, args)?))
+    }
+    if bid == B_JSON_PARSE {
+        return Ok(Revive(start_revive_work(args)))
+    }
+    if bid == B_ARR_FROM {
+        return Ok(From(start_from_work(mut vm, args)?))
+    }
+    if uses_array_edit(bid) {
+        return Ok(ArrayEdit(start_array_edit(mut vm, bid, recv, args)?))
+    }
+    if uses_bulk_array(bid) {
+        return Ok(BulkArray(start_bulk_array(mut vm, bid, recv, args)?))
+    }
+    if uses_object_work(bid) {
+        return Ok(Object(start_object_work(vm, bid, args)))
+    }
+    Ok(Array(start_array_work(mut vm, bid, recv, args)?))
+}
+
+fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    take_work(mut vm, 1)?
+    match op {
+        Array(mut work) => array_step(mut vm, mut work, reply),
+        Sort(mut work) => sort_step(mut vm, mut work, reply),
+        Collection(mut work) => collection_step(vm, mut work, reply),
+        Replace(mut work) => replace_step(mut vm, mut work, reply),
+        JsonWrite(mut work) => json_write_step(mut vm, mut work, reply),
+        Revive(mut work) => revive_step(mut vm, mut work, reply),
+        From(mut work) => from_step(mut vm, mut work, reply),
+        BulkArray(mut work) => bulk_array_step(mut vm, mut work),
+        Object(mut work) => object_step(mut vm, mut work, reply),
+        Resize(mut work) => resize_step(mut vm, mut work),
+        ArrayEdit(mut work) => array_edit_step(mut vm, mut work),
+        Regex(mut work) => regex_step(mut vm, mut work, reply),
+        Primitive(mut work) => primitive_step(mut vm, mut work, reply),
+        OpCoercion(mut work) => primitive_op_step(mut vm, mut work, reply),
+        Join(mut work) => join_step(mut vm, mut work, reply),
+        Flat(mut work) => flat_step(mut vm, mut work, reply),
+        Scan(mut work) => collection_scan_step(mut vm, mut work),
+        Repeat(mut work) => repeat_step(mut vm, mut work, reply),
+        StringFinish(mut work) => string_finish_step(mut vm, mut work),
+    }
+}
+
+fn callback_reservation(op: CallbackOp) -> u64 {
+    match op {
+        Array(w) => w.reserved,
+        Sort(w) => w.reserved,
+        Collection(w) => w.reserved,
+        Replace(w) => w.reserved + w.match_reservation,
+        JsonWrite(w) => w.reserved,
+        Revive(w) => w.reserved,
+        From(w) => w.reserved,
+        BulkArray(w) => w.reserved,
+        Object(w) => w.reserved,
+        Resize(w) => w.unfilled,
+        ArrayEdit(w) => w.reserved,
+        Regex(w) => w.reserved + w.match_reservation,
+        Primitive(_) => 0,
+        OpCoercion(_) => 0,
+        Join(w) => w.reserved,
+        Flat(w) => w.reserved,
+        Scan(w) => w.reserved,
+        Repeat(w) => w.reserved,
+        StringFinish(w) => list.len(w.raw),
+    }
+}
+
+fn release_callback_work(mut vm: Vm, work: CallbackWork) {
+    vm.h.heap_bytes -= bytes[CallbackWork] + callback_reservation(work.op)
+}
+
+pkg fn callback_roots(work: CallbackWork, mut roots: List[u64]) {
+    match work.op {
+        Array(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.this_arg)
+            list.push(mut roots, w.acc)
+            if let Some((aid, _)) = w.flatten {
+                list.push(mut roots, val.box_obj(val.KIND_ARR, int.narrow(aid)))
+            }
+            list.append(mut roots, w.elems)
+            list.append(mut roots, w.out)
+        },
+        Sort(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.callback)
+            if let Some(convert) = view w.convert {
+                list.push(mut roots, convert.value)
+            }
+            list.append(mut roots, w.input)
+            list.append(mut roots, w.output)
+        },
+        Collection(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.this_arg)
+            for e in w.entries {
+                list.push(mut roots, e.key)
+                list.push(mut roots, e.value)
+            }
+        },
+        Replace(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.pattern)
+            list.push(mut roots, w.replacement)
+            list.push(mut roots, w.convert.value)
+            list.append(mut roots, w.capture_args)
+        },
+        JsonWrite(w) => {
+            list.push(mut roots, w.value)
+            for frame in w.frames {
+                list.push(mut roots, frame.value)
+            }
+        },
+        Revive(w) => {
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.input)
+            if let Some(convert) = view w.convert {
+                list.push(mut roots, convert.value)
+            }
+            for frame in w.stack {
+                list.push(mut roots, frame.value)
+                list.push(mut roots, frame.holder)
+            }
+        },
+        From(w) => {
+            list.push(mut roots, w.receiver)
+            list.push(mut roots, w.callback)
+            list.push(mut roots, w.this_arg)
+            list.push(mut roots, w.convert.value)
+            list.append(mut roots, w.out)
+        },
+        BulkArray(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.value)
+            list.append(mut roots, w.out)
+        },
+        Object(w) => {
+            list.push(mut roots, w.target)
+            list.append(mut roots, w.out)
+        },
+        Resize(w) => {
+            list.push(mut roots, w.receiver)
+            list.push(mut roots, w.value)
+        },
+        ArrayEdit(w) => {
+            list.push(mut roots, w.recv)
+            list.append(mut roots, w.args)
+            list.append(mut roots, w.out)
+            list.append(mut roots, w.removed)
+        },
+        Regex(w) => {
+            list.push(mut roots, w.input)
+            list.push(mut roots, w.regex)
+            list.push(mut roots, w.convert.value)
+            list.append(mut roots, w.captures)
+            list.append(mut roots, w.out)
+        },
+        Primitive(w) => list.push(mut roots, w.value),
+        OpCoercion(w) => {
+            list.push(mut roots, w.left)
+            list.push(mut roots, w.right)
+            list.push(mut roots, w.convert.value)
+        },
+        Join(w) => {
+            list.push(mut roots, w.convert.value)
+            for frame in w.stack {
+                list.push(mut roots, frame.array)
+            }
+        },
+        Flat(w) => {
+            list.push(mut roots, w.recv)
+            if let Some(convert) = view w.convert {
+                list.push(mut roots, convert.value)
+            }
+            for frame in w.stack {
+                list.push(mut roots, frame.array)
+            }
+            list.append(mut roots, w.out)
+        },
+        Repeat(w) => list.push(mut roots, w.convert.value),
+        StringFinish(_) => (),
+        Scan(w) => {
+            list.push(mut roots, w.recv)
+            list.push(mut roots, w.key)
+            list.push(mut roots, w.value)
+            list.append(mut roots, w.out)
+        },
+    }
+}
+
+/// Used by native callers that have not yet been converted to a continuation.
+pkg fn run_callback_now(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
+    let mut work = start_callback_work(mut vm, bid, recv, args, 0)?
+    work.detached = true
     let mut reply: Option[u64] = None
     loop {
-        let next = match array_step(mut vm, mut work, reply) {
+        let next = match callback_step(mut vm, mut work.op, reply) {
             Ok(take n) => take n,
             Error(exc) => {
-                release_array_work(mut vm, work)
+                release_callback_work(mut vm, work)
                 return Error(exc)
             },
         }
+        reply = None
         match take next {
-            Invoke(take call_args) => {
-                match call_value_sync(mut vm, work.callback, work.this_arg, take call_args) {
+            PublishString(take text) => {
+                vm.h.heap_bytes -= callback_reservation(work.op)
+                work.op = StringFinish(take text)
+            },
+            Continue => {
+                if vm.slice_deferred {
+                    release_callback_work(mut vm, work)
+                    vm.stop = Some(js.limit_error(Steps))
+                    return Error(val.UNDEFINED)
+                }
+            },
+            Invoke(callback, this_arg, take call_args) => {
+                list.push(mut vm.callback_work, take work)
+                let called = call_value_sync(mut vm, callback, this_arg, take call_args)
+                work = option.unwrap(list.pop(mut vm.callback_work))
+                match called {
                     Ok(rv) => {
                         reply = Some(rv)
                     },
                     Error(exc) => {
-                        release_array_work(mut vm, work)
+                        release_callback_work(mut vm, work)
                         return Error(exc)
                     },
                 }
             },
             Complete(value) => {
-                release_array_work(mut vm, work)
+                release_callback_work(mut vm, work)
                 return Ok(value)
             },
         }
     }
 }
 
-/// Advances the innermost array work whose callback has returned. `Ok(false)` means no work is
-/// ready at this depth.
-pkg fn advance_array_work(mut vm: Vm) -> Result[bool, u64] {
-    let ready = match list.last(vm.array_work) {
-        Some(top) => top.depth == list.len(vm.frames),
+/// Advances the innermost native continuation whose callback has returned.
+pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
+    let ready = match list.last(vm.callback_work) {
+        Some(top) => !top.detached && top.depth == list.len(vm.frames),
         None => false,
     }
     if !ready {
         return Ok(false)
     }
-    let mut work = option.unwrap(list.pop(mut vm.array_work))
+    let mut work = option.unwrap(list.pop(mut vm.callback_work))
     let reply = if work.awaiting {
         Some(vm.regs[work.destination])
     } else {
         None
     }
-    let next = match array_step(mut vm, mut work, reply) {
+    work.awaiting = false
+    let next = match callback_step(mut vm, mut work.op, reply) {
         Ok(take n) => take n,
         Error(exc) => {
-            release_array_work(mut vm, work)
+            release_callback_work(mut vm, work)
             return Error(exc)
         },
     }
     match take next {
-        Invoke(take call_args) => {
-            let callback = work.callback
-            let this_arg = work.this_arg
+        PublishString(take text) => {
+            vm.h.heap_bytes -= callback_reservation(work.op)
+            work.op = StringFinish(take text)
+            list.push(mut vm.callback_work, take work)
+        },
+        Continue => list.push(mut vm.callback_work, take work),
+        Invoke(callback, this_arg, take call_args) => {
             let destination = work.destination
             work.awaiting = true
-            list.push(mut vm.array_work, take work)
+            list.push(mut vm.callback_work, take work)
             if let Error(exc) = dispatch_call(mut vm, callback, this_arg, take call_args, false,
                 destination) {
-                let failed = option.unwrap(list.pop(mut vm.array_work))
-                release_array_work(mut vm, failed)
+                let failed = option.unwrap(list.pop(mut vm.callback_work))
+                release_callback_work(mut vm, failed)
                 return Error(exc)
             }
         },
         Complete(value) => {
-            release_array_work(mut vm, work)
+            release_callback_work(mut vm, work)
             vm.regs[work.destination] = value
         },
     }
     Ok(true)
 }
 
-/// Drops array work whose pending callback frame was unwound by an exception.
-pkg fn drop_unwound_array_work(mut vm: Vm) {
+/// Drops native continuations whose pending callback frame was unwound by an exception.
+pkg fn drop_unwound_callback_work(mut vm: Vm) {
     loop {
-        let stale = match list.last(vm.array_work) {
-            Some(top) => top.depth >= list.len(vm.frames),
+        let stale = match list.last(vm.callback_work) {
+            Some(top) => !top.detached && top.depth >= list.len(vm.frames),
             None => false,
         }
         if !stale {
             return
         }
-        let work = option.unwrap(list.pop(mut vm.array_work))
-        release_array_work(mut vm, work)
+        let work = option.unwrap(list.pop(mut vm.callback_work))
+        release_callback_work(mut vm, work)
     }
 }

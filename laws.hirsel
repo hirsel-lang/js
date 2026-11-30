@@ -126,6 +126,15 @@ fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
     assert_js(string.from(
         "function f() { return slow + 1; } let early; try { f(); } catch (e) { early = e instanceof ReferenceError; } const slow = 41; return [early, f()]"),
         string.from("[true,42]"))
+    // A function declared later is visible inside an earlier one's body (ECMA-262 §16.1.7).
+    assert_js(string.from(
+        "function a() { return b() + 1; } function b() { return 41; } return a()"), string.from(
+        "42"))
+    // Script completion value (ECMA-262 §16.1.6): declarations keep the last expression's value;
+    // a script of declarations alone completes with undefined, published as null.
+    assert_js(string.from("6 * 7; const x = 1; function f() {} class K {} { let y; }"), string.from(
+        "42"))
+    assert_js(string.from("const z = 3"), string.from("null"))
     // Per-iteration `for (let i...)` closure capture!
     assert_js(string.from(
         "const fns = []; for (let i = 0; i < 5; i++) { fns.push(() => i); } return fns.map(f => f())"),
@@ -161,6 +170,18 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
     let ts_src = string.from(
         "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];")
     assert_js(take ts_src, string.from("[0,10,11,\"fast\",\"ok\"]"))
+    // `new C<T>()` erases its type arguments (tsc emits `new Map()`).
+    assert_js(string.from(
+        "const m = new Map<string, number>(); m.set('a', 1); return [m.get('a'), new Array<number>(2).length]"),
+        string.from("[1,2]"))
+    // tsc emits `E[E["A"] = 0] = "A"` for each numeric member and no reverse entry for a string one.
+    assert_js(string.from(
+        "enum E { A, B = 5, C } enum S { X = 'x' } return [E[E.A], E[5], E.C, E[6], Object.keys(S), Object.keys(E).length]"),
+        string.from("[\"A\",\"B\",6,\"C\",[\"X\"],6]"))
+    // tsc emits nothing for an abstract member, so `name` is no own field of `Sq`.
+    assert_js(string.from(
+        "abstract class Shape { abstract area(): number\n abstract name: string; describe() { return Object.keys(this).length + ':' + this.area(); } } class Sq extends Shape { constructor(public s: number) { super(); } area() { return this.s * this.s; } } return new Sq(3).describe()"),
+        string.from("\"1:9\""))
     // Object literal getters/setters
     assert_js(string.from(
         "const o = { _v: 2, get v() { return this._v * 10; }, set v(x) { this._v = x + 1; } }; const a = o.v; o.v = 4; return [a, o.v]"),
@@ -272,6 +293,14 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
     }
     if list.len(logs) != 1u64 || logs[0u64].text != "hi 42" {
         fail("console.log mismatch")
+    }
+    // Non-string console arguments: plain data as JSON, anything else as a fixed tag.
+    let (_, formatted) = eval_ok_logs(string.from(
+        "const c = {}; c.c = c; console.log({a: [1, 'x']}, [1, 2], 3n, () => 1, Symbol('s')); console.warn(c, [c], new Map()); return null"))
+    if list.len(formatted) != 2 || formatted[0].level != "log" || formatted[0].text !=
+        "{\"a\":[1,\"x\"]} [1,2] 3n [function] [symbol]" || formatted[1].level != "warn" ||
+        formatted[1].text != "[object] [array] [object]" {
+        fail("console formatting mismatch")
     }
     // Clear diagnostics for unsupported syntax
     assert_js_fails(string.from("import x from 'y'"), string.from("SyntaxError"))

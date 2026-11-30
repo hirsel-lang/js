@@ -118,6 +118,35 @@ fn log_part(mut line: String, part: String, mut left: u64) -> bool {
     count == string.byte_len(part)
 }
 
+/// A non-string console argument: a primitive as its string, a bigint with its `n` suffix, plain
+/// arrays and objects as bounded JSON, and anything else (functions, cycles, symbols, accessors,
+/// class instances, collections, binary handles) as a short deterministic tag.
+fn console_text(mut vm: Vm, value: u64, left: u64) -> Result[(String, bool), u64] {
+    if val.is_number(value) || val.is_bool(value) || value == val.UNDEFINED || value == val.NULL {
+        return Ok((to_string_native(mut vm, value)?, true))
+    }
+    if val.is_kind(value, val.KIND_BIGINT) {
+        let mut digits = to_string_native(mut vm, value)?
+        string.push(mut digits, "n")
+        return Ok((take digits, true))
+    }
+    if is_callable(value) {
+        return Ok((string.from("[function]"), true))
+    }
+    if val.is_kind(value, val.KIND_SYMBOL) {
+        return Ok((string.from("[symbol]"), true))
+    }
+    if val.is_kind(value, val.KIND_ARR) || val.is_kind(value, val.KIND_OBJ) {
+        if let Some(take formatted) = console_json(mut vm, value, left)? {
+            return Ok(take formatted)
+        }
+        if val.is_kind(value, val.KIND_ARR) {
+            return Ok((string.from("[array]"), true))
+        }
+    }
+    Ok((string.from("[object]"), true))
+}
+
 fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64, u64] {
     let n = list.len(vm.logs)
     let fixed = 22 + string.byte_len(level) + (if n > 0 {
@@ -153,17 +182,8 @@ fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64
                 None => log_part(mut text, "[invalid UTF-16]", mut left),
             }
         } else {
-            let formatted = if val.is_number(value) || val.is_bool(value) || value ==
-                val.UNDEFINED || value == val.NULL {
-                to_string_native(mut vm, value)?
-            } else if val.is_kind(value, val.KIND_ARR) {
-                string.from("[object Array]")
-            } else if is_callable(value) {
-                string.from("[function]")
-            } else {
-                string.from("[object Object]")
-            }
-            log_part(mut text, formatted, mut left)
+            let (formatted, whole) = console_text(mut vm, value, left)?
+            log_part(mut text, formatted, mut left) && whole
         }
         if !fits {
             complete = false

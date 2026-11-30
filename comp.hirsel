@@ -484,16 +484,41 @@ fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), va
         c.stack[idx].locals[last].tdz = true
         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, bc.SPEC_HOLE), sp)
     }
+    // Every hoisted function name is bound before any of their bodies compile, so each body sees
+    // the functions declared after it (ECMA-262 §16.1.7 GlobalDeclarationInstantiation).
+    let mut hoisted: List[(u32, u32, val.Span)] = list.new()
     for fidx in fns {
-        let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
-        let ast.FnDef(name: take f_name, span: f_span, ..) = take fdef
-        if let Some(take fname) = take f_name {
-            let reg = declare_local(mut c, clone(fname), false, f_span)?
-            let pid = compile_fn_def(mut c, fidx)?
-            let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, reg, pid), f_span)
+        let f_span = c.tree.fns[int.widen(fidx)].span
+        let name: Option[String] = clone(c.tree.fns[int.widen(fidx)].name)
+        if let Some(take fname) = take name {
+            let reg = declare_local(mut c, take fname, false, f_span)?
+            list.push(mut hoisted, (fidx, reg, f_span))
         }
     }
+    for (fidx, reg, f_span) in hoisted {
+        let pid = compile_fn_def(mut c, fidx)?
+        let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, reg, pid), f_span)
+    }
     Ok(())
+}
+
+// A statement whose completion is empty in every case, so it keeps the previous value.
+fn empty_completion(tree: ast.Ast, sid: u32) -> bool {
+    match tree.stmts[int.widen(sid)].kind {
+        SEmpty => true,
+        SVar(_, _) => true,
+        SFn(_) => true,
+        SClass(_) => true,
+        SBlock(items) => {
+            for item in items {
+                if !empty_completion(tree, item) {
+                    return false
+                }
+            }
+            true
+        },
+        _ => false,
+    }
 }
 
 fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
@@ -508,26 +533,26 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
     let top: List[u32] = clone(c.tree.body)
     let zero_sp = val.Span(start: 0u32, end: 0u32)
     hoist_block(mut c, top, zero_sp)?
-    let n = list.len(top)
     let res_reg = alloc_reg(mut c, zero_sp)?
     let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, res_reg, 0u32), zero_sp)
-    let mut i: u64 = 0u64
-    while i < n {
-        let sid = top[i]
-        let is_last = i + 1u64 == n
-        if is_last {
-            let last_expr: Option[u32] = match c.tree.stmts[int.widen(sid)].kind {
-                SExpr(eid) => Some(eid),
-                _ => None,
-            }
-            match last_expr {
-                Some(eid) => compile_expr_into(mut c, eid, res_reg)?,
-                None => compile_stmt(mut c, sid)?,
-            }
-        } else {
-            compile_stmt(mut c, sid)?
+    // The script's completion value (ECMA-262 §16.1.6 ScriptEvaluation): each expression
+    // statement replaces it, a declaration or empty statement leaves it, and any other statement
+    // completes with undefined, as its body's own values are not tracked.
+    for sid in top {
+        let expr: Option[u32] = match c.tree.stmts[int.widen(sid)].kind {
+            SExpr(eid) => Some(eid),
+            _ => None,
         }
-        i += 1u64
+        match expr {
+            Some(eid) => compile_expr_into(mut c, eid, res_reg)?,
+            None => {
+                if !empty_completion(c.tree, sid) {
+                    let sp = c.tree.stmts[int.widen(sid)].span
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, res_reg, 0u32), sp)
+                }
+                compile_stmt(mut c, sid)?
+            },
+        }
     }
     let _ = emit(mut c, bc.enc_abc(bc.OP_RET, res_reg, 0u32, 0u32), zero_sp)
     val.compile_refund(mut c.meter, bytes[FnCompiler])

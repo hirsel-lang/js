@@ -7,7 +7,10 @@ type WireWriter: send {
     out: Bytes,
     limit: u64,
     ancestors: List[u64],
-    tasks: List[WireTask]
+    tasks: List[WireTask],
+    // Exceeding the depth limit stops the cell (results, tool arguments) or only refuses the
+    // value (console formatting).
+    depth_stops: bool
 }
 
 fn json_byte_cost(b: u8) -> u64 {
@@ -46,9 +49,10 @@ fn json_text_prefix(text: String, capacity: u64) -> (u64, u64) {
     (at, encoded)
 }
 
-fn new_writer(mut vm: Vm, value: u64, limit: u64) -> Result[WireWriter, WireError] {
+fn new_writer(mut vm: Vm, value: u64, limit: u64, depth_stops: bool) -> Result[WireWriter,
+    WireError] {
     let mut writer = WireWriter(out: list.new(), limit: limit, ancestors: list.new(),
-        tasks: list.new())
+        tasks: list.new(), depth_stops: depth_stops)
     push_wire_task(mut vm, mut writer, WriteValue(value, 0))?
     Ok(take writer)
 }
@@ -151,6 +155,9 @@ fn wire_value(mut vm: Vm, mut writer: WireWriter, value: u64, depth: u32) -> Res
         return Error(UnsupportedValue)
     }
     if depth >= vm.cell_limits.depth {
+        if !writer.depth_stops {
+            return Error(UnsupportedValue)
+        }
         vm.stop = Some(js.limit_error(Depth))
         return Error(MeterLimit)
     }
@@ -247,7 +254,7 @@ fn discard_wire(mut vm: Vm, writer: WireWriter) {
 }
 
 fn encode_wire(mut vm: Vm, value: u64, limit: u64) -> Result[Bytes, WireError] {
-    let mut writer = new_writer(mut vm, value, limit)?
+    let mut writer = new_writer(mut vm, value, limit, true)?
     match advance_wire(mut vm, mut writer, false) {
         Ok(_) => {
             let WireWriter(out: take output, ..) = take writer
@@ -260,10 +267,30 @@ fn encode_wire(mut vm: Vm, value: u64, limit: u64) -> Result[Bytes, WireError] {
     }
 }
 
+/// Formats a console argument that is an array or object as the profile's bounded JSON, clipped
+/// to `limit` bytes. Returns the text and whether it is whole, or `None` when the value is not
+/// plain data. Every byte the writer charged is refunded: the log line reserves its own.
+fn console_json(mut vm: Vm, value: u64, limit: u64) -> Result[Option[(String, bool)], u64] {
+    let mut writer = match new_writer(mut vm, value, limit, false) {
+        Ok(take created) => take created,
+        Error(_) => return Error(val.UNDEFINED),
+    }
+    let outcome = advance_wire(mut vm, mut writer, false)
+    discard_wire(mut vm, writer)
+    let whole = match outcome {
+        Ok(_) => true,
+        Error(SizeLimit) => false,
+        Error(UnsupportedValue) => return Ok(None),
+        Error(MeterLimit) => return Error(val.UNDEFINED),
+    }
+    let WireWriter(out: take output, ..) = take writer
+    Ok(Some((result.unwrap(string.from_utf8(take output)), whole)))
+}
+
 fn poll_wire_result(mut vm: Vm, value: u64, limit: u64) -> Result[Option[Bytes], WireError] {
     let mut writer = match replace(mut vm.result_writer, None) {
         Some(take saved) => take saved,
-        None => new_writer(mut vm, value, limit)?,
+        None => new_writer(mut vm, value, limit, true)?,
     }
     match advance_wire(mut vm, mut writer, true) {
         Ok(true) => {

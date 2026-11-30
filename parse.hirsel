@@ -686,7 +686,8 @@ fn skip_ts_decl(mut p: Parser, sp: val.Span) -> Result[u32, val.Diagnostic] {
     Ok(add_stmt(mut p, SEmpty, sp))
 }
 
-// Desugar `enum E { A, B = 2, C = "hi" }` into `const E = { A: 0, B: 2, C: "hi", "0": "A", "2": "B" }`
+// Desugar an enum as tsc emits it: `const E = (E => { E[E["A"] = 0] = "A"; E["C"] = "hi"; return E })({})`.
+// Every member but a string-literal one also gets the reverse mapping from its value to its name.
 fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnostic] {
     let _ = is_const_enum
     let sp = advance(mut p).span // enum
@@ -695,7 +696,7 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
     }
     let _ = advance(mut p)
     let _ = expect(mut p, LBrace, string.from("expected '{' in enum"))?
-    let mut props: List[ast.ObjProp] = list.new()
+    let mut body: List[u32] = list.new()
     let mut next_num: i64 = 0i64
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         let msp = cur_span(p)
@@ -712,29 +713,67 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
                 _ => return Error(err_here(p, string.from("expected enum member name"))),
             },
         }
-        let val_e = if eat(mut p, Eq) {
+        let (val_e, reverse) = if eat(mut p, Eq) {
             let e = parse_assign(mut p)?
-            // Track auto-increment if numeric literal
-            match p.exprs[int.widen(e)].kind {
+            // Track auto-increment after a numeric literal, as tsc's constant folding does.
+            let reverse = match p.exprs[int.widen(e)].kind {
                 ENum(ns) => {
                     if let Ok(iv) = std.int.parse_int(ns, 10u32) {
                         next_num = iv + 1i64
                     }
+                    true
                 },
-                _ => (),
+                EUnary(UMinus, inner) => {
+                    match p.exprs[int.widen(inner)].kind {
+                        ENum(ns) => {
+                            if let Ok(iv) = std.int.parse_int(ns, 10u32) {
+                                next_num = 1i64 - iv
+                            }
+                        },
+                        _ => (),
+                    }
+                    true
+                },
+                EStr(_) => false,
+                ETemplate(_, parts) => list.len(parts) != 0,
+                _ => true,
             }
-            e
+            (e, reverse)
         } else {
             let mut ns = string.new()
             std.string.push_i64(mut ns, next_num)
             next_num += 1i64
-            add_expr(mut p, ENum(take ns), msp)
+            (add_expr(mut p, ENum(take ns), msp), true)
         }
-        list.push(mut props, PField(PInit, KIdent(take mname), val_e))
+        let target = add_expr(mut p, EIdent(clone(name)), msp)
+        let key = add_expr(mut p, EStr(clone(string.as_bytes(mname))), msp)
+        let forward_slot = add_expr(mut p, EIndex(target, key, false), msp)
+        let forward = add_expr(mut p, EAssign(AEq, forward_slot, val_e), msp)
+        let assign = if reverse {
+            let target2 = add_expr(mut p, EIdent(clone(name)), msp)
+            let reverse_slot = add_expr(mut p, EIndex(target2, forward, false), msp)
+            let label = add_expr(mut p, EStr(clone(string.as_bytes(mname))), msp)
+            add_expr(mut p, EAssign(AEq, reverse_slot, label), msp)
+        } else {
+            forward
+        }
+        list.push(mut body, add_stmt(mut p, SExpr(assign), msp))
         let _ = eat(mut p, Comma)
     }
     let _ = expect(mut p, RBrace, string.from("expected '}' after enum"))?
-    let obj_e = add_expr(mut p, EObject(take props), sp)
+    let result_e = add_expr(mut p, EIdent(clone(name)), sp)
+    list.push(mut body, add_stmt(mut p, SReturn(Some(result_e)), sp))
+    let param = add_pat(mut p, PIdent(clone(name)), sp)
+    let mut params: List[ast.Param] = list.new()
+    list.push(mut params, ast.Param(pat: param, default_val: None, is_rest: false,
+        prop_assign: None))
+    let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(take body),
+        is_async: false, is_generator: false, is_arrow: true, span: sp))
+    let callee = add_expr(mut p, EFn(fidx), sp)
+    let seed = add_expr(mut p, EObject(list.new()), sp)
+    let mut args: List[ast.CallArg] = list.new()
+    list.push(mut args, ArgExpr(seed))
+    let obj_e = add_expr(mut p, ECall(callee, take args, false), sp)
     let pat = add_pat(mut p, PIdent(take name), sp)
     let mut items: List[ast.VarDeclItem] = list.new()
     list.push(mut items, ast.VarDeclItem(pat: pat, init: Some(obj_e)))
@@ -1074,13 +1113,17 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
         let msp = cur_span(p)
         // TS modifiers
         let mut is_static = false
+        // An abstract or `declare` member is type-only: tsc emits nothing for it.
+        let mut type_only = false
         loop {
             let ck = cur_kind(p)
             if ck == KwStatic {
                 is_static = true;
                 let _ = advance(mut p)
-            } else if ck == KwPublic || ck == KwPrivate || ck == KwProtected || ck == KwReadonly ||
-                ck == KwAbstract || ck == KwDeclare {
+            } else if (ck == KwAbstract || ck == KwDeclare) && starts_member_after_modifier(p) {
+                type_only = true
+                let _ = advance(mut p)
+            } else if ck == KwPublic || ck == KwPrivate || ck == KwProtected || ck == KwReadonly {
                 let _ = advance(mut p)
             } else {
                 match ck {
@@ -1125,8 +1168,8 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
             }
-            if eat(mut p, Semi) {
-                // TS overload / abstract signature: ignore
+            if eat(mut p, Semi) || type_only {
+                // TS overload or abstract signature: erased
                 continue
             }
             let body = parse_block_stmts(mut p)?
@@ -1143,12 +1186,22 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                 None
             }
             eat_semi(mut p)
-            list.push(mut members, CField(is_static, take key, init))
+            if !type_only {
+                list.push(mut members, CField(is_static, take key, init))
+            }
         }
     }
     let _ = expect(mut p, RBrace, string.from("expected '}' after class"))?
     Ok(add_class(mut p, ast.ClassDef(name: take name, super_expr: super_expr, members: take members,
         span: sp)))
+}
+
+// `abstract`/`declare` is a modifier unless it is itself the member name (`abstract() {}`,
+// `declare = 1`, `declare: T`, `declare;`) or ends the line (ASI).
+fn starts_member_after_modifier(p: Parser) -> bool {
+    let next = peek_at(p, 1u64)
+    !next.line_before && next.kind != LParen && next.kind != Eq && next.kind != Colon &&
+        next.kind != Semi && next.kind != Question && next.kind != Lt && next.kind != RBrace
 }
 
 fn parse_prop_key(mut p: Parser) -> Result[ast.PropKey, val.Diagnostic] {
@@ -1663,6 +1716,13 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
     let mut e = if cur_kind(p) == KwNew {
         let _ = advance(mut p)
         let callee = parse_lhs(mut p, false)?
+        // TS explicit type arguments `new C<T>(...)` are erased.
+        if cur_kind(p) == Lt {
+            let save = p.pos
+            if !skip_ts_type_params(mut p) || cur_kind(p) != LParen {
+                p.pos = save
+            }
+        }
         let args = if cur_kind(p) == LParen {
             parse_call_args(mut p)?
         } else {

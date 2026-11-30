@@ -6,9 +6,12 @@ It depends on `std@1`.
 The laws exercise closures, destructuring, classes and accessors, generators,
 async/await and Promise combinators, UTF-16 strings, BigInt, and selected
 collection, JSON, RegExp, URL, and text encoding operations. The TypeScript
-examples use annotations, interfaces, generics, enums, and assertion syntax.
-Scripts can return a value explicitly or use a final expression. Imports,
-`with`, and decorators produce syntax errors.
+examples use annotations, interfaces, generics and explicit type arguments,
+enums with tsc's numeric reverse mapping, abstract classes, and assertion
+syntax; types and abstract members are erased as tsc emits them. Scripts can
+return a value explicitly or complete with their last expression statement's
+value; trailing declarations keep it. Imports, `with`, and decorators produce
+syntax errors.
 
 ## Code Mode
 
@@ -17,7 +20,9 @@ Start a fresh VM with `codemode_start`, a seed, and an initial logical time.
 Call `codemode_poll` until it yields, issues tool requests, waits, or finishes.
 Send each reply once with `codemode_deliver` and the logical time of delivery.
 Tool functions are own properties of the frozen `tools` object. A cell can
-return plain JSON and bounded console output. Large identifiers must be
+return plain JSON and bounded console output. Console arguments that are not
+strings print as plain JSON when they are plain data, and otherwise as a fixed
+tag such as `[function]`, `[symbol]`, `[array]` or `[object]`. Large identifiers must be
 converted to strings before they cross the result boundary.
 
 `codemode_fingerprint` covers the Code Mode profile version and the compiler,

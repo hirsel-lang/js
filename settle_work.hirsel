@@ -123,5 +123,6 @@ pkg fn settle_roots(work: SettleWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.callee)
     heap.root(mut roots, work.this_arg)
     heap.root(mut roots, work.result)
+    heap.root(mut roots, heap.promise_value(work.target))
     heap.root_list(mut roots, work.args)
 }

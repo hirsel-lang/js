@@ -84,6 +84,19 @@ continuations; once it has filled half of the heap that was free when the
 collection began; and when a new object or array has no room, where a whole
 collection runs before the allocation can fail.
 
+A collection frees unreachable objects, arrays, native functions and
+promises, so the bound functions, settle functions and result promises that
+`finally`, `then` and the combinators make for each call are reclaimed once
+nothing refers to them. A native or promise is traced like any other heap
+value: a promise's result and reactions, and a native's bound receiver and
+the promise it settles, are marked from it, and pending host calls and queued
+microtasks are roots. Natives made at startup are never freed. Closures,
+bound functions, strings and object shapes are not collected yet. Every shape
+transition is cached, so a property added in the same order to many objects
+reuses one shape; before this, a non-enumerable property (as the combinators'
+settled results add) made a new shape each time, and 4,000 turns of
+`p.finally(f)` plus the four combinators exhausted a 256 KiB cell.
+
 A collector unit does at most 60 points of work and is charged 32 steps:
 one point to visit a live object or array, one for each slot, element or
 root value read, two for each Map or Set entry, and three for each handle
@@ -133,7 +146,15 @@ more than its instruction, including its method lookup; the dearest,
 `Date.now()`, is charged 12 against 8.8, a margin of 36%. A closure call costs
 what its instructions charge. Before this, every method read allocated a
 48-byte function that was never freed, so 100,000 reads exhausted a 4 MiB
-cell.
+cell. Property writes and `in` compare the interned key (`length`,
+`prototype`, `lastIndex`, an array index) without copying it into a string.
+Re-measured the same way after that change (2,000,000 against 200,000
+iterations, 5 runs, a loop step 19.4 ns), a bare read such as `x = Math.abs`
+costs 21 to 23 ns per step it is charged, within the loop's own cost, so a read
+carries no extra charge.
+
+CI pins Hirsel v0.4.2-pre, which rejects the package's `hcfg` with "unknown
+field"; that red is expected until the pin moves and is not worked around.
 
 ## Wasm compute export
 

@@ -220,6 +220,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     vm.key_length = heap.key_from_str(heap.intern_str(mut vm.h, "length")?)
     vm.key_prototype = heap.key_from_str(heap.intern_str(mut vm.h, "prototype")?)
     vm.key_name = heap.key_from_str(heap.intern_str(mut vm.h, "name")?)
+    vm.key_last_index = heap.key_from_str(heap.intern_str(mut vm.h, "lastIndex")?)
     Ok(())
 }
 
@@ -329,26 +330,10 @@ fn read_intrinsic(mut vm: Vm, target: u64, entry: Intrinsic) -> Result[u64, u64]
     }
 }
 
-/// The array index a string key names (ECMA-262 §6.1.7: a canonical numeric string below
-/// 2^32 - 1), read from the interned bytes without copying them.
+/// The array index a string key names, read from the interned bytes without copying them.
 pkg fn key_index(vm: Vm, key: u32) -> Option[u64] {
-    if heap.key_is_sym(key) {
-        return None
+    match heap.key_array_index(vm.h, key) {
+        Some(index) => Some(int.widen(index)),
+        None => None,
     }
-    let raw = str_js.raw_bytes(vm.h.strs, key)
-    let n = list.len(raw)
-    if n == 0 || n > 10 || (n > 1 && raw[0] == 48u8) {
-        return None
-    }
-    let mut index: u64 = 0
-    for b in raw {
-        if b < 48u8 || b > 57u8 {
-            return None
-        }
-        index = index * 10 + int.widen(b - 48u8)
-    }
-    if index >= 4294967295 {
-        return None
-    }
-    Some(index)
 }

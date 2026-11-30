@@ -449,6 +449,19 @@ fn law_depth_and_gc() -> Result[(), ()] {
     if finish_cell(mut stored).value_json != Some(clone(b"18002999")) {
         fail("an object stored during a collection was freed")
     }
+    // The natives and promises a Promise method makes per call are freed once unreachable. A turn
+    // below makes at least 160 bytes of them that live only until it ends (`finally`: two bound
+    // natives of 48 bytes and a 64-byte promise), so 4,000 turns need 640,000 bytes, past the
+    // 262,144-byte limit, unless they are collected. Each of the five awaits yields 1 (ECMA-262
+    // §27.2.5.3, §27.2.4.1-5), so the sum is 5 * 4000 = 20000.
+    let mut churn = start_cell(string.from(
+        "const p = Promise.resolve(1); const f = () => 0; let s = 0; for (let i = 0; i < 4000; i++) { s += await p.finally(f); s += (await Promise.all([p]))[0]; s += (await Promise.allSettled([p]))[0].value; s += await Promise.any([p]); s += await Promise.race([p]); } return s"),
+        list.new(), limits)
+    let churned = finish_cell(mut churn)
+    if churned.value_json != Some(clone(b"20000")) || churned.usage.peak_bytes >
+        limits.charged_bytes {
+        fail("per-call Promise natives and promises were not freed")
+    }
     let recurse = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
     let Some(error) = view recurse.error else {
         fail("recursion exceeded the frame budget")

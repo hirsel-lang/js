@@ -105,6 +105,7 @@ fn queue_tool(mut vm: Vm, take name: String, args: List[u64]) -> Result[u64, u64
     }
     let id = vm.next_call_id
     vm.next_call_id += 1
+    heap.gc_shade(mut vm.h, heap.promise_value(prom))
     map.insert(mut vm.pending_calls, id, PendingHostCall(prom: prom, name: clone(name), span: span))
     list.push(mut vm.outbound_calls, js.Intent(id: id, name: take name, args_json: take raw,
         site: js.cell_site(vm.prog.source, span)))

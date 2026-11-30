@@ -81,6 +81,7 @@ pkg opaque type Vm: send {
     key_length: u32,
     key_prototype: u32,
     key_name: u32,
+    key_last_index: u32,
     done: Option[js.CellOutcome]
 }
 
@@ -236,11 +237,13 @@ pkg fn start(take prog: bc.CompiledProgram, limits: js.CellLimits, compile_steps
         key_length: 0,
         key_prototype: 0,
         key_name: 0,
+        key_last_index: 0,
         done: None,
     )
     if let Error(_) = install_builtins(mut vm) {
         return Error(start_failure(compile_steps, vm.h.heap_peak))
     }
+    heap.seal_natives(mut vm.h)
     let Ok(root_prom) = heap.alloc_promise(mut vm.h) else {
         return Error(start_failure(compile_steps, vm.h.heap_peak))
     }
@@ -441,7 +444,7 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
             return
         }
         vm.h.promises[int.widen(inner_id)].handled = true
-        list.push(mut vm.h.promises[int.widen(inner_id)].reactions, heap.PromReaction(
+        heap.push_reaction(mut vm.h, inner_id, heap.PromReaction(
             on_fulfill: val.UNDEFINED,
             on_reject: val.UNDEFINED,
             target_prom: pid,
@@ -506,9 +509,7 @@ pkg fn attach_promise_then(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64
     vm.h.promises[idx].handled = true
     let st = vm.h.promises[idx].state
     if st == heap.PROM_PENDING {
-        heap.gc_shade(mut vm.h, on_fulfill)
-        heap.gc_shade(mut vm.h, on_reject)
-        list.push(mut vm.h.promises[idx].reactions, heap.PromReaction(on_fulfill: on_fulfill,
+        heap.push_reaction(mut vm.h, pid, heap.PromReaction(on_fulfill: on_fulfill,
             on_reject: on_reject, target_prom: target, resume_frame: heap.NO_HANDLE))
     } else if st == heap.PROM_FULFILLED {
         let rv = vm.h.promises[idx].result
@@ -662,8 +663,7 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
         }
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
-        if !heap.key_is_sym(key) && str_js.to_utf8_string(vm.h.strs, key) == "prototype" &&
-            val.is_kind(value, val.KIND_OBJ) {
+        if key == vm.key_prototype && val.is_kind(value, val.KIND_OBJ) {
             heap.gc_shade(mut vm.h, value)
             vm.h.closures[int.widen(cid)].class_proto = val.unbox_handle(value)
             return Ok(())
@@ -687,20 +687,17 @@ fn write_prop(mut vm: Vm, target: u64, key: u32, value: u64, destination: Option
         }
         Ok(())
     } else if val.is_kind(target, val.KIND_REGEX) {
-        if !heap.key_is_sym(key) && str_js.to_utf8_string(vm.h.strs, key) == "lastIndex" {
+        if key == vm.key_last_index {
             let nf = to_number(mut vm, value)?
             vm.h.regexes[int.widen(val.unbox_handle(target))].last_index = val.to_uint32(nf)
         }
         Ok(())
     } else if val.is_kind(target, val.KIND_BYTES) {
-        if !heap.key_is_sym(key) {
-            let kstr = str_js.to_utf8_string(vm.h.strs, key)
-            if let Ok(idx) = std.int.parse_uint(kstr, 10u32) {
-                let bid: u64 = int.widen(val.unbox_handle(target))
-                if idx < list.len(vm.h.bytes_list[bid].data) {
-                    let nf = to_number(mut vm, value)?
-                    vm.h.bytes_list[bid].data[idx] = int.truncate(val.to_int32(nf))
-                }
+        if let Some(idx) = key_index(vm, key) {
+            let bid: u64 = int.widen(val.unbox_handle(target))
+            if idx < list.len(vm.h.bytes_list[bid].data) {
+                let nf = to_number(mut vm, value)?
+                vm.h.bytes_list[bid].data[idx] = int.truncate(val.to_int32(nf))
             }
         }
         Ok(())
@@ -1060,7 +1057,8 @@ const GC_WORK_POINTS: u64 = 6
 
 // Roots in the order they are read. The heap's own tables, the globals, the suspended async
 // frames and the host-call errors are read while the program runs; stores into them are
-// barriered. From `GC_ROOT_REGS` on the program is held.
+// barriered. From `GC_ROOT_REGS` on the program is held. Pending host calls and microtasks hold
+// promise handles outside values, so they are read as roots too; both are barriered as well.
 const GC_ROOT_TABLES: u8 = 0u8
 
 const GC_ROOT_GLOBALS: u8 = 1u8
@@ -1077,7 +1075,11 @@ const GC_ROOT_PENDING: u8 = 6u8
 
 const GC_ROOT_WORK: u8 = 7u8
 
-const GC_ROOT_DONE: u8 = 8u8
+const GC_ROOT_CALLS: u8 = 8u8
+
+const GC_ROOT_MICROTASKS: u8 = 9u8
+
+const GC_ROOT_DONE: u8 = 10u8
 
 fn gc_start(mut vm: Vm) {
     heap.gc_begin(mut vm.h)
@@ -1187,10 +1189,11 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
             return 0
         }
         let header = match view vm.saved_frames[at] {
-            Some(frame) => Some((frame.this_val, frame.ctor_obj, list.len(frame.regs))),
+            Some(frame) => Some((frame.this_val, frame.ctor_obj, frame.result_prom, list.len(
+                frame.regs))),
             None => None,
         }
-        let Some((this_val, ctor_obj, count)) = header else {
+        let Some((this_val, ctor_obj, result_prom, count)) = header else {
             vm.gc_at = at + 1
             return 1
         }
@@ -1198,7 +1201,8 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
         if vm.gc_inner == 0 {
             heap.gc_shade(mut vm.h, this_val)
             heap.gc_shade(mut vm.h, ctor_obj)
-            used = 2
+            heap.gc_shade(mut vm.h, heap.promise_value(result_prom))
+            used = 3
         }
         let from = order.min(vm.gc_inner, count)
         let end = order.min(count, from + room)
@@ -1223,7 +1227,8 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
         if vm.gc_inner == 0 {
             heap.gc_shade(mut vm.h, vm.frames[at].this_val)
             heap.gc_shade(mut vm.h, vm.frames[at].ctor_obj)
-            used = 2
+            heap.gc_shade(mut vm.h, heap.promise_value(vm.frames[at].async_prom))
+            used = 3
         }
         let count = list.len(vm.frames[at].args)
         let from = vm.gc_inner
@@ -1245,8 +1250,43 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
             None => val.UNDEFINED,
         }
         heap.gc_shade(mut vm.h, thrown)
+        heap.gc_shade(mut vm.h, heap.promise_value(vm.root_prom))
         gc_next_root(mut vm)
-        return 2
+        return 3
+    }
+    if stage == GC_ROOT_CALLS {
+        // Call ids run from 1 to `next_call_id`; a settled call has left the map.
+        let from = order.max(at, 1)
+        let end = order.min(vm.next_call_id, from + room)
+        let mut id = from
+        while id < end {
+            let prom = match map.get(vm.pending_calls, id) {
+                Some(pending) => pending.prom,
+                None => heap.NO_HANDLE,
+            }
+            heap.gc_shade(mut vm.h, heap.promise_value(prom))
+            id += 1
+        }
+        vm.gc_at = end
+        if end >= vm.next_call_id {
+            gc_next_root(mut vm)
+        }
+        return end - from + 1
+    }
+    if stage == GC_ROOT_MICROTASKS {
+        let count = deque.len(vm.microtasks)
+        let end = order.min(count, at + room / 4 + 1)
+        let mut i = at
+        while i < end {
+            let task = option.unwrap(deque.get(vm.microtasks, i))
+            shade_microtask(mut vm.h, task)
+            i += 1
+        }
+        vm.gc_at = end
+        if end >= count {
+            gc_next_root(mut vm)
+        }
+        return (end - at) * 4 + 1
     }
     if at >= list.len(vm.callback_work) {
         gc_next_root(mut vm)
@@ -1631,15 +1671,10 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                     None => false
                 }
             } else if val.is_kind(target, val.KIND_ARR) {
-                if !heap.key_is_sym(key) {
-                    let s = str_js.to_utf8_string(vm.h.strs, key)
-                    if s == "length" {
-                        true
-                    } else if let Ok(i) = std.int.parse_uint(s, 10u32) {
-                        i < list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
-                    } else {
-                        false
-                    }
+                if key == vm.key_length {
+                    true
+                } else if let Some(i) = key_index(vm, key) {
+                    i < list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
                 } else {
                     false
                 }
@@ -2200,7 +2235,7 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
                 async_parents: take parents,
             ))
             vm.h.promises[int.widen(pid)].handled = true
-            list.push(mut vm.h.promises[int.widen(pid)].reactions, heap.PromReaction(
+            heap.push_reaction(mut vm.h, pid, heap.PromReaction(
                 on_fulfill: val.UNDEFINED,
                 on_reject: val.UNDEFINED,
                 target_prom: heap.NO_HANDLE,
@@ -2587,7 +2622,24 @@ fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
 // ---- Microtask Drain & Sans-IO Step Driver ----
 fn enqueue(mut vm: Vm, task: Microtask) {
     if let Ok(()) = heap.charge(mut vm.h, 32) {
+        shade_microtask(mut vm.h, task)
         deque.push_back(mut vm.microtasks, task)
+    }
+}
+
+// A microtask's values and promise handles, shaded when it is queued and read as a root.
+fn shade_microtask(mut h: heap.JsHeap, task: Microtask) {
+    match task {
+        MReact(source, _, value, handler, target) => {
+            heap.gc_shade(mut h, heap.promise_value(source))
+            heap.gc_shade(mut h, value)
+            heap.gc_shade(mut h, handler)
+            heap.gc_shade(mut h, heap.promise_value(target))
+        },
+        MResumeAsync(source, _, _, value) => {
+            heap.gc_shade(mut h, heap.promise_value(source))
+            heap.gc_shade(mut h, value)
+        },
     }
 }
 
@@ -2612,6 +2664,8 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
         take_work(mut vm, 1)?
         let task = option.unwrap(deque.pop_front(mut vm.microtasks))
         vm.h.heap_bytes -= 32
+        // The task leaves the queue for a frame or a continuation the collector may have read.
+        shade_microtask(mut vm.h, task)
         match take task {
             MReact(source, is_fulfill, value, handler, target_prom) => {
                 if resumable_handler(vm, handler) {
@@ -2670,6 +2724,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     return Error(exc)
                 }
                 let sf = option.unwrap(replace(mut vm.saved_frames[int.widen(sf_idx)], None))
+                heap.gc_shade_frame(mut vm.h, sf)
                 list.push(mut vm.free_saved_frames, sf_idx)
                 let need = list.len(sf.regs) + 8u64
                 ensure_regs(mut vm, need)?

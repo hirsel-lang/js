@@ -281,16 +281,15 @@ fn keyed_converts_value(vm: Vm, work: KeyedWork, key: u32) -> bool {
     if !store_converts_value(vm, work.target, work.value) || heap.key_is_sym(key) {
         return false
     }
-    let name = str_js.to_utf8_string(vm.h.strs, key)
     if val.is_kind(work.target, val.KIND_ARR) {
-        return name == "length"
+        return key == vm.key_length
     }
     if val.is_kind(work.target, val.KIND_REGEX) {
-        return name == "lastIndex"
+        return key == vm.key_last_index
     }
-    match std.int.parse_uint(name, 10u32) {
-        Ok(_) => true,
-        Error(_) => false,
+    match key_index(vm, key) {
+        Some(_) => true,
+        None => false,
     }
 }
 

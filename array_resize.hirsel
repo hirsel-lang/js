@@ -12,8 +12,7 @@ fn array_resize(mut vm: Vm, receiver: u64, key: u32, value: u64) -> Result[Optio
     if !val.is_kind(receiver, val.KIND_ARR) || heap.key_is_sym(key) {
         return Ok(None)
     }
-    let name = str_js.to_utf8_string(vm.h.strs, key)
-    if name == "length" {
+    if key == vm.key_length {
         let number = to_number(mut vm, value)?
         let size: u64 = int.widen(val.to_uint32(number))
         if !float.eq(float.from_int(size), number) {
@@ -21,10 +20,8 @@ fn array_resize(mut vm: Vm, receiver: u64, key: u32, value: u64) -> Result[Optio
         }
         return Ok(Some(prepare_resize(mut vm, receiver, size, None, val.UNDEFINED)?))
     }
-    if let Ok(index) = std.int.parse_uint(name, 10u32) {
-        if index < 4294967295u64 {
-            return Ok(Some(prepare_resize(mut vm, receiver, index + 1, Some(index), value)?))
-        }
+    if let Some(index) = key_index(vm, key) {
+        return Ok(Some(prepare_resize(mut vm, receiver, index + 1, Some(index), value)?))
     }
     Ok(None)
 }

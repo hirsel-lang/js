@@ -1932,7 +1932,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
             if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
                 let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom: u32 = int.truncate(val.unbox_i32(pv))
+                let out_prom = val.unbox_handle(pv)
                 resolve_promise(mut vm, out_prom, arr_v)
             }
             Ok(val.UNDEFINED)
@@ -1967,7 +1967,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
             if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
                 let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom: u32 = int.truncate(val.unbox_i32(pv))
+                let out_prom = val.unbox_handle(pv)
                 resolve_promise(mut vm, out_prom, arr_v)
             }
             Ok(val.UNDEFINED)
@@ -1989,7 +1989,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
             if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
                 let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom: u32 = int.truncate(val.unbox_i32(pv))
+                let out_prom = val.unbox_handle(pv)
                 let err_v = make_error_obj(mut vm, string.from("AggregateError"), string.from(
                     "All promises were rejected"))
                 if let Error(take error) = def_obj_prop(mut vm, val.unbox_handle(err_v),
@@ -2719,7 +2719,7 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
         return Ok(val.box_obj(val.KIND_PROMISE, out_prom))
     }
     // Shared state object for all / allSettled / any:
-    // slots via properties: `__rem` (count left), `__arr` (result array), `__prom` (out_prom id as i32)
+    // properties `a` (the result array) and `p` (the out promise); `aux_i64` counts what is left
     let mut slots: List[u64] = list.with_capacity(n)
     list.fill(mut slots, n, val.UNDEFINED)
     let arr_id = match heap.alloc_arr(mut vm.h, take slots) {
@@ -2735,8 +2735,8 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
         val.KIND_ARR, arr_id)) {
         return Err_range(mut vm, take error)
     }
-    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("p"), val.box_i32(
-        int.truncate(out_prom))) {
+    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("p"), val.box_obj(
+        val.KIND_PROMISE, out_prom)) {
         return Err_range(mut vm, take error)
     }
     let state_v = val.box_obj(val.KIND_OBJ, state_id)

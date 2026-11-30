@@ -42,7 +42,7 @@ pkg type ShapeProp: send {
 pkg type Shape: send {
     props: List[ShapeProp],
     index: Map[u32, u32], // prop key -> index into props
-    transitions: Map[u32, u32], // (key -> next shape id) for data props
+    transitions: Map[u64, u32], // (key, enumerable) -> next shape id for data props
     slot_count: u32
 }
 
@@ -108,6 +108,7 @@ pkg type NativeId: send = NHostTool(String) | NBuiltin(u32) | NPromiseResolve(u3
 
 pkg type JsNative: send {
     alive: bool,
+    mark: bool,
     id: NativeId,
     name: String,
     bound_receiver: u64
@@ -141,6 +142,7 @@ pkg type FrameSite: send {
 
 pkg type JsPromise: send {
     alive: bool,
+    mark: bool,
     state: u8,
     result: u64,
     handled: bool,
@@ -255,6 +257,10 @@ pkg type JsHeap: send {
     // Free lists for slot reuse after GC
     free_objs: List[u32],
     free_arrs: List[u32],
+    free_natives: List[u32],
+    free_promises: List[u32],
+    // Natives below this index were made while the VM started; they are never freed.
+    native_floor: u64,
     // Builtin prototype object handles
     proto_object: u32,
     proto_error: u32,
@@ -308,6 +314,9 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         gens: list.new(),
         free_objs: list.new(),
         free_arrs: list.new(),
+        free_natives: list.new(),
+        free_promises: list.new(),
+        native_floor: 0,
         proto_object: NO_HANDLE,
         proto_error: NO_HANDLE,
         heap_bytes: 0u64,
@@ -399,12 +408,40 @@ pkg fn alloc_closure(mut h: JsHeap, take c: JsClosure) -> Result[u32, String] {
 
 pkg fn alloc_native(mut h: JsHeap, take id_kind: NativeId, take name: String, receiver: u64) ->
     Result[u32, String] {
-    charge(mut h, 48u64)?
+    charge(mut h, NATIVE_BYTES)?
     gc_shade(mut h, receiver)
+    match id_kind {
+        NPromiseResolve(pid) => gc_shade(mut h, promise_value(pid)),
+        NPromiseReject(pid) => gc_shade(mut h, promise_value(pid)),
+        _ => (),
+    }
+    let native = JsNative(alive: true, mark: gc_new_mark(h), id: take id_kind, name: take name,
+        bound_receiver: receiver)
+    if let Some(free) = list.pop(mut h.free_natives) {
+        h.natives[int.widen(free)] = take native
+        return Ok(free)
+    }
     let id: u32 = int.narrow(list.len(h.natives))
-    list.push(mut h.natives, JsNative(alive: true, id: take id_kind, name: take name,
-        bound_receiver: receiver))
+    list.push(mut h.natives, take native)
     Ok(id)
+}
+
+const NATIVE_BYTES: u64 = 48
+
+const PROMISE_BYTES: u64 = 64
+
+/// A promise handle as a value the collector can trace; `NO_HANDLE` is undefined.
+pkg fn promise_value(pid: u32) -> u64 {
+    if pid == NO_HANDLE {
+        val.UNDEFINED
+    } else {
+        val.box_obj(val.KIND_PROMISE, pid)
+    }
+}
+
+/// Every native made so far is permanent: called once the VM has installed its builtins.
+pkg fn seal_natives(mut h: JsHeap) {
+    h.native_floor = list.len(h.natives)
 }
 
 pkg fn alloc_bound(mut h: JsHeap, target: u64, bound_this: u64, take args: List[u64]) -> Result[u32,
@@ -420,11 +457,24 @@ pkg fn alloc_bound(mut h: JsHeap, target: u64, bound_this: u64, take args: List[
 }
 
 pkg fn alloc_promise(mut h: JsHeap) -> Result[u32, String] {
-    charge(mut h, 64u64)?
+    charge(mut h, PROMISE_BYTES)?
+    let promise = JsPromise(alive: true, mark: gc_new_mark(h), state: PROM_PENDING,
+        result: val.UNDEFINED, handled: false, reactions: list.new(), rejection: list.new())
+    if let Some(free) = list.pop(mut h.free_promises) {
+        h.promises[int.widen(free)] = take promise
+        return Ok(free)
+    }
     let id: u32 = int.narrow(list.len(h.promises))
-    list.push(mut h.promises, JsPromise(alive: true, state: PROM_PENDING, result: val.UNDEFINED,
-        handled: false, reactions: list.new(), rejection: list.new()))
+    list.push(mut h.promises, take promise)
     Ok(id)
+}
+
+/// Adds a reaction to a pending promise, shading what it refers to (rule 1 below).
+pkg fn push_reaction(mut h: JsHeap, pid: u32, reaction: PromReaction) {
+    gc_shade(mut h, reaction.on_fulfill)
+    gc_shade(mut h, reaction.on_reject)
+    gc_shade(mut h, promise_value(reaction.target_prom))
+    list.push(mut h.promises[int.widen(pid)].reactions, reaction)
 }
 
 pkg fn alloc_map(mut h: JsHeap) -> Result[u32, String] {
@@ -528,9 +578,9 @@ pkg fn shape_lookup(h: JsHeap, shape_id: u32, key: u32) -> Option[ShapeProp] {
     Some(sh.props[int.widen(idx)])
 }
 
-/// The array index a property key names (ECMA-262 §6.1.7): a canonical numeric string below
-/// 2^32 - 1.
-fn key_array_index(h: JsHeap, key: u32) -> Option[u32] {
+/// The array index a string key names (ECMA-262 §6.1.7: a canonical numeric string below
+/// 2^32 - 1), read from the interned bytes without copying them.
+pkg fn key_array_index(h: JsHeap, key: u32) -> Option[u32] {
     if key_is_sym(key) {
         return None
     }
@@ -590,18 +640,20 @@ fn insert_prop(mut props: List[ShapeProp], mut index: Map[u32, u32], at: u64, pr
     map.insert(mut index, prop.key, int.narrow(at))
 }
 
+// Every data property add is a cached transition, enumerable or not, so objects built alike share
+// shapes instead of leaving a new one behind each time (shapes are never freed).
 fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> Result[u32, String] {
-    if enumerable {
-        if let Some(next_id) = map.get(h.shapes[int.widen(shape_id)].transitions, key) {
-            return Ok(next_id)
-        }
-    }
-    let count = list.len(h.shapes[int.widen(shape_id)].props) + 1
-    charge(mut h, shape_storage(count) + (if enumerable {
-        24u64
+    let wide: u64 = int.widen(key)
+    let edge: u64 = wide | (if enumerable {
+        0x100000000u64
     } else {
         0u64
-    }))?
+    })
+    if let Some(next_id) = map.get(h.shapes[int.widen(shape_id)].transitions, edge) {
+        return Ok(next_id)
+    }
+    let count = list.len(h.shapes[int.widen(shape_id)].props) + 1
+    charge(mut h, shape_storage(count) + 24u64)?
     let mut props: List[ShapeProp] = clone(h.shapes[int.widen(shape_id)].props)
     let mut index: Map[u32, u32] = clone(h.shapes[int.widen(shape_id)].index)
     let slot = h.shapes[int.widen(shape_id)].slot_count
@@ -611,9 +663,7 @@ fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> R
     let next_id: u32 = int.narrow(list.len(h.shapes))
     list.push(mut h.shapes, Shape(props: take props, index: take index, transitions: map.new(),
         slot_count: slot + 1u32))
-    if enumerable {
-        map.insert(mut h.shapes[int.widen(shape_id)].transitions, key, next_id)
-    }
+    map.insert(mut h.shapes[int.widen(shape_id)].transitions, edge, next_id)
     Ok(next_id)
 }
 
@@ -801,13 +851,15 @@ pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
     None
 }
 
-// ---- Incremental mark and sweep over the object and array arenas ----
+// ---- Incremental mark and sweep over the object, array, native and promise arenas ----
 //
 // A collection runs as charged chunks between the VM's units, and the program keeps running
-// between chunks while the heap is marked and swept. Only objects and arrays are freed; every
-// other heap table is a root that the mark phase walks with a cursor.
+// between chunks while the heap is marked and swept. Objects, arrays, natives and promises are
+// freed (natives made while the VM started are permanent); every other heap table is a root that
+// the mark phase walks with a cursor. A promise handle held outside a value (a frame's async
+// promise, a reaction's target, a microtask, a pending host call) is read as a root.
 //
-// An object or array is marked when its `mark` equals `gc_bit`. `gc_begin` flips the bit, so
+// An object, array, native or promise is marked when its `mark` equals `gc_bit`. `gc_begin` flips the bit, so
 // every survivor of the previous cycle starts unmarked without a clearing pass. A marked object
 // is gray while it waits in `gc_gray` (or is the container in `gc_scan`), and black once its
 // slots have been read.
@@ -835,8 +887,9 @@ pkg const GC_MARK: u8 = 1u8
 pkg const GC_SWEEP: u8 = 2u8
 
 /// Collector work is counted in points; the VM debits 32 steps for each unit of at most 60 points
-/// (`vm.GC_CHUNK_STEPS`). A gray object costs one point to visit and one per slot or element read,
-/// a root-table value costs one, a Map or Set entry two, and the sweep costs three per handle.
+/// (`vm.GC_CHUNK_STEPS`). A gray object costs one point to visit and one per slot or element read
+/// (a promise reaction is three), a root-table value costs one, a Map or Set entry two, and the
+/// sweep costs three per handle.
 const GC_SWEEP_POINTS: u64 = 3
 
 fn gc_new_mark(h: JsHeap) -> bool {
@@ -864,6 +917,16 @@ pkg fn gc_shade(mut h: JsHeap, v: u64) {
             h.arrs[id].mark = h.gc_bit
             list.push(mut h.gc_gray, v)
         }
+    } else if kind == val.KIND_NATIVE {
+        if id >= h.native_floor && id < list.len(h.natives) && h.natives[id].mark != h.gc_bit {
+            h.natives[id].mark = h.gc_bit
+            list.push(mut h.gc_gray, v)
+        }
+    } else if kind == val.KIND_PROMISE {
+        if id < list.len(h.promises) && h.promises[id].mark != h.gc_bit {
+            h.promises[id].mark = h.gc_bit
+            list.push(mut h.gc_gray, v)
+        }
     }
 }
 
@@ -888,6 +951,7 @@ pkg fn gc_shade_frame(mut h: JsHeap, frame: SavedFrame) {
     }
     gc_shade(mut h, frame.this_val)
     gc_shade(mut h, frame.ctor_obj)
+    gc_shade(mut h, promise_value(frame.result_prom))
     for v in frame.regs {
         gc_shade(mut h, v)
     }
@@ -946,10 +1010,25 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
             let Some(next) = list.pop(mut h.gc_gray) else {
                 break
             }
+            used += 1
+            let next_kind = val.obj_kind(next)
+            if next_kind == val.KIND_NATIVE {
+                // A native is read whole: its receiver and the promise it settles.
+                let at: u64 = int.widen(val.unbox_handle(next))
+                let receiver = h.natives[at].bound_receiver
+                let settles = match view h.natives[at].id {
+                    NPromiseResolve(pid) => promise_value(pid),
+                    NPromiseReject(pid) => promise_value(pid),
+                    _ => val.UNDEFINED,
+                }
+                gc_shade(mut h, receiver)
+                gc_shade(mut h, settles)
+                used += 2
+                continue
+            }
             h.gc_scan = next
             h.gc_scan_at = 0
-            used += 1
-            if val.obj_kind(next) == val.KIND_OBJ {
+            if next_kind == val.KIND_OBJ {
                 let proto = h.objs[int.widen(val.unbox_handle(next))].proto
                 gc_shade_obj(mut h, proto)
             }
@@ -957,6 +1036,10 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
         }
         let container = h.gc_scan
         let id: u64 = int.widen(val.unbox_handle(container))
+        if val.obj_kind(container) == val.KIND_PROMISE {
+            used += gc_trace_promise(mut h, id, room - used)
+            continue
+        }
         let is_object = val.obj_kind(container) == val.KIND_OBJ
         let count = if is_object {
             list.len(h.objs[id].slots)
@@ -985,14 +1068,39 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
     used
 }
 
+// Reads a gray promise: its result, then each reaction's handlers and target. A settled promise
+// drops its reactions, so the cursor may be past the end.
+fn gc_trace_promise(mut h: JsHeap, id: u64, room: u64) -> u64 {
+    let mut used: u64 = 0
+    if h.gc_scan_at == 0 {
+        let result = h.promises[id].result
+        gc_shade(mut h, result)
+        used = 1
+        h.gc_scan_at = 1
+    }
+    let count = list.len(h.promises[id].reactions)
+    while used < room && h.gc_scan_at - 1 < count {
+        let reaction = h.promises[id].reactions[h.gc_scan_at - 1]
+        gc_shade(mut h, reaction.on_fulfill)
+        gc_shade(mut h, reaction.on_reject)
+        gc_shade(mut h, promise_value(reaction.target_prom))
+        used += 3
+        h.gc_scan_at += 1
+    }
+    if h.gc_scan_at - 1 >= count {
+        h.gc_scan = val.UNDEFINED
+    }
+    used
+}
+
 fn gc_next_table(mut h: JsHeap) {
     h.gc_table += 1u8
     h.gc_outer = 0
     h.gc_inner = 0
 }
 
-/// Reads the next entries of the root tables (closed upvalues, closures, natives, bound
-/// functions, promises, maps, sets and generators). Returns the points spent, at most `room`
+/// Reads the next entries of the root tables (closed upvalues, closures, bound functions, maps,
+/// sets and generators). Returns the points spent, at most `room`
 /// plus four, and whether every table has been read.
 pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
     let at = h.gc_outer
@@ -1026,16 +1134,6 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         return (4, false)
     }
     if table == 2u8 {
-        if at >= list.len(h.natives) {
-            gc_next_table(mut h)
-            return (0, false)
-        }
-        let receiver = h.natives[at].bound_receiver
-        gc_shade(mut h, receiver)
-        h.gc_outer = at + 1
-        return (1, false)
-    }
-    if table == 3u8 {
         if at >= list.len(h.bounds) {
             gc_next_table(mut h)
             return (0, false)
@@ -1061,34 +1159,7 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         gc_table_advance(mut h, end, count)
         return (used, false)
     }
-    if table == 4u8 {
-        if at >= list.len(h.promises) {
-            gc_next_table(mut h)
-            return (0, false)
-        }
-        let mut used: u64 = 0
-        if h.gc_inner == 0 {
-            let result = h.promises[at].result
-            gc_shade(mut h, result)
-            used = 1
-        }
-        // A settled promise drops its reactions, so the cursor may be past the end.
-        let count = list.len(h.promises[at].reactions)
-        let from = order.min(h.gc_inner, count)
-        let end = order.min(count, from + room / 2 + 1)
-        let mut i = from
-        while i < end {
-            let on_fulfill = h.promises[at].reactions[i].on_fulfill
-            let on_reject = h.promises[at].reactions[i].on_reject
-            gc_shade(mut h, on_fulfill)
-            gc_shade(mut h, on_reject)
-            i += 1
-        }
-        used += (end - from) * 2
-        gc_table_advance(mut h, end, count)
-        return (used, false)
-    }
-    if table == 5u8 {
+    if table == 3u8 {
         if at >= list.len(h.maps) {
             gc_next_table(mut h)
             return (0, false)
@@ -1109,7 +1180,7 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         gc_table_advance(mut h, end, count)
         return (used, false)
     }
-    if table == 6u8 {
+    if table == 4u8 {
         if at >= list.len(h.sets) {
             gc_next_table(mut h)
             return (0, false)
@@ -1129,7 +1200,7 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         gc_table_advance(mut h, end, count)
         return (used, false)
     }
-    if table == 7u8 {
+    if table == 5u8 {
         if at >= list.len(h.gens) {
             gc_next_table(mut h)
             return (0, false)
@@ -1138,9 +1209,11 @@ pkg fn gc_tables_step(mut h: JsHeap, room: u64) -> (u64, bool) {
         if h.gc_inner == 0 {
             let this_val = h.gens[at].frame.this_val
             let ctor_obj = h.gens[at].frame.ctor_obj
+            let result_prom = promise_value(h.gens[at].frame.result_prom)
             gc_shade(mut h, this_val)
             gc_shade(mut h, ctor_obj)
-            used = 2
+            gc_shade(mut h, result_prom)
+            used = 3
         }
         let count = list.len(h.gens[at].frame.regs)
         let from = order.min(h.gc_inner, count)
@@ -1176,7 +1249,17 @@ pkg fn gc_begin_sweep(mut h: JsHeap) {
     h.gc_outer = 0
 }
 
-/// Frees the next unmarked objects and arrays and refunds their bytes. Returns the points
+// Moves the sweep cursor to `at`, or to the next table once `at` reaches its end.
+fn gc_sweep_advance(mut h: JsHeap, at: u64, count: u64) {
+    if at >= count {
+        h.gc_table += 1u8
+        h.gc_outer = 0
+    } else {
+        h.gc_outer = at
+    }
+}
+
+/// Frees the next unmarked objects, arrays, natives and promises and refunds their bytes. Returns the points
 /// spent, at most `room` plus three, and whether the sweep and with it the cycle is finished.
 pkg fn gc_sweep_step(mut h: JsHeap, room: u64) -> (u64, bool) {
     let mut used: u64 = 0
@@ -1205,12 +1288,8 @@ pkg fn gc_sweep_step(mut h: JsHeap, room: u64) -> (u64, bool) {
             used += GC_SWEEP_POINTS
             i += 1
         }
-        h.gc_outer = i
-        if i >= count {
-            h.gc_table = 1u8
-            h.gc_outer = 0
-        }
-    } else {
+        gc_sweep_advance(mut h, i, count)
+    } else if h.gc_table == 1u8 {
         let count = list.len(h.arrs)
         let mut j = h.gc_outer
         while j < count && used < room {
@@ -1223,14 +1302,44 @@ pkg fn gc_sweep_step(mut h: JsHeap, room: u64) -> (u64, bool) {
             used += GC_SWEEP_POINTS
             j += 1
         }
-        h.gc_outer = j
+        gc_sweep_advance(mut h, j, count)
+    } else if h.gc_table == 2u8 {
+        let count = list.len(h.natives)
+        let mut j = order.max(h.gc_outer, h.native_floor)
+        while j < count && used < room {
+            if h.natives[j].alive && h.natives[j].mark != h.gc_bit {
+                freed += NATIVE_BYTES
+                h.natives[j] = JsNative(alive: false, mark: h.gc_bit, id: NBuiltin(0),
+                    name: string.new(), bound_receiver: val.UNDEFINED)
+                list.push(mut h.free_natives, int.narrow(j))
+            }
+            used += GC_SWEEP_POINTS
+            j += 1
+        }
+        gc_sweep_advance(mut h, j, count)
+    } else {
+        let count = list.len(h.promises)
+        let mut j = h.gc_outer
+        while j < count && used < room {
+            if h.promises[j].alive && h.promises[j].mark != h.gc_bit {
+                // A promise's reactions and trace are dropped with it; its charge covers them.
+                freed += PROMISE_BYTES
+                h.promises[j] = JsPromise(alive: false, mark: h.gc_bit, state: PROM_PENDING,
+                    result: val.UNDEFINED, handled: false, reactions: list.new(),
+                    rejection: list.new())
+                list.push(mut h.free_promises, int.narrow(j))
+            }
+            used += GC_SWEEP_POINTS
+            j += 1
+        }
+        gc_sweep_advance(mut h, j, count)
     }
     h.heap_bytes = if h.heap_bytes > freed {
         h.heap_bytes - freed
     } else {
         0u64
     }
-    if h.gc_table == 0u8 || h.gc_outer < list.len(h.arrs) {
+    if h.gc_table < 4u8 {
         return (used, false)
     }
     h.gc_phase = GC_IDLE

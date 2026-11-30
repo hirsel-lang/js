@@ -17,8 +17,10 @@ fn coerce_start(value: u64, string_hint: bool) -> CoerceWork {
 }
 
 /// The preferred type a conversion site passes to ToPrimitive (ECMA-262 §7.1.1), or the
-/// per-element number conversion of a typed array's source list.
+/// per-element number conversion of a typed array's source list, or the per-value string
+/// conversion of a record.
 pkg type ArgHint: send = NoConversion | NumberArg | StringArg | DefaultArg | NumberElements
+    | StringValues
 
 fn coerce_hinted(value: u64, hint: ArgHint) -> CoerceWork {
     let mut work = coerce_start(value, false)
@@ -75,14 +77,131 @@ fn primitive_op_step(mut vm: Vm, mut work: OpCoercionWork, reply: Option[u64]) -
 }
 
 /// Whether converting `value` to a primitive can run guest code: a plain object's
-/// `Symbol.toPrimitive`, `valueOf` and `toString`, or an array's elements through `join`. Such a
-/// value converts on the continuation driver; every other value has a fixed native conversion.
+/// `Symbol.toPrimitive`, `valueOf` and `toString`, an array's elements through `join`, or an
+/// error whose `name` or `message` is such a value. Such a value converts on the continuation
+/// driver; every other value has a fixed native conversion.
 fn converts_on_driver(vm: Vm, value: u64) -> bool {
     if val.is_kind(value, val.KIND_ARR) {
         return true
     }
+    if !val.is_kind(value, val.KIND_OBJ) {
+        return false
+    }
+    let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
+    kind == heap.SUB_PLAIN || (kind == heap.SUB_ERROR && (error_part_converts(vm, value, "name") ||
+        error_part_converts(vm, value, "message")))
+}
+
+fn is_error(vm: Vm, value: u64) -> bool {
     val.is_kind(value, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind ==
-        heap.SUB_PLAIN
+        heap.SUB_ERROR
+}
+
+/// An error's `name` or `message` value, own or inherited.
+fn error_part(vm: Vm, error: u64, part: String) -> Option[u64] {
+    let Some(id) = map.get(vm.h.strs.intern, string.as_bytes(part)) else {
+        return None
+    }
+    match heap.obj_find(vm.h, val.unbox_handle(error), heap.key_from_str(id)) {
+        Some((owner, prop)) => Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)]),
+        None => None,
+    }
+}
+
+// A nested error counts without looking inside it, so an error that names itself ends here.
+fn error_part_converts(vm: Vm, error: u64, part: String) -> bool {
+    match error_part(vm, error, part) {
+        Some(value) => {
+            if val.is_kind(value, val.KIND_ARR) {
+                return true
+            }
+            if !val.is_kind(value, val.KIND_OBJ) {
+                return false
+            }
+            let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
+            kind == heap.SUB_PLAIN || kind == heap.SUB_ERROR
+        },
+        None => false,
+    }
+}
+
+// Error.prototype.toString (ECMA-262 §20.5.3.4) for an error whose `name` or `message` converts
+// on the driver: the name converts first, then the message.
+pkg type ErrorTextWork: send {
+    name: u64,
+    message: u64,
+    named: bool,
+    convert: CoerceWork
+}
+
+fn start_error_text(mut vm: Vm, error: u64) -> Result[ErrorTextWork, u64] {
+    let name = match error_part(vm, error, "name") {
+        Some(value) => value,
+        None => val.box_str(intern_or_throw(mut vm, string.from("Error"))?),
+    }
+    let message = match error_part(vm, error, "message") {
+        Some(value) => value,
+        None => val.box_str(intern_or_throw(mut vm, string.new())?),
+    }
+    Ok(ErrorTextWork(name: name, message: message, named: false, convert: coerce_start(name, true)))
+}
+
+fn error_text_step(mut vm: Vm, mut work: ErrorTextWork, reply: Option[u64]) -> Result[CallbackNext,
+    u64] {
+    let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
+        Complete(value) => value,
+        take pending => return Ok(take pending),
+    }
+    if !work.named {
+        work.name = primitive
+        work.named = true
+        work.convert = coerce_start(work.message, true)
+        return Ok(Continue)
+    }
+    let mut text = to_string_native(mut vm, work.name)?
+    let message = to_string_native(mut vm, primitive)?
+    if string.byte_len(message) != 0 {
+        string.push(mut text, ": ")
+        string.push(mut text, message)
+    }
+    Ok(Complete(alloc_str_val(mut vm, take text)?))
+}
+
+// An object rest pattern whose excluded keys include a value that converts on the driver. The
+// keys convert in pattern order, then the copy runs once with the primitives.
+pkg type RestWork: send {
+    source: u64,
+    keys: List[u64],
+    index: u64,
+    converting: bool,
+    convert: CoerceWork,
+    reserved: u64
+}
+
+fn rest_step(mut vm: Vm, mut work: RestWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if work.converting {
+        match coerce_step(mut vm, mut work.convert, reply)? {
+            Complete(primitive) => {
+                work.keys[work.index] = primitive
+            },
+            take pending => return Ok(take pending),
+        }
+        work.index += 1
+        work.converting = false
+        return Ok(Continue)
+    }
+    if work.index < list.len(work.keys) {
+        let key = work.keys[work.index]
+        if converts_on_driver(vm, key) {
+            work.convert = coerce_start(key, true)
+            work.converting = true
+        } else {
+            work.index += 1
+        }
+        return Ok(Continue)
+    }
+    admit_bulk(mut vm, list.len(work.keys) + rest_width(vm, work.source))?
+    Ok(Complete(object_rest(mut vm, work.source, work.keys)?))
 }
 
 fn coerce_primitive(value: u64) -> bool {

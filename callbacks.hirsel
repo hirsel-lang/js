@@ -19,7 +19,8 @@ pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(Colle
     | Regex(RegexWork) | Args(ArgsWork) | Keyed(KeyedWork) | OpCoercion(OpCoercionWork) | Join(
     JoinWork) | Flat(FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(
     StringFinishWork) | Clone(CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(
-    SettleWork) | Finally(FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork)
+    SettleWork) | Finally(FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork) | ErrorText(
+    ErrorTextWork) | Rest(RestWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
@@ -358,6 +359,8 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Finally(mut work) => finally_step(mut vm, mut work, reply),
         Entries(mut work) => entries_next(mut vm, mut work, reply),
         Spread(mut work) => spread_step(mut vm, mut work, reply),
+        ErrorText(mut work) => error_text_step(mut vm, mut work, reply),
+        Rest(mut work) => rest_step(mut vm, mut work, reply),
     }
 }
 
@@ -390,6 +393,8 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Finally(_) => 0,
         Entries(w) => w.reserved,
         Spread(_) => 0,
+        ErrorText(_) => 0,
+        Rest(w) => w.reserved,
     }
 }
 
@@ -563,6 +568,16 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         Spread(w) => {
             heap.root(mut roots, w.target)
             heap.root(mut roots, w.source)
+        },
+        ErrorText(w) => {
+            heap.root(mut roots, w.name)
+            heap.root(mut roots, w.message)
+            heap.root(mut roots, w.convert.value)
+        },
+        Rest(w) => {
+            heap.root(mut roots, w.source)
+            heap.root(mut roots, w.convert.value)
+            heap.root_list(mut roots, w.keys)
         },
         Finally(w) => {
             heap.root(mut roots, w.callback)

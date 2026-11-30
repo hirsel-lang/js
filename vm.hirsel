@@ -741,6 +741,43 @@ fn read_elem(mut vm: Vm, target: u64, idx_val: u64) -> Result[PropertyRead, u64]
     read_prop(mut vm, target, key)
 }
 
+fn rest_width(vm: Vm, src: u64) -> u64 {
+    if val.is_kind(src, val.KIND_OBJ) {
+        list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(val.unbox_handle(src))].shape)].props)
+    } else {
+        0
+    }
+}
+
+/// A new object with the own enumerable properties of `src` whose keys are not in `keys`; the
+/// caller admits the work.
+fn object_rest(mut vm: Vm, src: u64, keys: List[u64]) -> Result[u64, u64] {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e)
+    }
+    if val.is_kind(src, val.KIND_OBJ) {
+        let mut skip: Map[u32, bool] = map.new()
+        for key in keys {
+            let k = to_prop_key(mut vm, key)?
+            map.insert(mut skip, k, true)
+        }
+        let sid = val.unbox_handle(src)
+        let sh = vm.h.objs[int.widen(sid)].shape
+        let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
+        for pr in props {
+            if !pr.enumerable || map.contains(skip, pr.key) {
+                continue
+            }
+            let pv = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
+            if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pr.key, pv, true) {
+                return Err_range(mut vm, take e)
+            }
+        }
+    }
+    Ok(val.box_obj(val.KIND_OBJ, oid))
+}
+
 pkg fn set_elem(mut vm: Vm, target: u64, idx_val: u64, value: u64) -> Result[(), u64] {
     write_elem(mut vm, target, idx_val, value, None)
 }
@@ -2246,40 +2283,29 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             } else {
                 0
             }
-            let copied = if val.is_kind(src, val.KIND_OBJ) {
-                list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(val.unbox_handle(
-                    src))].shape)].props)
+            admit_bulk(mut vm, excluded + rest_width(vm, src))?
+            let keys: List[u64] = if val.is_kind(excl, val.KIND_ARR) {
+                clone(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
             } else {
-                0
+                list.new()
             }
-            admit_bulk(mut vm, excluded + copied)?
-            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            if val.is_kind(src, val.KIND_OBJ) {
-                let mut skip: Map[u32, bool] = map.new()
-                if val.is_kind(excl, val.KIND_ARR) {
-                    let es: List[u64] = clone(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
-                    for ev in es {
-                        let k = to_prop_key(mut vm, ev)?
-                        map.insert(mut skip, k, true)
+            for key in keys {
+                if converts_on_driver(vm, key) {
+                    let reserved = excluded * bytes[u64]
+                    if let Error(_) = heap.charge(mut vm.h, reserved) {
+                        return Error(val.UNDEFINED)
                     }
-                }
-                let sid = val.unbox_handle(src)
-                let sh = vm.h.objs[int.widen(sid)].shape
-                let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-                for pr in props {
-                    if !pr.enumerable || map.contains(skip, pr.key) {
-                        continue
+                    let work = RestWork(source: src, keys: clone(keys), index: 0, converting: false,
+                        convert: coerce_start(val.UNDEFINED, true), reserved: reserved)
+                    if let Error(exc) = queue_callback_op(mut vm, Rest(work), base + a) {
+                        vm.h.heap_bytes -= reserved
+                        return Error(exc)
                     }
-                    let pv = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
-                    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pr.key, pv, true) {
-                        return Err_range(mut vm, take e)
-                    }
+                    return Ok(None)
                 }
             }
-            vm.regs[base + a] = val.box_obj(val.KIND_OBJ, oid)
+            let rest = object_rest(mut vm, src, keys)?
+            vm.regs[base + a] = rest
             Ok(None)
         },
         72u32 => {
@@ -2368,6 +2394,10 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
             }
         }
         if let Some((bid, target)) = receiver {
+            if bid == B_OBJ_PROTO_TO_STR && is_error(vm, target) && converts_on_driver(vm, target) {
+                let work = start_error_text(mut vm, target)?
+                return queue_callback_op(mut vm, ErrorText(work), ret_reg)
+            }
             if bid != B_FN_CALL && bid != B_FN_APPLY {
                 if let Some(_) = next_conversion(mut vm, bid, target, args, 0)? {
                     let work = start_args_work(fn_v, this_v, target, bid, is_new, take args)

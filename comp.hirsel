@@ -12,7 +12,9 @@ type Local: send {
     reg: u32,
     depth: u32,
     is_const: bool,
-    is_captured: bool
+    is_captured: bool,
+    // A hoisted `let`, `const` or class binding whose declaration has not been compiled yet.
+    tdz: bool
 }
 
 type LoopCtx: send {
@@ -35,6 +37,7 @@ type FnCompiler: send {
     consts: List[bc.Const],
     upvals: List[bc.UpvalDesc],
     upval_names: List[String],
+    upval_tdz: List[bool],
     handlers: List[bc.TryHandler],
     ics: List[bc.IcDesc],
     locals: List[Local],
@@ -66,6 +69,7 @@ fn new_fn_comp(take name: String, is_async: bool, is_gen: bool, is_arrow: bool, 
         consts: list.new(),
         upvals: list.new(),
         upval_names: list.new(),
+        upval_tdz: list.new(),
         handlers: list.new(),
         ics: list.new(),
         locals: list.new(),
@@ -224,8 +228,21 @@ fn declare_local(mut c: Compiler, take name: String, is_const: bool, sp: val.Spa
     }
     let reg = alloc_reg(mut c, sp)?
     list.push(mut c.stack[idx].locals, Local(name: take name, reg: reg, depth: depth,
-        is_const: is_const, is_captured: false))
+        is_const: is_const, is_captured: false, tdz: false))
     Ok(reg)
+}
+
+// Clears the temporal dead zone once a hoisted lexical declaration has been initialised.
+fn settle_local(mut c: Compiler, reg: u32) {
+    let idx = cur_idx(c)
+    let mut i = list.len(c.stack[idx].locals)
+    while i > 0u64 {
+        i -= 1u64
+        if c.stack[idx].locals[i].reg == reg {
+            c.stack[idx].locals[i].tdz = false
+            return
+        }
+    }
 }
 
 fn begin_scope(mut c: Compiler) {
@@ -264,56 +281,61 @@ fn end_scope(mut c: Compiler, sp: val.Span) {
     free_to(mut c, pop_to)
 }
 
-type Binding = BLocal(u32, bool) | BUpval(u32) | BGlobal(String)
+type Binding = BLocal(u32, bool, bool) | BUpval(u32, bool) | BGlobal(String)
 
-fn resolve_local_in(fc: FnCompiler, name: String) -> Option[(u64, u32, bool)] {
+fn resolve_local_in(fc: FnCompiler, name: String) -> Option[(u64, u32, bool, bool)] {
     let mut i = list.len(fc.locals)
     while i > 0u64 {
         i -= 1u64
         if fc.locals[i].name == name {
-            return Some((i, fc.locals[i].reg, fc.locals[i].is_const))
+            return Some((i, fc.locals[i].reg, fc.locals[i].is_const, fc.locals[i].tdz))
         }
     }
     None
 }
 
-fn add_upval_in(mut c: Compiler, fn_idx: u64, is_local: bool, index: u32, name: String) -> u32 {
+fn add_upval_in(mut c: Compiler, fn_idx: u64, is_local: bool, index: u32, name: String,
+    tdz: bool) -> (u32, bool) {
     let n = list.len(c.stack[fn_idx].upvals)
     let mut i: u64 = 0u64
     while i < n {
         let uv = c.stack[fn_idx].upvals[i]
         if uv.is_local == is_local && uv.index == index {
-            return int.narrow(i)
+            if tdz {
+                c.stack[fn_idx].upval_tdz[i] = true
+            }
+            return (int.narrow(i), c.stack[fn_idx].upval_tdz[i])
         }
         i += 1u64
     }
     list.push(mut c.stack[fn_idx].upvals, bc.UpvalDesc(is_local: is_local, index: index))
     list.push(mut c.stack[fn_idx].upval_names, clone(name))
-    int.narrow(n)
+    list.push(mut c.stack[fn_idx].upval_tdz, tdz)
+    (int.narrow(n), tdz)
 }
 
-fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[u32] {
+fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, bool)] {
     if fn_idx == 0u64 {
         return None
     }
     let parent = fn_idx - 1u64
-    if let Some((lidx, reg, _)) = resolve_local_in(c.stack[parent], name) {
+    if let Some((lidx, reg, _, tdz)) = resolve_local_in(c.stack[parent], name) {
         c.stack[parent].locals[lidx].is_captured = true
-        return Some(add_upval_in(mut c, fn_idx, true, reg, name))
+        return Some(add_upval_in(mut c, fn_idx, true, reg, name, tdz))
     }
-    if let Some(p_uv) = resolve_upval_in(mut c, parent, name) {
-        return Some(add_upval_in(mut c, fn_idx, false, p_uv, name))
+    if let Some((p_uv, tdz)) = resolve_upval_in(mut c, parent, name) {
+        return Some(add_upval_in(mut c, fn_idx, false, p_uv, name, tdz))
     }
     None
 }
 
 fn resolve_binding(mut c: Compiler, name: String) -> Binding {
     let idx = cur_idx(c)
-    if let Some((_, reg, is_const)) = resolve_local_in(c.stack[idx], name) {
-        return BLocal(reg, is_const)
+    if let Some((_, reg, is_const, tdz)) = resolve_local_in(c.stack[idx], name) {
+        return BLocal(reg, is_const, tdz)
     }
-    if let Some(uv) = resolve_upval_in(mut c, idx, name) {
-        return BUpval(uv)
+    if let Some((uv, tdz)) = resolve_upval_in(mut c, idx, name) {
+        return BUpval(uv, tdz)
     }
     BGlobal(clone(name))
 }
@@ -416,6 +438,34 @@ fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String],
     }
 }
 
+fn lexical_names(tree: ast.Ast, stmts: List[u32]) -> List[(String, bool)] {
+    let mut out: List[(String, bool)] = list.new()
+    for sid in stmts {
+        match tree.stmts[int.widen(sid)].kind {
+            SVar(vk, items) => {
+                let is_const = match vk {
+                    VVar => continue,
+                    VConst => true,
+                    _ => false,
+                }
+                let mut names: List[String] = list.new()
+                for it in items {
+                    collect_pat_names(tree, it.pat, mut names)
+                }
+                for name in names {
+                    list.push(mut out, (clone(name), is_const))
+                }
+            },
+            SClass(cidx) => match tree.classes[int.widen(cidx)].name {
+                Some(name) => list.push(mut out, (clone(name), false)),
+                None => (),
+            },
+            _ => (),
+        }
+    }
+    take out
+}
+
 fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
     let mut vars: List[String] = list.new()
     let mut fns: List[u32] = list.new()
@@ -423,6 +473,16 @@ fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), va
     for v in vars {
         let reg = declare_local(mut c, clone(v), false, sp)?
         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, 0u32), sp)
+    }
+    // Lexical bindings of this body are visible to its hoisted functions from the start and stay
+    // uninitialised (ECMA-262 §9.1.1.1) until their declaration runs.
+    let lexical = lexical_names(c.tree, stmts)
+    for (name, is_const) in lexical {
+        let reg = declare_local(mut c, clone(name), is_const, sp)?
+        let idx = cur_idx(c)
+        let last = list.len(c.stack[idx].locals) - 1u64
+        c.stack[idx].locals[last].tdz = true
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, bc.SPEC_HOLE), sp)
     }
     for fidx in fns {
         let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
@@ -654,6 +714,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
             }
             let reg = declare_local(mut c, clone(cname), false, sp)?
             compile_class_into(mut c, cidx, reg)?
+            settle_local(mut c, reg)
             Ok(())
         },
         SIf(test, cons, alt) => {
@@ -1039,6 +1100,7 @@ fn bind_pattern(mut c: Compiler, pid: u32, src_reg: u32, is_const: bool, is_decl
                 if reg != src_reg {
                     let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, src_reg, 0u32), sp)
                 }
+                settle_local(mut c, reg)
             } else {
                 emit_store_name(mut c, name, src_reg, sp)?
             }
@@ -1170,13 +1232,26 @@ fn emit_set_prop_name(mut c: Compiler, obj: u32, name: String, val_r: u32, sp: v
     Ok(())
 }
 
+fn emit_tdz_check(mut c: Compiler, reg: u32, name: String, sp: val.Span) {
+    let cid = add_str_const_s(mut c, name)
+    let _ = emit(mut c, bc.enc_abx(bc.OP_CHECK_TDZ, reg, cid), sp)
+}
+
 fn emit_load_name(mut c: Compiler, name: String, dst: u32, sp: val.Span) {
     match resolve_binding(mut c, name) {
-        BLocal(reg, _) => if reg != dst {
-            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, reg, 0u32), sp)
+        BLocal(reg, _, tdz) => {
+            if tdz {
+                emit_tdz_check(mut c, reg, clone(name), sp)
+            }
+            if reg != dst {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, reg, 0u32), sp)
+            }
         },
-        BUpval(uv) => {
+        BUpval(uv, tdz) => {
             let _ = emit(mut c, bc.enc_abx(bc.OP_GET_UPVAL, dst, uv), sp)
+            if tdz {
+                emit_tdz_check(mut c, dst, clone(name), sp)
+            }
         },
         BGlobal(gname) => {
             let cid = add_str_const_s(mut c, gname)
@@ -1188,7 +1263,10 @@ fn emit_load_name(mut c: Compiler, name: String, dst: u32, sp: val.Span) {
 fn emit_store_name(mut c: Compiler, name: String, src: u32, sp: val.Span) -> Result[(),
     val.Diagnostic] {
     match resolve_binding(mut c, name) {
-        BLocal(reg, is_const) => {
+        BLocal(reg, is_const, tdz) => {
+            if tdz {
+                emit_tdz_check(mut c, reg, clone(name), sp)
+            }
             if is_const {
                 return Error(comp_err(c, sp, string.from("Assignment to constant variable")))
             }
@@ -1196,7 +1274,13 @@ fn emit_store_name(mut c: Compiler, name: String, src: u32, sp: val.Span) -> Res
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, src, 0u32), sp)
             }
         },
-        BUpval(uv) => {
+        BUpval(uv, tdz) => {
+            if tdz {
+                let probe = alloc_reg(mut c, sp)?
+                let _ = emit(mut c, bc.enc_abx(bc.OP_GET_UPVAL, probe, uv), sp)
+                emit_tdz_check(mut c, probe, clone(name), sp)
+                free_to(mut c, probe)
+            }
             let _ = emit(mut c, bc.enc_abx(bc.OP_SET_UPVAL, src, uv), sp)
         },
         BGlobal(gname) => {

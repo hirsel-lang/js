@@ -820,5 +820,7 @@ pkg fn gc_collect(mut h: JsHeap, roots: List[u64]) {
     h.gc_runs += 1u64
     let next = h.heap_bytes + order.max(h.heap_bytes / 2u64, 32768u64)
     let cap = h.heap_limit - h.heap_limit / 4u64
-    h.next_gc_at = order.min(next, cap)
+    // Past the cap the next collection still waits for 32 KiB of new allocation, so a nearly full
+    // heap is not collected on every instruction.
+    h.next_gc_at = order.max(order.min(next, cap), h.heap_bytes + 32768u64)
 }

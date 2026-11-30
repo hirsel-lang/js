@@ -15,6 +15,9 @@ pkg const OP_LOAD_I16: u32 = 2u32 // AsBx: r[a] = box_i32(sbx)
 
 pkg const OP_LOAD_SPEC: u32 = 3u32 // ABx:  r[a] = TAG_SPEC | bx
 
+/// `OP_LOAD_SPEC` operand for the uninitialised lexical binding marker (`val.HOLE`).
+pkg const SPEC_HOLE: u32 = 4u32
+
 pkg const OP_MOV: u32 = 4u32 // ABC:  r[a] = r[b]
 
 pkg const OP_LOAD_THIS: u32 = 5u32 // ABC:  r[a] = frame.this_val
@@ -163,7 +166,7 @@ pkg const OP_AWAIT: u32 = 76u32 // ABC:  r[a] = await r[b]
 
 pkg const OP_YIELD: u32 = 77u32 // ABC:  r[a] = yield r[b]
 
-pkg const OP_CHECK_TDZ: u32 = 78u32 // ABC:  if r[a] == HOLE throw ReferenceError
+pkg const OP_CHECK_TDZ: u32 = 78u32 // ABx:  if r[a] == HOLE throw ReferenceError naming k[bx]
 
 pkg const OP_LOAD_SUPER_PROTO: u32 = 79u32 // ABC: r[a] = super prototype of current frame
 

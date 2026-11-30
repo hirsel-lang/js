@@ -56,9 +56,19 @@ for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
 Every call into guest code, including generator resumption, Promise
 executors and reactions, `groupBy` key functions, entry and spread getters,
 and iterables consumed by builtins, runs as a frame on the one driver loop.
-No builtin starts a nested run loop. Builtins that would need guest code to
-convert an argument (an object whose `toString` is user-defined) refuse it
-with a `TypeError` instead of calling that code.
+No builtin starts a nested run loop. A builtin that converts an argument
+whose `Symbol.toPrimitive`, `valueOf` or `toString` is guest code follows
+ECMA-262 ToPrimitive: the conversion stops the builtin's unit, the hook runs
+as a frame, and the unit runs again from its start, reading each hook's
+primitive from a replay log in order, so every hook runs once per conversion.
+
+Every unit the driver runs (an instruction, a continuation step, a call a
+step issues, a microtask, or a heap collection) charges its linear bound
+before it changes any state. A collection's bound is one step per 256 heap
+bytes plus one per 16 object and array handles. A unit whose bound does not fit
+the rest of the poll waits for the next poll; a unit whose bound exceeds a
+fresh poll stops Code Mode with a `Steps` limit. A poll at quantum `q`
+therefore runs at most `q + SLICE_OVERRUN` (64) steps, or returns that limit.
 
 ## Wasm compute export
 

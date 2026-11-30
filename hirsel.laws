@@ -1,8 +1,9 @@
 hirsel.laws 1
 hirsel.ai/js@1/laws/law_arithmetic_math_bigint src=6c65a6ec1bc028a1 sig=b054492d55d0d66b run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
 hirsel.ai/js@1/laws/law_classes_typescript_accessors src=e251cf440b7e9930 sig=b054492d55d0d66b run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
-hirsel.ai/js@1/laws/law_closures_scoping_hoisting_destructuring src=d5264203ce599e29 sig=b054492d55d0d66b run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
-hirsel.ai/js@1/laws/law_codemode_metering_and_output src=5657c40bb8ec9515 sig=c4128f93bfceadef run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
+hirsel.ai/js@1/laws/law_closures_scoping_hoisting_destructuring src=bcba3afd355359f5 sig=b054492d55d0d66b run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
+hirsel.ai/js@1/laws/law_codemode_builtin_registry_metering src=e3cd4283fd357ef8 sig=1bd5942f06cc295f run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
+hirsel.ai/js@1/laws/law_codemode_metering_and_output src=d182276dadd83871 sig=c4128f93bfceadef run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
 hirsel.ai/js@1/laws/law_codemode_source_and_error_fidelity src=95ae165af95e3d29 sig=d7df2ffabf3e9406 run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
 hirsel.ai/js@1/laws/law_collections_json_regex_web_apis src=413d4a3e29c7735a sig=bc25bc05f4258dec run=1ddd99282e86b5b8 bug=- oracle=- rows=pending
 hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async src=7e5bd462ddc62ab1 sig=b054492d55d0d66b run=1ddd99282e86b5b8 bug=- oracle=- rows=pending

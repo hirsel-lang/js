@@ -1273,7 +1273,32 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
     Ok((val.UNDEFINED, true))
 }
 
+/// Elements an iterable builtin copies from `src` (zero for a value that is not iterable).
+fn iterable_extent(vm: Vm, src: u64) -> u64 {
+    let id: u64 = if val.is_obj(src) {
+        int.widen(val.unbox_handle(src))
+    } else {
+        0
+    }
+    if val.is_kind(src, val.KIND_ARR) {
+        list.len(vm.h.arrs[id].elems)
+    } else if val.is_str(src) {
+        int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(src)))
+    } else if val.is_kind(src, val.KIND_SET) {
+        list.len(vm.h.sets[id].entries)
+    } else if val.is_kind(src, val.KIND_MAP) {
+        list.len(vm.h.maps[id].entries)
+    } else if val.is_kind(src, val.KIND_BYTES) {
+        list.len(vm.h.bytes_list[id].data)
+    } else if val.is_kind(src, val.KIND_OBJ) && vm.h.objs[id].sub_kind == heap.SUB_URL_PARAMS {
+        list.len(vm.h.objs[id].aux_pairs)
+    } else {
+        0
+    }
+}
+
 pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
+    admit_bulk(mut vm, iterable_extent(vm, src))?
     if val.is_kind(src, val.KIND_ARR) {
         return Ok(clone(vm.h.arrs[int.widen(val.unbox_handle(src))].elems))
     }
@@ -1353,6 +1378,7 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     let mut out: List[u64] = list.new()
     if val.is_kind(target, val.KIND_ARR) {
         let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
+        admit_bulk(mut vm, n)?
         let mut i: u64 = 0u64
         while i < n {
             let mut s = string.new()
@@ -1363,6 +1389,15 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         return Ok(take out)
     }
     if val.is_kind(target, val.KIND_OBJ) {
+        let mut walked: u64 = 0
+        let mut chain = val.unbox_handle(target)
+        let mut links: u32 = 0u32
+        while chain != heap.NO_HANDLE && links < 32u32 {
+            walked += 1 + list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(chain)].shape)].props)
+            chain = vm.h.objs[int.widen(chain)].proto
+            links += 1u32
+        }
+        admit_bulk(mut vm, walked)?
         let mut cur = val.unbox_handle(target)
         let mut seen: Map[u32, bool] = map.new()
         let mut hops: u32 = 0u32
@@ -1431,6 +1466,7 @@ fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]
         return Ok((receiver, take rest))
     }
     let size = list.len(args)
+    admit_bulk(mut vm, size)?
     let rest: List[u64] = if size > 1 {
         clone(list.slice(args, 1, size))
     } else {
@@ -1449,16 +1485,22 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 return Err_type(mut vm, string.from("Object.assign target must be an object"))
             }
             let did = val.unbox_handle(dst)
+            let mut copies: u64 = list.len(args)
+            for src in args {
+                if val.is_kind(src, val.KIND_OBJ) {
+                    let sh = vm.h.objs[int.widen(val.unbox_handle(src))].shape
+                    copies += list.len(vm.h.shapes[int.widen(sh)].props)
+                }
+            }
+            admit_bulk(mut vm, copies)?
             let mut i: u64 = 1u64
             while i < list.len(args) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let src = args[i]
                 if val.is_kind(src, val.KIND_OBJ) {
                     let sid = val.unbox_handle(src)
                     let sh = vm.h.objs[int.widen(sid)].shape
                     let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
                     for pr in props {
-                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                         if !pr.enumerable {
                             continue
                         }
@@ -1597,9 +1639,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_STR_FROM_CHAR_CODE {
         return {
+            admit_bulk(mut vm, list.len(args))?
             let mut units: List[u16] = list.with_capacity(list.len(args))
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let n = val.to_uint32(to_number(mut vm, a)?)
                 list.push(mut units, int.truncate(n & 0xffffu32))
             }
@@ -1609,9 +1651,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_STR_FROM_CODE_POINT {
         return {
+            admit_bulk(mut vm, list.len(args))?
             let mut raw: Bytes = list.new()
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let f = to_number(mut vm, a)?
                 if !std.float.is_finite(f) || float.lt(f, 0.0) || float.gt(f, 1114111.0) ||
                     !float.eq(float.trunc(f), f) {
@@ -1778,11 +1820,12 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_STR_TRIM_START {
         return {
+            let width = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
+            admit_bulk(mut vm, width)?
             let raw: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
             let mut i: u64 = 0u64
             while i < list.len(raw) && (raw[i] == b' ' || raw[i] == b'\t' || raw[i] == b'\n' ||
                 raw[i] == b'\r') {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 i += 1u64
             }
             let sub: Bytes = clone(list.slice(raw, i, list.len(raw)))
@@ -1795,11 +1838,12 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_STR_TRIM_END {
         return {
+            let width = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
+            admit_bulk(mut vm, width)?
             let raw: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
             let mut end = list.len(raw)
             while end > 0u64 && (raw[end - 1u64] == b' ' || raw[end - 1u64] == b'\t' || raw[end -
                 1u64] == b'\n' || raw[end - 1u64] == b'\r') {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 end -= 1u64
             }
             let sub: Bytes = clone(list.slice(raw, 0u64, end))
@@ -1839,9 +1883,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 return Ok(recv)
             }
             let need: u64 = int.widen(target_len - cur_len)
+            admit_bulk(mut vm, need / string.byte_len(pad) + 1u64)?
             let mut fill = string.new()
             while string.byte_len(fill) < need {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 string.push(mut fill, pad)
             }
             let mut fill_bytes = string.into_bytes(take fill)
@@ -1872,17 +1916,17 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 if string.byte_len(sep) == 0u64 {
                     let sid = val.unbox_str(recv)
                     let len = str_js.utf16_len(vm.h.strs, sid)
+                    admit_bulk(mut vm, int.widen(len))?
                     let mut i: u32 = 0u32
                     while i < len {
-                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                         list.push(mut out, val.box_str(str_js.slice_u16(mut vm.h.strs, sid, i, i +
                             1u32)))
                         i += 1u32
                     }
                 } else {
+                    admit_bulk(mut vm, string.byte_len(s) / string.byte_len(sep) + 1u64)?
                     let mut at: u64 = 0u64
                     while let Some((piece, next)) = std.string.next_split(s, at, sep) {
-                        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                         list.push(mut out, alloc_str_val(mut vm, string.from(piece))?)
                         at = next
                     }
@@ -1904,9 +1948,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_STR_CONCAT {
         return {
+            admit_bulk(mut vm, list.len(args))?
             let mut cur = val.unbox_str(recv)
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let s = val.unbox_str(to_str_val(mut vm, a)?)
                 cur = str_js.concat(mut vm.h.strs, cur, s)
             }
@@ -1995,6 +2039,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             }
             let raw = string.as_bytes(s)
             let n = list.len(raw)
+            admit_bulk(mut vm, n)?
             if n == 0u64 {
                 return Ok(val.NAN_CANON)
             }
@@ -2025,7 +2070,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let mut any = false
             let rf: f64 = float.from_int(rad)
             while i < n {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let ch = raw[i]
                 let d: u32 = if ch >= b'0' && ch <= b'9' {
                     int.widen(ch - b'0')
@@ -2062,17 +2106,16 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let raw = string.as_bytes(s)
             let mut end: u64 = 0u64
             let n = list.len(raw)
+            admit_bulk(mut vm, n)?
             if end < n && (raw[end] == b'+' || raw[end] == b'-') {
                 end += 1u64
             }
             while end < n && raw[end] >= b'0' && raw[end] <= b'9' {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 end += 1u64
             }
             if end < n && raw[end] == b'.' {
                 end += 1u64
                 while end < n && raw[end] >= b'0' && raw[end] <= b'9' {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                     end += 1u64
                 }
             }
@@ -2084,7 +2127,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 }
                 let ds = end
                 while end < n && raw[end] >= b'0' && raw[end] <= b'9' {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                     end += 1u64
                 }
                 if end == ds {
@@ -2265,9 +2307,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             if list.len(args) == 0u64 {
                 return Ok(val.POS_INF_BITS)
             }
+            admit_bulk(mut vm, list.len(args))?
             let mut acc = std.float.INFINITY
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let f = to_number(mut vm, a)?
                 if std.float.is_nan(f) {
                     return Ok(val.NAN_CANON)
@@ -2282,9 +2324,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             if list.len(args) == 0u64 {
                 return Ok(val.NEG_INF_BITS)
             }
+            admit_bulk(mut vm, list.len(args))?
             let mut acc = std.float.NEG_INFINITY
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 let f = to_number(mut vm, a)?
                 if std.float.is_nan(f) {
                     return Ok(val.NAN_CANON)
@@ -2388,9 +2430,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_MATH_HYPOT {
         return {
+            admit_bulk(mut vm, list.len(args))?
             let mut norm: f64 = 0.0
             for a in args {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 norm = std.float.hypot(norm, to_number(mut vm, a)?)
             }
             Ok(val.box_num(norm))
@@ -2430,16 +2472,20 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_SET_CTOR {
         return {
+            let items: List[u64] = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED &&
+                args[0u64] != val.NULL {
+                collect_iterable(mut vm, args[0u64])?
+            } else {
+                list.new()
+            }
+            // Each add scans the entries before it.
+            admit_bulk(mut vm, pair_work(list.len(items), list.len(items)))?
             let sid = match heap.alloc_set(mut vm.h) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
-            if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED && args[0u64] != val.NULL {
-                let items = collect_iterable(mut vm, args[0u64])?
-                for it in items {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
-                    set_add_impl(mut vm, sid, it)?
-                }
+            for it in items {
+                set_add_impl(mut vm, sid, it)?
             }
             Ok(val.box_obj(val.KIND_SET, sid))
         }
@@ -2459,15 +2505,18 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 return Err_type(mut vm, string.from("Set operation requires a Set"))
             }
             let oid = val.unbox_handle(other)
+            let a_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
+                recv))].entries)
+            let b_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(oid)].entries)
+            // Each `a` entry scans `b`; each add scans the result built so far.
+            let total = list.len(a_entries) + list.len(b_entries)
+            admit_bulk(mut vm, pair_work(list.len(a_entries), list.len(b_entries)) + pair_work(
+                total, total))?
             let nsid = match heap.alloc_set(mut vm.h) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
-            let a_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
-                recv))].entries)
-            let b_entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(oid)].entries)
             for e in a_entries {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if !e.present {
                     continue
                 }
@@ -2479,7 +2528,6 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             }
             if bid == B_SET_UNION {
                 for e in b_entries {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                     if e.present {
                         set_add_impl(mut vm, nsid, e.key)?
                     }
@@ -2750,10 +2798,10 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_URLP_GET {
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
+            admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
             let pairs: List[(String, String)] = clone(vm.h.objs[int.widen(val.unbox_handle(
                 recv))].aux_pairs)
             for (pk, pv) in pairs {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if pk == k {
                     return alloc_str_val(mut vm, clone(pv))
                 }
@@ -2764,11 +2812,11 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_URLP_GET_ALL {
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
+            admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
             let pairs: List[(String, String)] = clone(vm.h.objs[int.widen(val.unbox_handle(
                 recv))].aux_pairs)
             let mut out: List[u64] = list.new()
             for (pk, pv) in pairs {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if pk == k {
                     list.push(mut out, alloc_str_val(mut vm, clone(pv))?)
                 }
@@ -2783,8 +2831,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_URLP_HAS {
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
+            admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
             for (pk, _) in vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if pk == k {
                     return Ok(val.TRUE)
                 }
@@ -2805,10 +2853,10 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
             let v = to_string_native(mut vm, arg_or(args, 1u64))?
             let oid: u64 = int.widen(val.unbox_handle(recv))
+            admit_bulk(mut vm, list.len(vm.h.objs[oid].aux_pairs))?
             let mut next: List[(String, String)] = list.new()
             let mut set = false
             for (pk, pv) in vm.h.objs[oid].aux_pairs {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if pk == k {
                     if !set {
                         list.push(mut next, (clone(k), clone(v)));
@@ -2829,9 +2877,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
             let oid: u64 = int.widen(val.unbox_handle(recv))
+            admit_bulk(mut vm, list.len(vm.h.objs[oid].aux_pairs))?
             let mut next: List[(String, String)] = list.new()
             for (pk, pv) in vm.h.objs[oid].aux_pairs {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 if pk != k {
                     list.push(mut next, (clone(pk), clone(pv)))
                 }
@@ -2842,6 +2890,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_URLP_TO_STR {
         return {
+            admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
             let qs = encode_url_params(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs)
             alloc_str_val(mut vm, take qs)
         }
@@ -2862,10 +2911,10 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let a = arg_or(args, 0u64)
             let data: Bytes = if val.is_number(a) && bid == B_U8_CTOR {
                 let n: u64 = int.widen(val.to_uint32(val.unbox_f64(a)))
+                admit_bulk(mut vm, n)?
                 if let Error(_) = heap.charge(mut vm.h, n) {
                     return Error(val.UNDEFINED)
                 }
-                take_work(mut vm, n)?
                 let mut bs: Bytes = list.with_capacity(n)
                 list.fill(mut bs, n, 0u8)
                 vm.h.heap_bytes -= n
@@ -2874,9 +2923,9 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 list.new()
             } else {
                 let items = collect_iterable(mut vm, a)?
+                admit_bulk(mut vm, list.len(items))?
                 let mut bs: Bytes = list.with_capacity(list.len(items))
                 for it in items {
-                    consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                     list.push(mut bs, int.truncate(val.to_int32(to_number(mut vm, it)?)))
                 }
                 take bs
@@ -3054,10 +3103,10 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_FN_BIND {
         return {
             let tv = arg_or(args, 0u64)
+            admit_bulk(mut vm, list.len(args))?
             let mut rest: List[u64] = list.new()
             let mut i: u64 = 1u64
             while i < list.len(args) {
-                consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
                 list.push(mut rest, args[i]);
                 i += 1u64
             }
@@ -3081,11 +3130,28 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
 }
 
 // ---- Helper implementations ----
+/// The work of `a` scans over `b` entries each, plus the `a + b` visits themselves; inputs are capped
+/// so the product cannot overflow, which still exceeds any quantum.
+fn pair_work(a: u64, b: u64) -> u64 {
+    let cap: u64 = 1u64 << 31
+    let x = if a > cap {
+        cap
+    } else {
+        a
+    }
+    let y = if b > cap {
+        cap
+    } else {
+        b
+    }
+    x * y + x + y
+}
+
+/// Callers admit the scan (one unit per existing entry) before calling.
 fn map_set_impl(mut vm: Vm, mid: u32, k: u64, v: u64) -> Result[(), u64] {
     let idx: u64 = int.widen(mid)
     let mut i: u64 = 0u64
     while i < list.len(vm.h.maps[idx].entries) {
-        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
         let e = vm.h.maps[idx].entries[i]
         if e.present && same_value_zero(vm, e.key, k) {
             vm.h.maps[idx].entries[i].value = v
@@ -3178,6 +3244,14 @@ fn parse_iso_ms(s: String) -> u64 {
 }
 
 fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
+    let scan: u64 = if val.is_str(init) {
+        list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(init)))
+    } else if val.is_kind(init, val.KIND_OBJ) {
+        list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(val.unbox_handle(init))].shape)].props)
+    } else {
+        0u64
+    }
+    admit_bulk(mut vm, scan)?
     let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
@@ -3193,7 +3267,6 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
             0u64
         }
         while let Some((ks, vs, next)) = std.uri.next_pair(raw, at) {
-            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
             let mut kd = string.new()
             let mut vd = string.new()
             let _ = std.uri.decode_text(raw, ks, mut kd)
@@ -3206,7 +3279,6 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
         let sh = vm.h.objs[int.widen(sid)].shape
         let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
         for pr in props {
-            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
             if !pr.enumerable || heap.key_is_sym(pr.key) {
                 continue
             }
@@ -3339,7 +3411,12 @@ const B_FINALLY_OK: u32 = 295u32
 
 const B_FINALLY_ERR: u32 = 296u32
 
+/// Every builtin id is below this bound; a new builtin takes the next id and raises it, and the
+/// registry metering law then requires its entry.
+pkg const BUILTIN_END: u32 = 297u32
+
 fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64, u64] {
+    admit_bulk(mut vm, list.len(items))?
     let out_prom = match heap.alloc_promise(mut vm.h) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
@@ -3371,7 +3448,6 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
             Error(take e) => return Err_range(mut vm, take e)
         })
         for it in items {
-            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
             if val.is_kind(it, val.KIND_PROMISE) {
                 let _ = attach_promise_then(mut vm, val.unbox_handle(it), res_fn, rej_fn)?
             } else {
@@ -3415,7 +3491,6 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
     })
     let mut i: u64 = 0u64
     while i < n {
-        consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
         let item = items[i]
         let p_id = if val.is_kind(item, val.KIND_PROMISE) {
             val.unbox_handle(item)

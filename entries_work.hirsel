@@ -85,7 +85,6 @@ fn group_store(mut vm: Vm, mut work: EntriesWork, key: u64) -> Result[CallbackNe
         let mid = val.unbox_handle(work.out)
         let mut found = val.UNDEFINED
         for e in vm.h.maps[int.widen(mid)].entries {
-            consume_work(mut vm.fuel, mut vm.work_exhausted, 1)?
             if e.present && same_value_zero(vm, e.key, key) {
                 found = e.value
                 break
@@ -128,6 +127,12 @@ fn alloc_bucket(mut vm: Vm) -> Result[u64, u64] {
 
 pkg fn entries_next(mut vm: Vm, mut work: EntriesWork, reply: Option[u64]) -> Result[CallbackNext,
     u64] {
+    // A store into a Map scans its entries (twice for a group: the lookup and the insert), so the
+    // step admits that bound before it changes any state.
+    if val.is_kind(work.out, val.KIND_MAP) {
+        admit_bulk(mut vm, 2 * list.len(vm.h.maps[int.widen(val.unbox_handle(work.out))].entries) +
+            2)?
+    }
     let phase = work.phase
     entries_step(mut vm, mut work, reply, phase)
 }

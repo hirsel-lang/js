@@ -363,5 +363,7 @@ fn keyed_roots(work: KeyedWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.target)
     heap.root(mut roots, work.key)
     heap.root(mut roots, work.value)
+    heap.root(mut roots, work.scratch)
     heap.root(mut roots, work.convert.value)
+    heap.root(mut roots, work.convert.method)
 }

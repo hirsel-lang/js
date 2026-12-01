@@ -88,6 +88,13 @@ type BtProg: send {
 pkg opaque type Compiled: send = Linear(std.regex.Regex, std.regex.Cache, Flags, String)
     | Backtrack(BtProg, String)
 
+/// A pattern with no program: what the slot of a freed regular expression holds.
+pkg fn vacant() -> Compiled {
+    Backtrack(BtProg(nodes: list.new(), root: 0u32, num_groups: 0u32, flags: Flags(global: false,
+        ignore_case: false, multiline: false, dot_all: false, sticky: false, unicode: false)),
+        string.new())
+}
+
 pkg fn flags_of(c: Compiled) -> Flags {
     match c {
         Linear(_, _, f, _) => f,

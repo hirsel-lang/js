@@ -455,13 +455,16 @@ fn def_obj_prop(mut vm: Vm, oid: u32, name: String, v: u64) -> Result[(), String
     Ok(())
 }
 
-fn def_data_prop(mut vm: Vm, oid: u32, name: String, v: u64) {
-    let sid = str_js.intern_str(mut vm.h.strs, name)
-    let _ = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(sid), v, true)
+fn def_data_prop(mut vm: Vm, oid: u32, name: String, v: u64) -> Result[(), u64] {
+    let sid = intern_or_throw(mut vm, clone(name))?
+    match heap.obj_set_data(mut vm.h, oid, heap.key_from_str(sid), v, true) {
+        Ok(_) => Ok(()),
+        Error(take e) => Err_range(mut vm, take e),
+    }
 }
 
 fn get_prop_by_str(mut vm: Vm, target: u64, name: String) -> Result[u64, u64] {
-    let sid = str_js.intern_str(mut vm.h.strs, name)
+    let sid = intern_or_throw(mut vm, clone(name))?
     get_data_prop_by_key(mut vm, target, heap.key_from_str(sid))
 }
 
@@ -598,9 +601,11 @@ pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
     }
     vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ITER
     vm.h.objs[int.widen(oid)].aux_i64 = 0i64
-    let k_arr = str_js.intern_str(mut vm.h.strs, string.from("__items__"))
-    let _ = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(k_arr), val.box_obj(val.KIND_ARR,
-        aid), false)
+    let k_arr = intern_or_throw(mut vm, string.from("__items__"))?
+    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(k_arr), val.box_obj(
+        val.KIND_ARR, aid), false) {
+        return Err_range(mut vm, take e)
+    }
     Ok(val.box_obj(val.KIND_OBJ, oid))
 }
 
@@ -609,7 +614,7 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
         heap.SUB_ITER {
         let oid: u64 = int.widen(val.unbox_handle(it))
         let pos = vm.h.objs[oid].aux_i64
-        let k_arr = str_js.intern_str(mut vm.h.strs, string.from("__items__"))
+        let k_arr = intern_or_throw(mut vm, string.from("__items__"))?
         if let Some((_, sp)) = heap.obj_find(vm.h, int.narrow(oid), heap.key_from_str(k_arr)) {
             let av = vm.h.objs[oid].slots[int.widen(sp.slot)]
             let aid: u64 = int.widen(val.unbox_handle(av))
@@ -660,8 +665,7 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         let mut out: List[u64] = list.with_capacity(int.widen(len))
         let mut i: u32 = 0u32
         while i < len {
-            let sub = str_js.slice_u16(mut vm.h.strs, sid, i, i + 1u32)
-            list.push(mut out, val.box_str(sub))
+            list.push(mut out, str_slice(mut vm, sid, i, i + 1u32)?)
             i += 1u32
         }
         return Ok(take out)
@@ -1006,8 +1010,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 let n = val.to_uint32(to_number(mut vm, a)?)
                 list.push(mut units, int.truncate(n & 0xffffu32))
             }
-            let sid = str_js.from_utf16(mut vm.h.strs, take units)
-            Ok(val.box_str(sid))
+            str_from_utf16(mut vm, take units)
         }
     }
     if bid == B_STR_FROM_CODE_POINT {
@@ -1045,7 +1048,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 })
             }
             let iu: u32 = int.narrow(i)
-            Ok(val.box_str(str_js.slice_u16(mut vm.h.strs, sid, iu, iu + 1u32)))
+            str_slice(mut vm, sid, iu, iu + 1u32)
         }
     }
     if bid == B_STR_CHAR_CODE_AT {
@@ -1111,7 +1114,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             if s >= e {
                 return Ok(val.box_str(0u32))
             }
-            Ok(val.box_str(str_js.slice_u16(mut vm.h.strs, sid, int.narrow(s), int.narrow(e))))
+            str_slice(mut vm, sid, int.narrow(s), int.narrow(e))
         }
     }
     if bid == B_STR_INDEX_OF || bid == B_STR_INCLUDES {
@@ -1280,8 +1283,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                     admit_bulk(mut vm, int.widen(len))?
                     let mut i: u32 = 0u32
                     while i < len {
-                        list.push(mut out, val.box_str(str_js.slice_u16(mut vm.h.strs, sid, i, i +
-                            1u32)))
+                        list.push(mut out, str_slice(mut vm, sid, i, i + 1u32)?)
                         i += 1u32
                     }
                 } else {
@@ -1313,7 +1315,7 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let mut cur = val.unbox_str(recv)
             for a in args {
                 let s = val.unbox_str(to_str_val(mut vm, a)?)
-                cur = str_js.concat(mut vm.h.strs, cur, s)
+                cur = str_concat(mut vm, cur, s)?
             }
             Ok(val.box_str(cur))
             // ---- Number / BigInt / Boolean / Symbol ----
@@ -1886,9 +1888,10 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
-            def_data_prop(mut vm, oid, string.from("promise"), val.box_obj(val.KIND_PROMISE, pid))
-            def_data_prop(mut vm, oid, string.from("resolve"), val.box_obj(val.KIND_NATIVE, res_id))
-            def_data_prop(mut vm, oid, string.from("reject"), val.box_obj(val.KIND_NATIVE, rej_id))
+            def_data_prop(mut vm, oid, string.from("promise"), val.box_obj(val.KIND_PROMISE, pid))?
+            def_data_prop(mut vm, oid, string.from("resolve"), val.box_obj(val.KIND_NATIVE,
+                res_id))?
+            def_data_prop(mut vm, oid, string.from("reject"), val.box_obj(val.KIND_NATIVE, rej_id))?
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
     }
@@ -1953,12 +1956,12 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             }
             if bid == B_COMB_SETTLED_OK {
                 let sv = alloc_str_val(mut vm, string.from("fulfilled"))?
-                def_data_prop(mut vm, entry_id, string.from("status"), sv)
-                def_data_prop(mut vm, entry_id, string.from("value"), v)
+                def_data_prop(mut vm, entry_id, string.from("status"), sv)?
+                def_data_prop(mut vm, entry_id, string.from("value"), v)?
             } else {
                 let sv = alloc_str_val(mut vm, string.from("rejected"))?
-                def_data_prop(mut vm, entry_id, string.from("status"), sv)
-                def_data_prop(mut vm, entry_id, string.from("reason"), v)
+                def_data_prop(mut vm, entry_id, string.from("status"), sv)?
+                def_data_prop(mut vm, entry_id, string.from("reason"), v)?
             }
             if idx < list.len(vm.h.arrs[arr_id].elems) {
                 heap.gc_shade_obj(mut vm.h, entry_id)

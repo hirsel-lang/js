@@ -314,6 +314,11 @@ fn args_roots(work: ArgsWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.this_arg)
     heap.root(mut roots, work.receiver)
     heap.root(mut roots, work.convert.value)
+    heap.root(mut roots, work.convert.method)
+    heap.root(mut roots, work.element)
+    if let Some(keys) = view work.record {
+        heap.root_keys(mut roots, keys)
+    }
     heap.root_list(mut roots, work.args)
     heap.root_list(mut roots, work.source)
     if let Some(kept) = view work.elements {

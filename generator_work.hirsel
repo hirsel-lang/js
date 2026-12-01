@@ -69,8 +69,8 @@ pkg fn iter_result(mut vm: Vm, value: u64, done: bool, is_async: bool) -> Result
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
-    def_data_prop(mut vm, oid, string.from("value"), value)
-    def_data_prop(mut vm, oid, string.from("done"), val.box_bool(done))
+    def_data_prop(mut vm, oid, string.from("value"), value)?
+    def_data_prop(mut vm, oid, string.from("done"), val.box_bool(done))?
     let obj_v = val.box_obj(val.KIND_OBJ, oid)
     if !is_async {
         return Ok(obj_v)

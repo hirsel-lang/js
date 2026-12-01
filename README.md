@@ -74,41 +74,6 @@ poll waits for the next poll; a unit whose bound exceeds a fresh poll stops
 Code Mode with a `Steps` limit. A poll at quantum `q` therefore runs at most
 `q + SLICE_OVERRUN` (64) steps, or returns that limit.
 
-Heap collection is incremental, and its bound does not depend on heap size.
-A collection marks and then sweeps in units of 32 steps that run between
-instructions. The program keeps running between units; a write barrier marks
-every reference it stores while marking is under way, so a collection never
-frees a reachable object. The program is held, and only collector units run,
-in three cases: for the last marking pass over its registers, frames and
-continuations; once it has filled half of the heap that was free when the
-collection began; and when a new object or array has no room, where a whole
-collection runs before the allocation can fail.
-
-A collection frees unreachable objects, arrays, native functions and
-promises, so the bound functions, settle functions and result promises that
-`finally`, `then` and the combinators make for each call are reclaimed once
-nothing refers to them. A native or promise is traced like any other heap
-value: a promise's result and reactions, and a native's bound receiver and
-the promise it settles, are marked from it, and pending host calls and queued
-microtasks are roots. Natives made at startup are never freed. Closures,
-bound functions, strings and object shapes are not collected yet. Every shape
-transition is cached, so a property added in the same order to many objects
-reuses one shape; before this, a non-enumerable property (as the combinators'
-settled results add) made a new shape each time, and 4,000 turns of
-`p.finally(f)` plus the four combinators exhausted a 256 KiB cell.
-
-A collector unit does at most 60 points of work and is charged 32 steps:
-one point to visit a live object or array, one for each slot, element or
-root value read, two for each Map or Set entry, and three for each handle
-swept. The constants come from timing whole incremental collections on the
-release build against a spin loop: build a heap of one shape, run K
-collections unit by unit while counting units and points, and divide the time
-between K = 1 and the larger K by the points. A spin-loop step costs 19.7 ns
-on the measuring host. The dearest work is array element reads at 0.44 steps
-per point; Set entries cost 0.46 steps each, Map entries 0.59. A full unit of
-the dearest work therefore costs 26.3 steps against its 32-step charge, a
-margin of 22%.
-
 Map and Set keep their entries in insertion order behind an open-addressing
 index (`collection.hirsel`), so an insert, lookup or delete costs amortised
 constant work. The index doubles, from 8 slots, on the insert that would fill
@@ -155,6 +120,81 @@ carries no extra charge.
 
 CI pins Hirsel v0.4.2-pre, which rejects the package's `hcfg` with "unknown
 field"; that red is expected until the pin moves and is not worked around.
+
+### Garbage collection
+
+Heap collection is incremental, and its bound does not depend on heap size.
+A collection marks and then sweeps in units of 32 steps that run between
+instructions. The program keeps running between units; a write barrier marks
+every reference it stores while marking is under way, so a collection never
+frees a reachable record. The program is held, and only collector units run,
+in three cases: for the last marking pass over its registers, frames and
+continuations; once it has filled half of the heap that was free when the
+collection began; and when a new object or array has no room, where a whole
+collection runs before the allocation can fail.
+
+One mark and one sweep cover every kind of heap record: objects, arrays,
+closures and the upvalues they capture, native and bound functions, promises,
+Maps, Sets, regular expressions, BigInts, symbols, byte arrays, generators,
+strings and object shapes. Each freed record returns the bytes it was charged
+and its slot is reused. The natives, strings and symbols made while the VM
+starts, and the empty shape, are permanent.
+
+The roots are:
+
+- the stack: every register up to the top frame's, each frame's closure,
+  generator, receiver, constructed object, result promise and arguments, the
+  open upvalues, and the suspended async and generator frames with the
+  registers and upvalues they saved;
+- the globals, name and value;
+- the intrinsics, which are the permanent startup records and are never swept;
+- pending host calls: the promise of each call not yet delivered, and the
+  error objects made for calls that failed;
+- the microtask queue: each job's callback, argument and target promise;
+- native work in progress: every value, method, key and shape a running
+  builtin continuation holds (sort, JSON, structured clone, iteration,
+  argument conversion);
+- the pending exception, the last thrown value and the cell's result promise.
+
+Shapes and interned strings are held weakly by their tables. A shape lives
+while an object, a child shape, or a continuation uses it; a dead shape leaves
+its parent's transition cache in the sweep that frees it, and the inline
+caches that name it are cleared before that sweep. An interned string leaves
+the intern table when it is freed, so a later equal string is interned anew.
+Every shape transition is cached, so a property added in the same order to
+many objects reuses one shape.
+
+A collector unit does at most 60 points of work and is charged 32 steps, the
+same charge as before closures, bound functions, strings and shapes were
+collected: one point to visit a live record, one for each value, handle or
+root read, two for each Map or Set entry, three for each promise reaction and
+three for each record swept, plus one for every 32 bytes of a freed interned
+string. The work a record adds to a collection is paid from this charge and
+from the bytes the record is charged when it is made, which decide when the
+next collection starts; there is no separate meter.
+
+The constants are checked by timing whole incremental collections on the
+release build against a spin loop: build a heap of one shape, run K
+collections unit by unit while counting units, and divide the time between
+K = 1 and the larger K by the units. The measuring host was under load (32
+to 55 runnable on 32 cores), so each figure is the least of three runs and
+runs differed by up to a factor of two. A spin-loop step cost 21.1 ns. The
+dearest unit was the root pass of an otherwise empty heap at 564 ns, 26.7
+steps against its 32-step charge, a margin of 17%. Per unit, before and after
+this collector: 100,000 empty objects 306 and 395 ns; objects with four
+properties 218 and 434; one-element arrays 277 and 284; 20,000-element arrays
+269 and 380; closures 281 and 326; bound functions 465 and 415; strings 159
+and 135; Map entries 182 and 316; Set entries 109 and 283. A collection of
+100,000 live closures takes 21,144 units where it took 9,733, because their
+upvalues are now traced and swept, and one of 100,000 live strings 7,194
+where it took 1,855.
+
+Throughput, in ns per step before and after: spin loop 22.3 and 21.1; add and
+property read 22.5 and 28.1; object churn 18.1 and 17.2; array churn 15.7 and
+20.1. These differences are inside the spread between runs. A loop that makes
+a closure, a bound function and a fresh string each turn runs at 14.1 ns per
+step in a heap that stays under 100 KiB; before, it ran out of a 256 MiB cell
+within 130 million steps.
 
 ## Wasm compute export
 

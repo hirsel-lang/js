@@ -29,8 +29,9 @@ fn start_clone_work(args: List[u64]) -> CloneWork {
         reserved: 0)
 }
 
-// A clone under construction is reachable from its pair entry; a frame's members hold only
-// clones and primitives, and a map-entry edge holds a value of the source map or a clone.
+// A clone under construction is reachable from its pair entry. Each frame also holds its
+// source's shape, the key or map value it is reading, and the keys and values of the object it
+// is building.
 fn clone_roots(work: CloneWork, mut roots: heap.RootWindow) {
     if let Visit(value) = work.stage {
         heap.root(mut roots, value)
@@ -38,17 +39,22 @@ fn clone_roots(work: CloneWork, mut roots: heap.RootWindow) {
         heap.root(mut roots, val.UNDEFINED)
     }
     heap.root_list(mut roots, work.pairs)
-    let (from, end) = heap.root_span(mut roots, list.len(work.stack), 1)
+    let (from, end) = heap.root_span(mut roots, list.len(work.stack), 2)
     let mut at = from
     while at < end {
         match work.stack[at].edge {
             MapKey(value) => heap.root(mut roots, value),
             MapValue(key) => heap.root(mut roots, key),
+            Property(key) => heap.root(mut roots, heap.key_value(key)),
             _ => heap.root(mut roots, val.UNDEFINED),
         }
+        heap.root(mut roots, heap.shape_value(int.widen(work.stack[at].shape)))
         at += 1
     }
-    heap.root_rest(mut roots, list.len(work.stack) - end, 1)
+    heap.root_rest(mut roots, list.len(work.stack) - end, 2)
+    for frame in work.stack {
+        heap.root_members(mut roots, frame.members)
+    }
 }
 
 fn reserve_clone(mut vm: Vm, mut work: CloneWork, amount: u64) -> Result[(), u64] {

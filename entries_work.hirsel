@@ -248,6 +248,7 @@ pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.key)
     heap.root(mut roots, work.value)
     heap.root(mut roots, work.convert.value)
+    heap.root(mut roots, work.convert.method)
     heap.root(mut roots, work.callback)
     heap.root(mut roots, work.other)
     heap.root(mut roots, work.out)

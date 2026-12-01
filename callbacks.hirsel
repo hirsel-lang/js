@@ -441,7 +441,10 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.callback)
             if let Some(convert) = view w.convert {
                 heap.root(mut roots, convert.value)
+                heap.root(mut roots, convert.method)
             }
+            heap.root(mut roots, heap.str_value(w.left_text))
+            heap.root(mut roots, heap.str_value(w.right_text))
             heap.root_list(mut roots, w.input)
             heap.root_list(mut roots, w.output)
         },
@@ -464,38 +467,58 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.pattern)
             heap.root(mut roots, w.replacement)
             heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
             heap.root_list(mut roots, w.capture_args)
         },
         JsonWrite(w) => {
             heap.root(mut roots, w.value)
-            let (from, end) = heap.root_span(mut roots, list.len(w.frames), 1)
+            heap.root(mut roots, w.key)
+            heap.root(mut roots, val.box_str(w.hook))
+            if let Quote(text, _, _) = w.phase {
+                heap.root(mut roots, val.box_str(text))
+            } else {
+                heap.root(mut roots, val.UNDEFINED)
+            }
+            let (from, end) = heap.root_span(mut roots, list.len(w.frames), 2)
             let mut at = from
             while at < end {
                 heap.root(mut roots, w.frames[at].value)
+                heap.root(mut roots, heap.shape_value(w.frames[at].shape))
                 at += 1
             }
-            heap.root_rest(mut roots, list.len(w.frames) - end, 1)
+            heap.root_rest(mut roots, list.len(w.frames) - end, 2)
         },
         Revive(w) => {
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.input)
             if let Some(convert) = view w.convert {
                 heap.root(mut roots, convert.value)
+                heap.root(mut roots, convert.method)
             }
-            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 2)
+            if let Some((holder, key)) = w.reading {
+                heap.root(mut roots, holder)
+                heap.root(mut roots, key)
+            } else {
+                heap.root(mut roots, val.UNDEFINED)
+                heap.root(mut roots, val.UNDEFINED)
+            }
+            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 4)
             let mut at = from
             while at < end {
                 heap.root(mut roots, w.stack[at].value)
                 heap.root(mut roots, w.stack[at].holder)
+                heap.root(mut roots, w.stack[at].key)
+                heap.root(mut roots, heap.shape_value(w.stack[at].shape))
                 at += 1
             }
-            heap.root_rest(mut roots, list.len(w.stack) - end, 2)
+            heap.root_rest(mut roots, list.len(w.stack) - end, 4)
         },
         From(w) => {
             heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.this_arg)
             heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
             heap.root_list(mut roots, w.out)
         },
         BulkArray(w) => {
@@ -505,6 +528,8 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         Object(w) => {
             heap.root(mut roots, w.target)
+            heap.root(mut roots, heap.shape_value(w.shape))
+            heap.root(mut roots, w.key)
             heap.root_list(mut roots, w.out)
         },
         Resize(w) => {
@@ -521,6 +546,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.input)
             heap.root(mut roots, w.regex)
             heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
             heap.root_list(mut roots, w.captures)
             heap.root_list(mut roots, w.out)
         },
@@ -530,21 +556,26 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.left)
             heap.root(mut roots, w.right)
             heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
         },
         Join(w) => {
             heap.root(mut roots, w.convert.value)
-            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 1)
+            heap.root(mut roots, w.convert.method)
+            heap.root(mut roots, w.default_separator)
+            let (from, end) = heap.root_span(mut roots, list.len(w.stack), 2)
             let mut at = from
             while at < end {
                 heap.root(mut roots, w.stack[at].array)
+                heap.root(mut roots, w.stack[at].separator)
                 at += 1
             }
-            heap.root_rest(mut roots, list.len(w.stack) - end, 1)
+            heap.root_rest(mut roots, list.len(w.stack) - end, 2)
         },
         Flat(w) => {
             heap.root(mut roots, w.recv)
             if let Some(convert) = view w.convert {
                 heap.root(mut roots, convert.value)
+                heap.root(mut roots, convert.method)
             }
             let (from, end) = heap.root_span(mut roots, list.len(w.stack), 1)
             let mut at = from
@@ -555,7 +586,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root_rest(mut roots, list.len(w.stack) - end, 1)
             heap.root_list(mut roots, w.out)
         },
-        Repeat(w) => heap.root(mut roots, w.convert.value),
+        Repeat(w) => {
+            heap.root(mut roots, w.source)
+            heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
+        },
         StringFinish(_) => (),
         Clone(w) => clone_roots(w, mut roots),
         GenStep(w) => {
@@ -568,13 +603,19 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         Spread(w) => {
             heap.root(mut roots, w.target)
             heap.root(mut roots, w.source)
+            heap.root(mut roots, heap.shape_value(w.shape))
+            heap.root(mut roots, heap.key_value(w.key))
         },
         ErrorText(w) => {
             heap.root(mut roots, w.name)
             heap.root(mut roots, w.message)
             heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
         },
-        ToKey(w) => heap.root(mut roots, w.value),
+        ToKey(w) => {
+            heap.root(mut roots, w.value)
+            heap.root(mut roots, w.method)
+        },
         Finally(w) => {
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.outcome)

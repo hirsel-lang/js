@@ -327,14 +327,7 @@ pkg fn to_prop_key(mut vm: Vm, v: u64) -> Result[u32, u64] {
     }
     if val.is_str(v) {
         let bs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(v)))
-        let before = vm.h.strs.bytes_used
         let id = intern_bytes(mut vm, take bs)?
-        let delta = vm.h.strs.bytes_used - before
-        if delta > 0u64 {
-            if let Error(take e) = heap.charge(mut vm.h, delta) {
-                return Err_range(mut vm, take e)
-            }
-        }
         return Ok(heap.key_from_str(id))
     }
     let s = to_string_native(mut vm, v)?

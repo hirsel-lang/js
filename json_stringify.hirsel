@@ -37,8 +37,8 @@ pkg fn start_json_write(mut vm: Vm, args: List[u64]) -> Result[JsonWriteWork, u6
     } else if val.is_str(space) {
         let sid = val.unbox_str(space)
         let count = order.min(str_js.utf16_len(vm.h.strs, sid), 10)
-        let prefix = str_js.slice_u16(mut vm.h.strs, sid, 0, count)
-        str_js.to_utf8_string(vm.h.strs, prefix)
+        let prefix = str_slice(mut vm, sid, 0, count)?
+        str_js.to_utf8_string(vm.h.strs, val.unbox_str(prefix))
     } else {
         string.new()
     }

@@ -7,19 +7,67 @@ pkg type StrEntry: send {
     raw: Bytes,
     ascii: bool,
     utf16_len: u32,
-    hash: u64
+    hash: u64,
+    alive: bool,
+    mark: bool, // set by the collector; see heap.hirsel
+    interned: bool
 }
 
+// `intern` refers to its strings weakly: the collector frees an interned string nothing else
+// refers to and removes its entry (`release`). `bytes_used` counts `ENTRY_BYTES` plus the text for
+// every live entry, and the same again for an interned one (its key in `intern`).
 pkg type StrArena: send {
     entries: List[StrEntry],
     intern: Map[Bytes, u32],
-    bytes_used: u64
+    free: List[u32],
+    bytes_used: u64,
+    // Kept by the collector: the mark a new entry starts with, and the mark that means marked.
+    new_mark: bool,
+    live_mark: bool
 }
 
+pkg const ENTRY_BYTES: u64 = 32
+
 pkg fn new_arena() -> StrArena {
-    let mut a = StrArena(entries: list.with_capacity(256u64), intern: map.new(), bytes_used: 0u64)
+    let mut a = StrArena(entries: list.with_capacity(256u64), intern: map.new(), free: list.new(),
+        bytes_used: 0u64, new_mark: false, live_mark: false)
     let _ = intern_bytes(mut a, list.new())
     take a
+}
+
+/// The bytes `bytes_used` counts for a string of `size` bytes.
+pkg fn entry_bytes(size: u64, interned: bool) -> u64 {
+    if interned {
+        (size + ENTRY_BYTES) * 2
+    } else {
+        size + ENTRY_BYTES
+    }
+}
+
+fn place(mut a: StrArena, take entry: StrEntry) -> u32 {
+    a.bytes_used += entry_bytes(list.len(entry.raw), entry.interned)
+    if let Some(id) = list.pop(mut a.free) {
+        a.entries[int.widen(id)] = take entry
+        return id
+    }
+    let id: u32 = int.narrow(list.len(a.entries))
+    list.push(mut a.entries, take entry)
+    id
+}
+
+/// Frees entry `id` and returns the bytes it counted in `bytes_used`.
+pkg fn release(mut a: StrArena, id: u32) -> u64 {
+    let at: u64 = int.widen(id)
+    let interned = a.entries[at].interned
+    let freed = entry_bytes(list.len(a.entries[at].raw), interned)
+    if interned {
+        let _ = map.remove(mut a.intern, a.entries[at].raw)
+    }
+    a.entries[at] = StrEntry(raw: list.new(), ascii: true, utf16_len: 0u32, hash: 0u64,
+        alive: false, mark: a.new_mark, interned: false)
+    list.push(mut a.free, id)
+    a.bytes_used -= freed
+    freed
 }
 
 // Compute ASCII flag and UTF-16 code unit count over WTF-8 bytes.
@@ -55,16 +103,28 @@ pkg fn existing(a: StrArena, raw: Bytes) -> Option[u32] {
     option.copied(map.get(a.intern, raw))
 }
 
+/// The interned string with these bytes, for a caller that will keep it. While new strings start
+/// marked (a held program, a sweep), an unmarked entry is one the collector is about to free, so
+/// it is marked here.
+pkg fn reuse(mut a: StrArena, raw: Bytes) -> Option[u32] {
+    let id = option.copied(map.get(a.intern, raw))?
+    if a.new_mark == a.live_mark {
+        a.entries[int.widen(id)].mark = a.live_mark
+    }
+    Some(id)
+}
+
 pkg fn intern_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
-    if let Some(id) = map.get(a.intern, raw) {
+    if let Some(id) = reuse(mut a, raw) {
         return id
     }
-    let id: u32 = int.narrow(list.len(a.entries))
     let (ascii, u16_len) = measure_wtf8(raw)
     let h = std.check.xxh3(raw, 0u64, list.len(raw))
-    a.bytes_used += list.len(raw) + 32u64
-    map.insert(mut a.intern, clone(raw), id)
-    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h))
+    let key: Bytes = clone(raw)
+    let mark = a.new_mark
+    let id = place(mut a, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h,
+        alive: true, mark: mark, interned: true))
+    map.insert(mut a.intern, take key, id)
     id
 }
 
@@ -84,10 +144,9 @@ pkg fn alloc_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
 
 pkg fn alloc_measured(mut a: StrArena, take raw: Bytes, ascii: bool, u16_len: u32, hash: u64) ->
     u32 {
-    let id: u32 = int.narrow(list.len(a.entries))
-    a.bytes_used += list.len(raw) + 32u64
-    list.push(mut a.entries, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: hash))
-    id
+    let mark = a.new_mark
+    place(mut a, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: hash, alive: true,
+        mark: mark, interned: false))
 }
 
 pkg fn alloc_str(mut a: StrArena, take s: String) -> u32 {

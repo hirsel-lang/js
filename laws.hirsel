@@ -462,6 +462,20 @@ fn law_depth_and_gc() -> Result[(), ()] {
         limits.charged_bytes {
         fail("per-call Promise natives and promises were not freed")
     }
+    // Closures, bound functions and strings are freed once unreachable. Each of the 8,000 turns
+    // below makes one closure with one captured variable (68 bytes), one bound function (48
+    // bytes) and one string never made before (at least 32 bytes), none kept past the turn. Any
+    // one kind left uncollected needs at least 8000 * 32 = 256,000 bytes beside the others' and
+    // the cell's own, and the three together 1,184,000, against the 262,144-byte limit. The
+    // calls sum 0 + 1 + ... + 7999 = 31996000 and the lengths of "str0" to "str7999" sum
+    // 3 * 8000 + 10 + 180 + 2700 + 28000 = 54890.
+    let mut kinds = start_cell(string.from(
+        "let t = 0; for (let i = 0; i < 8000; i++) { const f = () => i; const b = f.bind(null); const s = 'str' + i; t += b() + s.length; } return t"),
+        list.new(), limits)
+    let kept = finish_cell(mut kinds)
+    if kept.value_json != Some(clone(b"32050890")) || kept.usage.peak_bytes > limits.charged_bytes {
+        fail("closures, bound functions and strings were not freed")
+    }
     let recurse = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
     let Some(error) = view recurse.error else {
         fail("recursion exceeded the frame budget")

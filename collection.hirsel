@@ -180,18 +180,8 @@ pkg fn coll_delete(mut vm: Vm, is_map: bool, id: u64, key: u64) -> Result[bool, 
     Ok(true)
 }
 
-/// Empties the collection and returns its index bytes to the ledger.
 pkg fn coll_clear(mut vm: Vm, is_map: bool, id: u64) {
-    let freed = {
-        let c = coll_of(vm, is_map, id)
-        (list.len(c.slots) + list.len(c.old)) * bytes[u32]
-    }
-    vm.h.heap_bytes -= freed
-    if is_map {
-        vm.h.maps[id] = heap.new_collection()
-    } else {
-        vm.h.sets[id] = heap.new_collection()
-    }
+    heap.clear_collection(mut vm.h, is_map, id)
 }
 
 /// An admitted insertion: the entry already holding the key, or where the new entry and the

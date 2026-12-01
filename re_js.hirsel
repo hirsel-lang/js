@@ -1,5 +1,5 @@
 // Hybrid JS RegExp engine:
-// 1. Linear patterns (no lookarounds, no backreferences) compile straight to Hirsel's std.regex.
+// 1. Linear patterns (no lookarounds, no backreferences) compile straight to Hirsel's regex.
 // 2. Patterns with lookarounds (?=...), (?!...), (?<=...), (?<!...) or backreferences (\1..\9)
 //    compile to a compact AST executed by a fuel-charged bounded backtracker (ReDoS-proof!).
 pkg type Flags: send {
@@ -85,8 +85,8 @@ type BtProg: send {
     flags: Flags
 }
 
-pkg opaque type Compiled: send = Linear(std.regex.Regex, std.regex.Cache, Flags, String)
-    | Backtrack(BtProg, String)
+pkg opaque type Compiled: send = Linear(regex.Regex, regex.Cache, Flags, String) | Backtrack(BtProg,
+    String)
 
 /// A pattern with no program: what the slot of a freed regular expression holds.
 pkg fn vacant() -> Compiled {
@@ -104,7 +104,7 @@ pkg fn flags_of(c: Compiled) -> Flags {
 
 pkg fn capture_slots(c: Compiled) -> u64 {
     match c {
-        Linear(re, _, _, _) => std.regex.group_len(re),
+        Linear(re, _, _, _) => regex.group_len(re),
         Backtrack(p, _) => 1u64 + int.widen(p.num_groups),
     }
 }
@@ -132,7 +132,7 @@ pkg fn source_of(c: Compiled) -> String {
     }
 }
 
-// Translate JS regex pattern + flags into Rust-regex syntax for std.regex.
+// Translate JS regex pattern + flags into Rust-regex syntax for regex.
 fn to_std_pattern(pat: String, f: Flags) -> String {
     let mut out = string.new()
     if f.ignore_case || f.multiline || f.dot_all {
@@ -507,9 +507,9 @@ fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
 pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
     let f = parse_flags(flags_str)?
     let std_pat = to_std_pattern(pat, f)
-    match std.regex.new(std_pat) {
+    match regex.new(std_pat) {
         Ok(take re) => {
-            let cache = std.regex.cache(re, 65536u64)
+            let cache = regex.cache_with_budget(re, 65536u64)
             Ok(Linear(take re, take cache, f, clone(pat)))
         },
         Error(Syntax(se)) => {
@@ -911,21 +911,21 @@ pkg fn exec(mut c: Compiled, text: String, start_byte: u64, mut fuel: u64) -> Re
     }
     match c {
         Linear(re, mut cache, f, _) => {
-            let mut g = std.regex.groups(re)
-            if !std.regex.captures(re, mut cache, text, start_byte, mut g) {
+            let mut g = regex.groups(re)
+            if !regex.captures(re, mut cache, text, start_byte, mut g) {
                 return Ok(None)
             }
-            let Some(m0) = std.regex.group(g, 0u64) else {
+            let Some(m0) = regex.group(g, 0u64) else {
                 return Ok(None)
             }
             if f.sticky && m0.start != start_byte {
                 return Ok(None)
             }
-            let glen = std.regex.group_len(re)
+            let glen = regex.group_len(re)
             let mut gs: List[Option[MatchSpan]] = list.with_capacity(glen)
             let mut i: u64 = 1u64
             while i < glen {
-                let sp = match std.regex.group(g, i) {
+                let sp = match regex.group(g, i) {
                     Some(m) => Some(MatchSpan(start: m.start, end: m.end)),
                     None => None,
                 }

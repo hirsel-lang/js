@@ -47,7 +47,7 @@ that admits the operation (with a minimum of one step):
 | Operation | Work debit |
 | --- | --- |
 | Guest `JSON.parse`, after input coercion | Input bytes |
-| Match with a fixed compiled `std.regex` pattern | Remaining UTF-8 input bytes + capture slots (including the whole match) + 1 |
+| Match with a fixed compiled `hirsel.ai/regex` pattern | Remaining UTF-8 input bytes + capture slots (including the whole match) + 1 |
 | JS backtracking match | `4 × (input bytes + 1) × (pattern AST nodes + 1)`; the matcher stops when that allowance is spent |
 | Regex input conversion or one matched string copy | Bytes converted or copied |
 | Default sort's UTF-16 string comparison | Combined byte lengths |
@@ -56,7 +56,7 @@ that admits the operation (with a minimum of one step):
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
 `Steps` limit. The metering law checks fresh-poll admission for JSON and a
-`std.regex` match, callback resumption, and sort snapshot exhaustion.
+`hirsel.ai/regex` match, callback resumption, and sort snapshot exhaustion.
 
 Every call into guest code, including generator resumption, Promise
 executors and reactions, `groupBy` key functions, entry and spread getters,

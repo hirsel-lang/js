@@ -29,7 +29,6 @@ jobs:
         run: |
           hirsel fmt --check .
           hirsel test . --locked --rerun --test-timeout 300 -j 2
-          hirsel laws check .
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

@@ -1221,13 +1221,17 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_STR_TO_UPPER {
         return {
             let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            alloc_str_val(mut vm, std.string.to_upper(s))
+            let mut mapped = string.new()
+            std.string.push_upper(mut mapped, s)
+            alloc_str_val(mut vm, take mapped)
         }
     }
     if bid == B_STR_TO_LOWER {
         return {
             let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            alloc_str_val(mut vm, std.string.to_lower(s))
+            let mut mapped = string.new()
+            std.string.push_lower(mut mapped, s)
+            alloc_str_val(mut vm, take mapped)
         }
     }
     if bid == B_STR_PAD_START || bid == B_STR_PAD_END {
@@ -2337,13 +2341,16 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_BTOA {
         return {
             let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            alloc_str_val(mut vm, std.base64.encode_string(string.as_bytes(s)))
+            let mut encoded = string.new()
+            std.base64.encode(mut encoded, string.as_bytes(s))
+            alloc_str_val(mut vm, take encoded)
         }
     }
     if bid == B_ATOB {
         return {
             let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let Some(take decoded) = std.base64.decode(string.as_bytes(s)) else {
+            let mut decoded: Bytes = list.new()
+            if !std.base64.decode(mut decoded, string.as_bytes(s)) {
                 return Err_syntax(mut vm, string.from(
                     "InvalidCharacterError: invalid base64 string"))
             }

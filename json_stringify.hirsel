@@ -33,7 +33,9 @@ pkg fn start_json_write(mut vm: Vm, args: List[u64]) -> Result[JsonWriteWork, u6
                 0
             },
         }
-        std.string.repeat(" ", int.narrow(n))
+        let mut spaces = string.new()
+        std.string.push_repeat(mut spaces, " ", int.narrow(n))
+        take spaces
     } else if val.is_str(space) {
         let sid = val.unbox_str(space)
         let count = order.min(str_js.utf16_len(vm.h.strs, sid), 10)

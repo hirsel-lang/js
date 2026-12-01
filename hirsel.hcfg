@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/js",
     version: "1.0.0",
+    min_hirsel: "0.4.4",
     description: Some("JavaScript and TypeScript bytecode VM written in Hirsel."),
     charge: ChargeV1,
     sources: [("val.hirsel", "val"), ("cell_types.hirsel", "js"), ("bigint_js.hirsel", "bigint_js"),
@@ -14,7 +15,10 @@ pkg_v1.Package(
         ("array_resize.hirsel", "vm"), ("array_edit.hirsel", "vm"), ("array_bulk.hirsel", "vm"), ("object_iteration.hirsel", "vm"),
         ("array_from.hirsel", "vm"), ("json_reviver.hirsel", "vm"), ("json_stringify.hirsel", "vm"), ("vm.hirsel", "vm"), ("intrinsics.hirsel", "vm"), ("stdlib.hirsel",
         "vm"), ("js.hirsel", "js")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: [])), ("regex", Published(
+        package: "hirsel.ai/regex", major: 1,
+        root: "sha256:de9fa8b445e6f2d8d058f9efe3214e33324aad3853274053a83c9a46a53aa940",
+        locator: Registry("https://pkg.hirsel.ai"), authority: []))],
     compute_exports: Some(["js.evaluate"]),
     tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(268435456), grants: [],
         runs: [])),

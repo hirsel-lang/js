@@ -5,12 +5,12 @@ version = 2
 id = "hirsel.ai/js@1"
 version = "1.0.0"
 source = "member:."
-edges = ["hirsel.ai/regex@1", "std@1"]
+edges = ["hirsel.ai/regex@2", "std@1"]
 
 [[package]]
-id = "hirsel.ai/regex@1"
-version = "1.0.0"
-root = "sha256:de9fa8b445e6f2d8d058f9efe3214e33324aad3853274053a83c9a46a53aa940"
+id = "hirsel.ai/regex@2"
+version = "2.0.0"
+root = "sha256:314dcfc43b4af1d53337888c3bda99d93613427a1b47b07bb04a4da6658ebcba"
 source = "registry:https://pkg.hirsel.ai"
 edges = ["std@1"]
 

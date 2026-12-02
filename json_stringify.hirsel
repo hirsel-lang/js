@@ -1,5 +1,12 @@
-pkg type JsonWritePhase: send = Visit | ReadHook | ReadValue | Encode | Quote(u32, u64, bool)
-    | Colon | ValueBody | Next
+pkg type JsonWritePhase: send =
+    Visit
+    | ReadHook
+    | ReadValue
+    | Encode
+    | Quote(u32, u64, bool)
+    | Colon
+    | ValueBody
+    | Next
 
 pkg type JsonWriteFrame: send {
     value: u64,

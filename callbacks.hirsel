@@ -13,14 +13,36 @@ pkg type ArrayWork: send {
     flatten: Option[(u64, u64)]
 }
 
-pkg type CallbackOp: send = Array(ArrayWork) | Sort(SortWork) | Collection(CollectionWork)
-    | Replace(ReplaceWork) | JsonWrite(JsonWriteWork) | Revive(ReviveWork) | From(FromWork)
-    | BulkArray(BulkArrayWork) | Object(ObjectWork) | Resize(ResizeWork) | ArrayEdit(ArrayEditWork)
-    | Regex(RegexWork) | Args(ArgsWork) | Keyed(KeyedWork) | OpCoercion(OpCoercionWork) | Join(
-    JoinWork) | Flat(FlatWork) | Scan(CollectionScan) | Repeat(RepeatWork) | StringFinish(
-    StringFinishWork) | Clone(CloneWork) | GenStep(GenStepWork) | Collect(CollectWork) | Settle(
-    SettleWork) | Finally(FinallyWork) | Entries(EntriesWork) | Spread(SpreadWork) | ErrorText(
-    ErrorTextWork) | ToKey(CoerceWork)
+pkg type CallbackOp: send =
+    Array(ArrayWork)
+    | Sort(SortWork)
+    | Collection(CollectionWork)
+    | Replace(ReplaceWork)
+    | JsonWrite(JsonWriteWork)
+    | Revive(ReviveWork)
+    | From(FromWork)
+    | BulkArray(BulkArrayWork)
+    | Object(ObjectWork)
+    | Resize(ResizeWork)
+    | ArrayEdit(ArrayEditWork)
+    | Regex(RegexWork)
+    | Args(ArgsWork)
+    | Keyed(KeyedWork)
+    | OpCoercion(OpCoercionWork)
+    | Join(JoinWork)
+    | Flat(FlatWork)
+    | Scan(CollectionScan)
+    | Repeat(RepeatWork)
+    | StringFinish(StringFinishWork)
+    | Clone(CloneWork)
+    | GenStep(GenStepWork)
+    | Collect(CollectWork)
+    | Settle(SettleWork)
+    | Finally(FinallyWork)
+    | Entries(EntriesWork)
+    | Spread(SpreadWork)
+    | ErrorText(ErrorTextWork)
+    | ToKey(CoerceWork)
 
 pkg type CallbackWork: send {
     op: CallbackOp,
@@ -33,8 +55,13 @@ pkg type CallbackWork: send {
     depth: u64
 }
 
-pkg type CallbackNext: send = Continue | Invoke(u64, u64, List[u64]) | Construct(u64, List[u64])
-    | Resume(u32, u64, bool) | Complete(u64) | PublishString(StringFinishWork)
+pkg type CallbackNext: send =
+    Continue
+    | Invoke(u64, u64, List[u64])
+    | Construct(u64, List[u64])
+    | Resume(u32, u64, bool)
+    | Complete(u64)
+    | PublishString(StringFinishWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_FOR_EACH ||

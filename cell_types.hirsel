@@ -45,10 +45,29 @@ pub type CellFrame: codec + send {
     is_async: bool
 }
 
-pub type ErrorKind: codec + key + send = Input | Syntax | Runtime | Serialization | Tool | Limit
-    | Unresolved | Deadline | Cancelled | Revoked | Incompatible | Diverged | Interrupted | Internal
+pub type ErrorKind: codec + key + send =
+    Input
+    | Syntax
+    | Runtime
+    | Serialization
+    | Tool
+    | Limit
+    | Unresolved
+    | Deadline
+    | Cancelled
+    | Revoked
+    | Incompatible
+    | Diverged
+    | Interrupted
+    | Internal
 
-pub type LimitKind: codec + key + send = Source | Steps | ChargedBytes | Depth | ResultBytes | Calls
+pub type LimitKind: codec + key + send =
+    Source
+    | Steps
+    | ChargedBytes
+    | Depth
+    | ResultBytes
+    | Calls
     | Wire
 
 pub type ChildStatus: codec + key + send = Failed | Denied | Gone | InDoubt

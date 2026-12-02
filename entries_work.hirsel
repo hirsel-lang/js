@@ -1,7 +1,12 @@
 // Builders that read entry pairs, call a key function, or put one item per step run on the
 // continuation driver: Object.fromEntries, the Map and Set constructors, Object.groupBy,
 // Map.groupBy, and Set union, intersection and difference.
-pkg type EntryPhase: send = EntryKey | EntryKeyGot | EntryValueGot | EntryKeyConvert | GroupKeyGot
+pkg type EntryPhase: send =
+    EntryKey
+    | EntryKeyGot
+    | EntryValueGot
+    | EntryKeyConvert
+    | GroupKeyGot
     | GroupKeyConvert
 
 pkg type EntriesWork: send {

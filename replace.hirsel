@@ -1,5 +1,14 @@
-pkg type ReplacePhase: send = Pattern | Template | ReplaceRegexText | Search | Captures
-    | ConvertReply | Prefix | Replacement | Expand | Suffix
+pkg type ReplacePhase: send =
+    Pattern
+    | Template
+    | ReplaceRegexText
+    | Search
+    | Captures
+    | ConvertReply
+    | Prefix
+    | Replacement
+    | Expand
+    | Suffix
 
 pkg type ReplaceWork: send {
     recv: u64,

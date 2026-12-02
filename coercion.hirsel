@@ -19,7 +19,12 @@ fn coerce_start(value: u64, string_hint: bool) -> CoerceWork {
 /// The preferred type a conversion site passes to ToPrimitive (ECMA-262 §7.1.1), or the
 /// per-element number conversion of a typed array's source list, or the per-value string
 /// conversion of a record.
-pkg type ArgHint: send = NoConversion | NumberArg | StringArg | DefaultArg | NumberElements
+pkg type ArgHint: send =
+    NoConversion
+    | NumberArg
+    | StringArg
+    | DefaultArg
+    | NumberElements
     | StringValues
 
 fn coerce_hinted(value: u64, hint: ArgHint) -> CoerceWork {

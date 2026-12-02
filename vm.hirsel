@@ -15,7 +15,8 @@ pkg type CallFrame: send {
     async_parents: List[heap.FrameSite]
 }
 
-pkg type Microtask: send = MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
+pkg type Microtask: send =
+    MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
     | MResumeAsync(u32, u32, bool, u64) // (source, saved_idx, is_reject, value)
 
 type PendingHostCall: send {

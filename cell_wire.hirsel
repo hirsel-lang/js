@@ -1,7 +1,11 @@
 type WireError = UnsupportedValue | SizeLimit | MeterLimit
 
-type WireTask: send = WriteValue(u64, u32) | WriteString(u32, u64) | WriteColon | ArrayItem(u64,
-    u64, u32) | ObjectMember(u64, u64, bool, u32)
+type WireTask: send =
+    WriteValue(u64, u32)
+    | WriteString(u32, u64)
+    | WriteColon
+    | ArrayItem(u64, u64, u32)
+    | ObjectMember(u64, u64, bool, u32)
 
 type WireWriter: send {
     out: Bytes,

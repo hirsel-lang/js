@@ -4,7 +4,12 @@
 // such as `arr.at` or `Date.now` is a single table lookup by the interned key, with no string work
 // and no allocation, and it returns the same function every time (`[].at === [].at`, as ECMA-262
 // defines one `%Array.prototype.at%`). Methods are unbound; a call passes its receiver as `this`.
-pkg type Intrinsic: send = Fixed(u64) | Size | RegexSource | RegexLastIndex | RegexFlag(u8)
+pkg type Intrinsic: send =
+    Fixed(u64)
+    | Size
+    | RegexSource
+    | RegexLastIndex
+    | RegexFlag(u8)
     | ByteLength
 
 const CLS_ARR: u64 = 1

@@ -71,9 +71,20 @@ type CharRange: send {
     hi: u8
 }
 
-type Node: send = Lit(u8) | Any | Digit(bool) | Word(bool) | Space(bool) | Class(bool, List[
-    CharRange]) | AnchorStart | AnchorEnd | WordBound(bool) | BackRef(u32) | Seq(List[u32]) | Alt(
-    u32, u32) | Group(u32, u32) // group_idx (1-based; 0 = non-capturing), child
+type Node: send =
+    Lit(u8)
+    | Any
+    | Digit(bool)
+    | Word(bool)
+    | Space(bool)
+    | Class(bool, List[CharRange])
+    | AnchorStart
+    | AnchorEnd
+    | WordBound(bool)
+    | BackRef(u32)
+    | Seq(List[u32])
+    | Alt(u32, u32)
+    | Group(u32, u32) // group_idx (1-based; 0 = non-capturing), child
     | Repeat(u32, u32, u32, bool) // child, min, max (0xffffffff = inf), greedy
     | LookAhead(bool, u32) // positive, child
     | LookBehind(bool, u32) // positive, child
@@ -85,8 +96,9 @@ type BtProg: send {
     flags: Flags
 }
 
-pkg opaque type Compiled: send = Linear(regex.Regex, regex.Cache, Flags, String) | Backtrack(BtProg,
-    String)
+pkg opaque type Compiled: send =
+    Linear(regex.Regex, regex.Cache, Flags, String)
+    | Backtrack(BtProg, String)
 
 /// A pattern with no program: what the slot of a freed regular expression holds.
 pkg fn vacant() -> Compiled {

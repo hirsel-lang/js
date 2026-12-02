@@ -212,8 +212,12 @@ pkg fn dec_sbx(ins: u32) -> i32 {
     raw - 32768i32
 }
 
-pkg type Const: send = CF64(f64) | CI32(i32) | CStr(Bytes) | CBigInt(String) | CRegex(String,
-    String)
+pkg type Const: send =
+    CF64(f64)
+    | CI32(i32)
+    | CStr(Bytes)
+    | CBigInt(String)
+    | CRegex(String, String)
 
 pkg type UpvalDesc: send {
     is_local: bool,

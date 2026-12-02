@@ -11,8 +11,11 @@ pkg type GenStepWork: send {
 }
 
 // Materializes an iterable whose items come from a generator, then finishes its consumer.
-pkg type CollectThen: send = CollectCall(u64, u64, List[u64], u64, bool) | CollectAppend(u64)
-    | CollectRest(u64) | CollectSpread(u64, u64, bool)
+pkg type CollectThen: send =
+    CollectCall(u64, u64, List[u64], u64, bool)
+    | CollectAppend(u64)
+    | CollectRest(u64)
+    | CollectSpread(u64, u64, bool)
 
 pkg type CollectWork: send {
     gid: u32,

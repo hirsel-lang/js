@@ -1,4 +1,9 @@
-pkg type RegexPhase: send = RegexConvert | RegexCompile | RegexText | RegexSearch | RegexCaptures
+pkg type RegexPhase: send =
+    RegexConvert
+    | RegexCompile
+    | RegexText
+    | RegexSearch
+    | RegexCaptures
     | RegexEnd
 
 pkg type RegexWork: send {

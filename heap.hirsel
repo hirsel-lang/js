@@ -113,8 +113,11 @@ pkg type JsClosure: send {
     name: String
 }
 
-pkg type NativeId: send = NHostTool(String) | NBuiltin(u32) | NPromiseResolve(u32) | NPromiseReject(
-    u32)
+pkg type NativeId: send =
+    NHostTool(String)
+    | NBuiltin(u32)
+    | NPromiseResolve(u32)
+    | NPromiseReject(u32)
 
 pkg type JsNative: send {
     alive: bool,

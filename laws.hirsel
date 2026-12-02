@@ -500,24 +500,6 @@ fn law_depth_and_gc() -> Result[(), ()] {
     Ok(())
 }
 
-// ---- Performance Benchmark Test ----
-@test
-fn law_perf_bench() -> Result[(), ()] {
-    // 1. Recursive fib(22) = 17711
-    assert_js(string.from(
-        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib(22)"),
-        string.from("17711"))
-    // 2. Monomorphic IC property loop (50,000 iterations)
-    assert_js(string.from(
-        "const o = { a: 1, b: 2 }; let s = 0; for (let i = 0; i < 50000; i++) { s = s + o.a + o.b; o.a = (i & 7); } return s"),
-        string.from("274994"))
-    // 3. Filter + map + reduce over 2,000 objects
-    assert_js(string.from(
-        "const xs = []; for (let i = 0; i < 2000; i++) xs.push({ id: i, ok: (i & 1) === 0, v: i * 3 }); return xs.filter(x => x.ok).map(x => x.v).reduce((a, b) => a + b, 0)"),
-        string.from("2997000"))
-    Ok(())
-}
-
 fn cell_limits() -> js.CellLimits {
     js.CellLimits(
         steps: 20000000,

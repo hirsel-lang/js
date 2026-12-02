@@ -1,5 +1,11 @@
-pkg type FromPhase: send = FromLength | FromLengthValue | FromLengthCoerce | FromRead | FromValue
-    | FromMapped | FromGenerated
+pkg type FromPhase: send =
+    FromLength
+    | FromLengthValue
+    | FromLengthCoerce
+    | FromRead
+    | FromValue
+    | FromMapped
+    | FromGenerated
 
 pkg type FromWork: send {
     receiver: u64,

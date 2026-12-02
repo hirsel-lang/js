@@ -1,25 +1,135 @@
 // Full JS/TS lexer with template-literal interpolation stack, context-aware regex literals,
 // #private identifiers, BigInt literals (123n), numeric separators, and byte spans.
-pkg type TokKind: key + send = Eof | Num(String) | BigIntLit(String) | Str(Bytes) | TplNoSub(Bytes)
-    | TplHead(Bytes) | TplMid(Bytes) | TplTail(Bytes) | Regex(String, String) | Ident(String)
+pkg type TokKind: key + send =
+    Eof
+    | Num(String)
+    | BigIntLit(String)
+    | Str(Bytes)
+    | TplNoSub(Bytes)
+    | TplHead(Bytes)
+    | TplMid(Bytes)
+    | TplTail(Bytes)
+    | Regex(String, String)
+    | Ident(String)
     | PrivIdent(String)
-// Keywords
-    | KwLet | KwConst | KwVar | KwFunction | KwReturn | KwIf | KwElse | KwWhile | KwDo | KwFor
-    | KwOf | KwIn | KwBreak | KwContinue | KwSwitch | KwCase | KwDefault | KwTry | KwCatch
-    | KwFinally | KwThrow | KwNew | KwThis | KwSuper | KwClass | KwExtends | KwStatic | KwGet
-    | KwSet | KwAsync | KwAwait | KwYield | KwTypeof | KwVoid | KwDelete | KwInstanceof | KwTrue
-    | KwFalse | KwNull | KwUndefined
-// TS keywords (contextual in JS, handled cleanly by parser)
-    | KwType | KwInterface | KwEnum | KwAs | KwSatisfies | KwReadonly | KwPublic | KwPrivate
-    | KwProtected | KwImplements | KwDeclare | KwAbstract | KwImport | KwExport | KwFrom | KwWith
+    // Keywords
+    | KwLet
+    | KwConst
+    | KwVar
+    | KwFunction
+    | KwReturn
+    | KwIf
+    | KwElse
+    | KwWhile
+    | KwDo
+    | KwFor
+    | KwOf
+    | KwIn
+    | KwBreak
+    | KwContinue
+    | KwSwitch
+    | KwCase
+    | KwDefault
+    | KwTry
+    | KwCatch
+    | KwFinally
+    | KwThrow
+    | KwNew
+    | KwThis
+    | KwSuper
+    | KwClass
+    | KwExtends
+    | KwStatic
+    | KwGet
+    | KwSet
+    | KwAsync
+    | KwAwait
+    | KwYield
+    | KwTypeof
+    | KwVoid
+    | KwDelete
+    | KwInstanceof
+    | KwTrue
+    | KwFalse
+    | KwNull
+    | KwUndefined
+    // TS keywords (contextual in JS, handled cleanly by parser)
+    | KwType
+    | KwInterface
+    | KwEnum
+    | KwAs
+    | KwSatisfies
+    | KwReadonly
+    | KwPublic
+    | KwPrivate
+    | KwProtected
+    | KwImplements
+    | KwDeclare
+    | KwAbstract
+    | KwImport
+    | KwExport
+    | KwFrom
+    | KwWith
     | KwNamespace
-// Punctuation & operators
-    | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Semi | Comma | Colon | Dot
-    | DotDotDot | Question | QuestionDot | QuestionQuestion | Arrow | Plus | Minus | Star | StarStar
-    | Slash | Percent | PlusPlus | MinusMinus | Eq | EqEq | EqEqEq | BangEq | BangEqEq | Lt | Le
-    | Gt | Ge | LtLt | GtGt | GtGtGt | Amp | Pipe | Caret | Tilde | Bang | AmpAmp | PipePipe
-    | PlusEq | MinusEq | StarEq | StarStarEq | SlashEq | PercentEq | LtLtEq | GtGtEq | GtGtGtEq
-    | AmpEq | PipeEq | CaretEq | AmpAmpEq | PipePipeEq | QuestionQuestionEq | At
+    // Punctuation & operators
+    | LParen
+    | RParen
+    | LBrace
+    | RBrace
+    | LBracket
+    | RBracket
+    | Semi
+    | Comma
+    | Colon
+    | Dot
+    | DotDotDot
+    | Question
+    | QuestionDot
+    | QuestionQuestion
+    | Arrow
+    | Plus
+    | Minus
+    | Star
+    | StarStar
+    | Slash
+    | Percent
+    | PlusPlus
+    | MinusMinus
+    | Eq
+    | EqEq
+    | EqEqEq
+    | BangEq
+    | BangEqEq
+    | Lt
+    | Le
+    | Gt
+    | Ge
+    | LtLt
+    | GtGt
+    | GtGtGt
+    | Amp
+    | Pipe
+    | Caret
+    | Tilde
+    | Bang
+    | AmpAmp
+    | PipePipe
+    | PlusEq
+    | MinusEq
+    | StarEq
+    | StarStarEq
+    | SlashEq
+    | PercentEq
+    | LtLtEq
+    | GtGtEq
+    | GtGtGtEq
+    | AmpEq
+    | PipeEq
+    | CaretEq
+    | AmpAmpEq
+    | PipePipeEq
+    | QuestionQuestionEq
+    | At
 
 pkg type Token: send {
     kind: TokKind,

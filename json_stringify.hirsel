@@ -187,8 +187,8 @@ fn json_value_body(mut vm: Vm, mut work: JsonWriteWork) -> Result[(), u64] {
     } else {
         list.len(vm.h.shapes[shape].props)
     }
-    list.push(mut work.frames, JsonWriteFrame(value: v, cursor: 0, width: width, shape: shape,
-        array: array, wrote: false))
+    list.push(mut work.frames,
+        JsonWriteFrame(value: v, cursor: 0, width: width, shape: shape, array: array, wrote: false))
     emit_json(mut vm, mut work, if array {
         b"["
     } else {

@@ -306,8 +306,8 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
     if bid == B_GEN_NEXT || bid == B_GEN_THROW {
         let gid = val.unbox_handle(recv)
         let is_async = vm.h.gens[int.widen(gid)].is_async
-        return Ok(GenStep(gen_step_start(gid, arg_or(args, 0), bid == B_GEN_THROW, GenObject(
-            is_async))))
+        return Ok(
+            GenStep(gen_step_start(gid, arg_or(args, 0), bid == B_GEN_THROW, GenObject(is_async))))
     }
     if bid == B_STR_REPEAT {
         return Ok(Repeat(start_repeat_work(recv, args)))

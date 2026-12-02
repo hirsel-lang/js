@@ -602,8 +602,8 @@ pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
     vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ITER
     vm.h.objs[int.widen(oid)].aux_i64 = 0i64
     let k_arr = intern_or_throw(mut vm, string.from("__items__"))?
-    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(k_arr), val.box_obj(
-        val.KIND_ARR, aid), false) {
+    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(k_arr),
+        val.box_obj(val.KIND_ARR, aid), false) {
         return Err_range(mut vm, take e)
     }
     Ok(val.box_obj(val.KIND_OBJ, oid))
@@ -671,8 +671,8 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         return Ok(take out)
     }
     if val.is_kind(src, val.KIND_SET) {
-        let entries: List[heap.MapEntry] = clone(vm.h.sets[int.widen(val.unbox_handle(
-            src))].entries)
+        let entries: List[heap.MapEntry] = clone(
+            vm.h.sets[int.widen(val.unbox_handle(src))].entries)
         let mut out: List[u64] = list.new()
         for e in entries {
             if e.present {
@@ -682,8 +682,8 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         return Ok(take out)
     }
     if val.is_kind(src, val.KIND_MAP) {
-        let entries: List[heap.MapEntry] = clone(vm.h.maps[int.widen(val.unbox_handle(
-            src))].entries)
+        let entries: List[heap.MapEntry] = clone(
+            vm.h.maps[int.widen(val.unbox_handle(src))].entries)
         let mut out: List[u64] = list.new()
         for e in entries {
             if !e.present {
@@ -710,8 +710,8 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
     }
     if val.is_kind(src, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind ==
         heap.SUB_URL_PARAMS {
-        let pairs: List[(String, String)] = clone(vm.h.objs[int.widen(val.unbox_handle(
-            src))].aux_pairs)
+        let pairs: List[(String, String)] = clone(
+            vm.h.objs[int.widen(val.unbox_handle(src))].aux_pairs)
         let mut out: List[u64] = list.with_capacity(list.len(pairs))
         for (k, v) in pairs {
             let kv = alloc_str_val(mut vm, clone(k))?
@@ -1349,8 +1349,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             }
             let v = args[0u64]
             if val.is_kind(v, val.KIND_BIGINT) {
-                return Ok(val.box_num(bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(
-                    v))].value)))
+                return Ok(val.box_num(
+                    bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(v))].value)))
             }
             Ok(val.box_num(to_number(mut vm, v)?))
         }
@@ -1375,8 +1375,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     if bid == B_NUM_IS_FINITE {
         return {
             let v = arg_or(args, 0u64)
-            Ok(val.box_bool(val.is_i32(v) || (val.is_f64(v) && std.float.is_finite(
-                float.from_bits64(v)))))
+            Ok(val.box_bool(
+                val.is_i32(v) || (val.is_f64(v) && std.float.is_finite(float.from_bits64(v)))))
         }
     }
     if bid == B_GLOBAL_IS_FINITE {
@@ -1414,8 +1414,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_NUM_PARSE_INT {
         return {
-            let s = string.from(std.string.trim_ascii(to_string_native(mut vm, arg_or(args,
-                0u64))?))
+            let s = string.from(
+                std.string.trim_ascii(to_string_native(mut vm, arg_or(args, 0u64))?))
             let mut rad: u32 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
                 val.to_uint32(to_number(mut vm, args[1u64])?)
             } else {
@@ -1485,8 +1485,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_NUM_PARSE_FLOAT {
         return {
-            let s = string.from(std.string.trim_ascii(to_string_native(mut vm, arg_or(args,
-                0u64))?))
+            let s = string.from(
+                std.string.trim_ascii(to_string_native(mut vm, arg_or(args, 0u64))?))
             let raw = string.as_bytes(s)
             let mut end: u64 = 0u64
             let n = list.len(raw)
@@ -1533,8 +1533,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 0u32
             }
             if d > 100u32 {
-                return Err_range(mut vm, string.from(
-                    "toFixed() digits argument must be between 0 and 100"))
+                return Err_range(mut vm,
+                    string.from("toFixed() digits argument must be between 0 and 100"))
             }
             let mut out = string.new()
             std.float.push_fixed64(mut out, f, int.widen(d))
@@ -1587,8 +1587,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             } else if val.is_f64(a) {
                 let f = float.from_bits64(a)
                 if !std.float.is_finite(f) || !float.eq(float.trunc(f), f) {
-                    return Err_range(mut vm, string.from(
-                        "Cannot convert non-integer number to BigInt"))
+                    return Err_range(mut vm,
+                        string.from("Cannot convert non-integer number to BigInt"))
                 }
                 match (float.to_int(f) : Result[i64, FloatError]) {
                     Ok(iv) => bigint_js.from_i64(iv),
@@ -1824,8 +1824,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
     }
     if bid == B_MATH_CLZ32 {
         return {
-            Ok(val.box_i32(int.truncate(int.leading_zeros(val.to_uint32(to_number(mut vm, arg_or(
-                args, 0u64))?)))))
+            Ok(val.box_i32(int.truncate(
+                int.leading_zeros(val.to_uint32(to_number(mut vm, arg_or(args, 0u64))?)))))
         }
     }
     if bid == B_MATH_IMUL {
@@ -1895,13 +1895,13 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
-            let res_id = match heap.alloc_native(mut vm.h, NPromiseResolve(pid), string.from(
-                "resolve"), val.UNDEFINED) {
+            let res_id = match heap.alloc_native(mut vm.h, NPromiseResolve(pid),
+                string.from("resolve"), val.UNDEFINED) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
-            let rej_id = match heap.alloc_native(mut vm.h, NPromiseReject(pid), string.from(
-                "reject"), val.UNDEFINED) {
+            let rej_id = match heap.alloc_native(mut vm.h, NPromiseReject(pid),
+                string.from("reject"), val.UNDEFINED) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
@@ -2014,8 +2014,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
                 let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
                 let out_prom = val.unbox_handle(pv)
-                let err_v = make_error_obj(mut vm, string.from("AggregateError"), string.from(
-                    "All promises were rejected"))
+                let err_v = make_error_obj(mut vm, string.from("AggregateError"),
+                    string.from("All promises were rejected"))
                 if let Error(take error) = def_obj_prop(mut vm, val.unbox_handle(err_v),
                     string.from("errors"), arr_v) {
                     return Err_range(mut vm, take error)
@@ -2131,8 +2131,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
             admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
-            let pairs: List[(String, String)] = clone(vm.h.objs[int.widen(val.unbox_handle(
-                recv))].aux_pairs)
+            let pairs: List[(String, String)] = clone(
+                vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs)
             for (pk, pv) in pairs {
                 if pk == k {
                     return alloc_str_val(mut vm, clone(pv))
@@ -2145,8 +2145,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
         return {
             let k = to_string_native(mut vm, arg_or(args, 0u64))?
             admit_bulk(mut vm, list.len(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs))?
-            let pairs: List[(String, String)] = clone(vm.h.objs[int.widen(val.unbox_handle(
-                recv))].aux_pairs)
+            let pairs: List[(String, String)] = clone(
+                vm.h.objs[int.widen(val.unbox_handle(recv))].aux_pairs)
             let mut out: List[u64] = list.new()
             for (pk, pv) in pairs {
                 if pk == k {
@@ -2368,8 +2368,8 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             let s = to_string_native(mut vm, arg_or(args, 0u64))?
             let mut decoded: Bytes = list.new()
             if !std.base64.decode(mut decoded, string.as_bytes(s)) {
-                return Err_syntax(mut vm, string.from(
-                    "InvalidCharacterError: invalid base64 string"))
+                return Err_syntax(mut vm,
+                    string.from("InvalidCharacterError: invalid base64 string"))
             }
             let sid = match heap.alloc_str_bytes(mut vm.h, take decoded) {
                 Ok(x) => x,
@@ -2610,8 +2610,8 @@ fn make_url_obj(mut vm: Vm, raw_url: String, base_opt: Option[String]) -> Result
     if let Error(take error) = def_obj_prop(mut vm, oid, string.from("protocol"), proto_v) {
         return Err_range(mut vm, take error)
     }
-    let path_s = result.unwrap(string.from_utf8(clone(list.slice(fb, parsed.path.start,
-        parsed.path.end))))
+    let path_s = result.unwrap(
+        string.from_utf8(clone(list.slice(fb, parsed.path.start, parsed.path.end))))
     let path_v = alloc_str_val(mut vm, take path_s)?
     if let Error(take error) = def_obj_prop(mut vm, oid, string.from("pathname"), path_v) {
         return Err_range(mut vm, take error)
@@ -2718,20 +2718,20 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
             }
             resolve_promise(mut vm, out_prom, val.box_obj(val.KIND_ARR, aid))
         } else if bid == B_PROM_ANY {
-            let err_v = make_error_obj(mut vm, string.from("AggregateError"), string.from(
-                "All promises were rejected"))
+            let err_v = make_error_obj(mut vm, string.from("AggregateError"),
+                string.from("All promises were rejected"))
             reject_promise(mut vm, out_prom, err_v)
         }
         return Ok(val.box_obj(val.KIND_PROMISE, out_prom))
     }
     if bid == B_PROM_RACE {
-        let res_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h, NPromiseResolve(
-            out_prom), string.from("resolve"), val.UNDEFINED) {
+        let res_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h,
+            NPromiseResolve(out_prom), string.from("resolve"), val.UNDEFINED) {
             Ok(x) => x,
             Error(take e) => return Err_range(mut vm, take e)
         })
-        let rej_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h, NPromiseReject(
-            out_prom), string.from("reject"), val.UNDEFINED) {
+        let rej_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h,
+            NPromiseReject(out_prom), string.from("reject"), val.UNDEFINED) {
             Ok(x) => x,
             Error(take e) => return Err_range(mut vm, take e)
         })
@@ -2758,22 +2758,22 @@ fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64
         Error(take e) => return Err_range(mut vm, take e)
     }
     vm.h.objs[int.widen(state_id)].aux_i64 = int.narrow(n)
-    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("a"), val.box_obj(
-        val.KIND_ARR, arr_id)) {
+    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("a"),
+        val.box_obj(val.KIND_ARR, arr_id)) {
         return Err_range(mut vm, take error)
     }
-    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("p"), val.box_obj(
-        val.KIND_PROMISE, out_prom)) {
+    if let Error(take error) = def_obj_prop(mut vm, state_id, string.from("p"),
+        val.box_obj(val.KIND_PROMISE, out_prom)) {
         return Err_range(mut vm, take error)
     }
     let state_v = val.box_obj(val.KIND_OBJ, state_id)
-    let rej_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h, NPromiseReject(
-        out_prom), string.from("reject"), val.UNDEFINED) {
+    let rej_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h,
+        NPromiseReject(out_prom), string.from("reject"), val.UNDEFINED) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
     })
-    let res_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h, NPromiseResolve(
-        out_prom), string.from("resolve"), val.UNDEFINED) {
+    let res_fn = val.box_obj(val.KIND_NATIVE, match heap.alloc_native(mut vm.h,
+        NPromiseResolve(out_prom), string.from("resolve"), val.UNDEFINED) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
     })

@@ -78,8 +78,8 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     }
     if let Some(right) = work.right_text {
         let left = option.unwrap(work.left_text)
-        let width = list.len(str_js.raw_bytes(vm.h.strs, left)) + list.len(str_js.raw_bytes(
-            vm.h.strs, right))
+        let width = list.len(str_js.raw_bytes(vm.h.strs, left)) + list.len(
+            str_js.raw_bytes(vm.h.strs, right))
         if !admit_native_leaf(mut vm, width)? {
             return Ok(Continue)
         }

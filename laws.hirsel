@@ -55,8 +55,8 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
     assert_js(string.from("return 1 + 2 * 3"), string.from("7"))
     assert_js(string.from("return (2147483647 + 1) === 2147483648"), string.from("true"))
     assert_js(string.from("return 2 ** 10"), string.from("1024"))
-    assert_js(string.from("return [10 % 3, -10 % 3, (1 << 5), (-8 >> 2), (-1 >>> 0)]"), string.from(
-        "[1,-1,32,-2,4294967295]"))
+    assert_js(string.from("return [10 % 3, -10 % 3, (1 << 5), (-8 >> 2), (-1 >>> 0)]"),
+        string.from("[1,-1,32,-2,4294967295]"))
     assert_js(string.from("return [~0, ~5, 0b1010 & 0b1100, 0x10 | 0x05, 0o17 ^ 0o05]"),
         string.from("[-1,-6,8,21,10]"))
     assert_js(string.from(
@@ -76,8 +76,8 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
         string.from("true"))
     // BigInt arbitrary precision
     assert_js(string.from(
-        "const a = 9007199254740993n; const b = a * 2n + 1n; return b.toString()"), string.from(
-        "\"18014398509481987\""))
+        "const a = 9007199254740993n; const b = a * 2n + 1n; return b.toString()"),
+        string.from("\"18014398509481987\""))
     assert_js(string.from(
         "return [(100n / 7n).toString(), (100n % 7n).toString(), (2n ** 64n).toString(), (1n << 40n).toString(), (255n & 15n).toString(), (-5n >> 1n).toString()]"),
         string.from("[\"14\",\"2\",\"18446744073709551616\",\"1099511627776\",\"15\",\"-3\"]"))
@@ -94,8 +94,8 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
 
 @test
 fn law_strings_utf16_templates() -> Result[(), ()] {
-    assert_js(string.from("const n = 'world'; return `hello ${n} ${1 + 2}!`"), string.from(
-        "\"hello world 3!\""))
+    assert_js(string.from("const n = 'world'; return `hello ${n} ${1 + 2}!`"),
+        string.from("\"hello world 3!\""))
     assert_js(string.from(
         "const s = '😀a'; return [s.length, s.codePointAt(0), s.charCodeAt(2), s.slice(2)]"),
         string.from("[3,128512,97,\"a\"]"))
@@ -108,9 +108,9 @@ fn law_strings_utf16_templates() -> Result[(), ()] {
     assert_js(string.from(
         "return ['abcdef'.includes('cd'), 'abcdef'.startsWith('ab'), 'abcdef'.endsWith('ef'), 'abcdef'.indexOf('de'), 'ababa'.lastIndexOf('ba'), 'abc'.at(-1)]"),
         string.from("[true,true,true,3,3,\"c\"]"))
-    assert_js(string.from(
-        "return [String.fromCharCode(65, 66), String.fromCodePoint(128512).length]"), string.from(
-        "[\"AB\",2]"))
+    assert_js(
+        string.from("return [String.fromCharCode(65, 66), String.fromCodePoint(128512).length]"),
+        string.from("[\"AB\",2]"))
     Ok(())
 }
 
@@ -128,12 +128,12 @@ fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
         string.from("[true,42]"))
     // A function declared later is visible inside an earlier one's body (ECMA-262 §16.1.7).
     assert_js(string.from(
-        "function a() { return b() + 1; } function b() { return 41; } return a()"), string.from(
-        "42"))
+        "function a() { return b() + 1; } function b() { return 41; } return a()"),
+        string.from("42"))
     // Script completion value (ECMA-262 §16.1.6): declarations keep the last expression's value;
     // a script of declarations alone completes with undefined, published as null.
-    assert_js(string.from("6 * 7; const x = 1; function f() {} class K {} { let y; }"), string.from(
-        "42"))
+    assert_js(string.from("6 * 7; const x = 1; function f() {} class K {} { let y; }"),
+        string.from("42"))
     assert_js(string.from("const z = 3"), string.from("null"))
     // Per-iteration `for (let i...)` closure capture!
     assert_js(string.from(
@@ -270,8 +270,8 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
     assert_js(string.from(
         "const a = { x: 1 }; a.self = a; const b = structuredClone(a); b.x = 2; return [a.x, b.x, b.self === b, b.self !== a]"),
         string.from("[1,2,true,true]"))
-    assert_js_fails(string.from("const a = {}; a.self = a; return JSON.stringify(a)"), string.from(
-        "TypeError"))
+    assert_js_fails(string.from("const a = {}; a.self = a; return JSON.stringify(a)"),
+        string.from("TypeError"))
     // RegExp: linear (std.regex) + lookahead + lookbehind + backreference!
     assert_js(string.from(
         "return ['abc123def'.match(/\\d+/)[0], 'a1 b2 c3'.match(/\\w\\d/g), 'foo123'.replace(/(\\w+?)(\\d+)/, '$2-$1')]"),
@@ -281,8 +281,8 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
         string.from("[\"bar\",\"1\",true,false]"))
     // Date (logical clock), URL, URLSearchParams, Uint8Array, TextEncoder/Decoder, base64, URI
     assert_js(string.from(
-        "return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"), string.from(
-        "[1700000000000,\"2025-01-02T03:04:05.000Z\"]"))
+        "return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"),
+        string.from("[1700000000000,\"2025-01-02T03:04:05.000Z\"]"))
     assert_js(string.from(
         "const u = new URL('https://example.com:8443/a/b?x=1&y=2'); return [u.protocol, u.hostname, u.port, u.pathname, u.searchParams.get('y')]"),
         string.from("[\"https:\",\"example.com\",\"8443\",\"/a/b\",\"2\"]"))
@@ -414,8 +414,8 @@ fn check_deliveries(mut cell: js.CellVm) {
         Waiting => (),
         _ => fail("pending first result did not park"),
     }
-    result.unwrap(js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")),
-        20))
+    result.unwrap(
+        js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")), 20))
 }
 
 @test
@@ -432,9 +432,9 @@ fn law_depth_and_gc() -> Result[(), ()] {
     }
     // A heap of empty objects that fills the memory limit is collected in bounded units: the
     // cell completes at the default quantum and no poll runs past it.
-    let mut full = start_cell(string.from(
-        "const xs = []; for (let i = 0; i < 31400; i++) xs.push({}); return xs.length"), list.new(),
-        cell_limits())
+    let mut full = start_cell(
+        string.from("const xs = []; for (let i = 0; i < 31400; i++) xs.push({}); return xs.length"),
+        list.new(), cell_limits())
     let filled = check_poll_bound(mut full, 2048u32, vm.SLICE_OVERRUN)
     if filled.value_json != Some(clone(b"31400")) {
         fail("a full heap of empty objects did not complete")
@@ -643,11 +643,11 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // A 32-byte input fills a fresh poll. The regex likewise takes 30 bytes
     // plus one capture slot (the full match) and one fixed step. A poll may end inside one native
     // call's fixed charge, so the slack is that charge less its first step.
-    let mut atomic = start_cell(string.from(
-        "return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"), list.new(),
-        cell_limits())
-    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(clone(
-        b"[42,true]")) {
+    let mut atomic = start_cell(
+        string.from("return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"),
+        list.new(), cell_limits())
+    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(
+        clone(b"[42,true]")) {
         fail("atomic JSON or regex leaf did not wait for a fresh poll")
     }
     let mut oversized = start_cell(string.from("return JSON.parse(' '.repeat(31) + '42')"),
@@ -663,8 +663,8 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // the input snapshot alone. The 4 KiB allowance covers base VM bookkeeping,
     // but cannot cover that 16 KiB snapshot.
     let source = "const a = []; a[2047] = 1; if (Date.now()) a.sort((a,b) => 0); return null;"
-    let control_program = result.unwrap(js.codemode_compile(string.from(source), list.new(),
-        cell_limits()))
+    let control_program = result.unwrap(
+        js.codemode_compile(string.from(source), list.new(), cell_limits()))
     let mut control = result.unwrap(js.codemode_start(take control_program, 42, 0))
     let control_result = finish_cell(mut control)
     if control_result.value_json != Some(clone(b"null")) {
@@ -753,8 +753,8 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         list.new(), limits)
     let bare_out = check_slices(mut bare, 4096)
     let calls_out = check_slices(mut calls, 4096)
-    if calls_out.value_json != Some(clone(b"[true,true]")) || bare_out.value_json != Some(clone(
-        b"[true,true]")) {
+    if calls_out.value_json != Some(clone(b"[true,true]")) || bare_out.value_json != Some(
+        clone(b"[true,true]")) {
         fail("builtin method reads were not one intrinsic each or ran out of memory")
     }
     if calls_out.usage.steps < bare_out.usage.steps + 1950000 {
@@ -803,40 +803,40 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.from(a)")))
     list.push(mut table, (23u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.of(...a)")))
-    list.push(mut table, (24u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.push(...a)")))
-    list.push(mut table, (25u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.pop()")))
-    list.push(mut table, (26u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.shift()")))
+    list.push(mut table,
+        (24u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.push(...a)")))
+    list.push(mut table,
+        (25u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.pop()")))
+    list.push(mut table,
+        (26u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.shift()")))
     list.push(mut table, (27u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.unshift(...a)")))
-    list.push(mut table, (28u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.slice()")))
+    list.push(mut table,
+        (28u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.slice()")))
     list.push(mut table, (29u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.splice(0, 50, ...a)")))
-    list.push(mut table, (30u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.concat(a)")))
-    list.push(mut table, (31u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.join('-')")))
+    list.push(mut table,
+        (30u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.concat(a)")))
+    list.push(mut table,
+        (31u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.join('-')")))
     list.push(mut table, (32u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.indexOf(-1)")))
     list.push(mut table, (33u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.lastIndexOf(-1)")))
     list.push(mut table, (34u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.includes(-1)")))
-    list.push(mut table, (35u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.at(-1)")))
-    list.push(mut table, (36u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reverse()")))
+    list.push(mut table,
+        (35u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.at(-1)")))
+    list.push(mut table,
+        (36u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reverse()")))
     list.push(mut table, (37u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toReversed()")))
-    list.push(mut table, (38u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.sort()")))
-    list.push(mut table, (39u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSorted()")))
-    list.push(mut table, (40u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.fill(0)")))
+    list.push(mut table,
+        (38u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.sort()")))
+    list.push(mut table,
+        (39u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSorted()")))
+    list.push(mut table,
+        (40u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.fill(0)")))
     list.push(mut table, (41u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); [a, [a]].flat(2)")))
     list.push(mut table, (42u32, string.from(
@@ -869,50 +869,50 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.keys()]")))
     list.push(mut table, (56u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.values()]")))
-    list.push(mut table, (57u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.with(0, 1)")))
+    list.push(mut table,
+        (57u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.with(0, 1)")))
     list.push(mut table, (58u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSpliced(0, 50)")))
-    list.push(mut table, (60u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); String(a)")))
+    list.push(mut table,
+        (60u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); String(a)")))
     list.push(mut table, (61u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCharCode(...a)")))
     list.push(mut table, (62u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCodePoint(...a)")))
-    list.push(mut table, (63u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charAt(5)")))
-    list.push(mut table, (64u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charCodeAt(5)")))
+    list.push(mut table,
+        (63u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charAt(5)")))
+    list.push(mut table,
+        (64u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charCodeAt(5)")))
     list.push(mut table, (65u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.codePointAt(5)")))
-    list.push(mut table, (66u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.at(-1)")))
-    list.push(mut table, (67u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.slice(1)")))
-    list.push(mut table, (68u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.substring(1)")))
-    list.push(mut table, (69u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.indexOf('y')")))
+    list.push(mut table,
+        (66u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.at(-1)")))
+    list.push(mut table,
+        (67u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.slice(1)")))
+    list.push(mut table,
+        (68u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.substring(1)")))
+    list.push(mut table,
+        (69u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.indexOf('y')")))
     list.push(mut table, (70u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.lastIndexOf('y')")))
-    list.push(mut table, (71u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.includes('y')")))
+    list.push(mut table,
+        (71u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.includes('y')")))
     list.push(mut table, (72u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.startsWith('xy')")))
     list.push(mut table, (73u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.endsWith('xy')")))
-    list.push(mut table, (74u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.split('')")))
+    list.push(mut table,
+        (74u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.split('')")))
     list.push(mut table, (75u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replace('x', 'y')")))
     list.push(mut table, (76u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replaceAll('x', 'yy')")))
-    list.push(mut table, (77u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.match(/x/g)")))
+    list.push(mut table,
+        (77u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.match(/x/g)")))
     list.push(mut table, (78u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; [...s.matchAll(/x/g)]")))
-    list.push(mut table, (79u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.search(/y/)")))
+    list.push(mut table,
+        (79u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.search(/y/)")))
     list.push(mut table, (80u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (' ' + s + ' ').trim()")))
     list.push(mut table, (81u32, string.from(
@@ -923,18 +923,18 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padStart(1000, 'ab')")))
     list.push(mut table, (84u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padEnd(1000, 'ab')")))
-    list.push(mut table, (85u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.repeat(100)")))
-    list.push(mut table, (86u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toUpperCase()")))
-    list.push(mut table, (87u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toLowerCase()")))
+    list.push(mut table,
+        (85u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.repeat(100)")))
+    list.push(mut table,
+        (86u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toUpperCase()")))
+    list.push(mut table,
+        (87u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toLowerCase()")))
     list.push(mut table, (88u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.localeCompare(s + 'y')")))
     list.push(mut table, (89u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.concat(...a)")))
-    list.push(mut table, (100u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number(s)")))
+    list.push(mut table,
+        (100u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number(s)")))
     list.push(mut table, (101u32, string.from("Number.isNaN(1)")))
     list.push(mut table, (102u32, string.from("Number.isFinite(1)")))
     list.push(mut table, (103u32, string.from("Number.isInteger(1)")))
@@ -947,12 +947,12 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (108u32, string.from("(255).toString(2)")))
     list.push(mut table, (109u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } (1234567.891).toLocaleString()")))
-    list.push(mut table, (110u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isNaN(s)")))
-    list.push(mut table, (111u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isFinite(s)")))
-    list.push(mut table, (112u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Boolean(s)")))
+    list.push(mut table,
+        (110u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isNaN(s)")))
+    list.push(mut table,
+        (111u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isFinite(s)")))
+    list.push(mut table,
+        (112u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Boolean(s)")))
     list.push(mut table, (113u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; BigInt(s.length)")))
     list.push(mut table, (114u32, string.from(
@@ -1019,8 +1019,8 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.forEach(v => v)")))
     list.push(mut table, (180u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); Map.groupBy(a, x => x % 7)")))
-    list.push(mut table, (185u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); new Set(a)")))
+    list.push(mut table,
+        (185u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); new Set(a)")))
     list.push(mut table, (186u32, string.from(
         "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.add(1000)")))
     list.push(mut table, (187u32, string.from(
@@ -1072,10 +1072,10 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (296u32, string.from(
         "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)")))
     list.push(mut table, (215u32, string.from("new RegExp('x+')")))
-    list.push(mut table, (216u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")))
-    list.push(mut table, (217u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.exec(s)")))
+    list.push(mut table,
+        (216u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")))
+    list.push(mut table,
+        (217u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.exec(s)")))
     list.push(mut table, (220u32, string.from("new Date(0)")))
     list.push(mut table, (221u32, string.from("Date.now()")))
     list.push(mut table, (222u32, string.from("Date.parse('2020-01-01')")))
@@ -1116,10 +1116,10 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (246u32, string.from(
         "const a = []; for (let i = 0; i < 100; i++) a.push(i); new TextDecoder().decode(new Uint8Array(a))")))
     list.push(mut table, (247u32, string.from("atob('eHh4')")))
-    list.push(mut table, (248u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; btoa(s)")))
-    list.push(mut table, (255u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new Error(s)")))
+    list.push(mut table,
+        (248u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; btoa(s)")))
+    list.push(mut table,
+        (255u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new Error(s)")))
     list.push(mut table, (256u32, string.from(
         "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new TypeError(s)")))
     list.push(mut table, (257u32, string.from(
@@ -1310,8 +1310,8 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
         "access denied" {
         fail("child denial lost its trusted identity or original call site")
     }
-    let spoofed = js.evaluate(string.from(
-        "const e = new Error('user text'); e.name = 'ToolError'; throw e"), limits)
+    let spoofed = js.evaluate(
+        string.from("const e = new Error('user text'); e.name = 'ToolError'; throw e"), limits)
     let Some(spoof) = view spoofed.error else {
         fail("spoofed error unexpectedly succeeded")
     }

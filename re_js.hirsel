@@ -47,8 +47,8 @@ pkg fn parse_flags(s: String) -> Result[Flags, String] {
                 f.unicode = true
             },
             b'd' => (), // indices flag ignored cleanly
-            b'v' => return Error(string.from(
-                "regex flag 'v' (unicodeSets) is not supported; use 'u'")),
+            b'v' => return Error(
+                string.from("regex flag 'v' (unicodeSets) is not supported; use 'u'")),
             _ => return Error(string.from("invalid regex flag")),
         }
     }
@@ -953,15 +953,15 @@ pkg fn exec(mut c: Compiled, text: String, start_byte: u64, mut fuel: u64) -> Re
                 if let Some(end) = bt_match_node(prog, prog.root, raw, p, mut caps, mut fuel,
                     0u32)? {
                     spend_match(mut fuel, cap_len)?
-                    let mut gs: List[Option[MatchSpan]] = list.with_capacity(int.widen(
-                        prog.num_groups))
+                    let mut gs: List[Option[MatchSpan]] = list.with_capacity(
+                        int.widen(prog.num_groups))
                     let mut i: u64 = 1u64
                     while i < list.len(caps) {
                         list.push(mut gs, caps[i])
                         i += 1u64
                     }
-                    return Ok(Some(ExecResult(full: MatchSpan(start: p, end: end),
-                        groups: take gs)))
+                    return Ok(
+                        Some(ExecResult(full: MatchSpan(start: p, end: end), groups: take gs)))
                 }
                 p += 1u64
             }

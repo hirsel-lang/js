@@ -72,13 +72,13 @@ fn compile_cell(source: String, bindings: List[String], limits: CellLimits) -> R
         let binding = view bindings[i]
         let n = string.byte_len(binding)
         if n == 0 || n > limits.wire_bytes {
-            return Error(compile_failure(cell_error(Input, "TypeError", "Invalid tool binding"),
-                used))
+            return Error(
+                compile_failure(cell_error(Input, "TypeError", "Invalid tool binding"), used))
         }
         for j in 0 .. i {
             if bindings[j] == binding {
-                return Error(compile_failure(cell_error(Input, "TypeError",
-                    "Duplicate tool binding"), used))
+                return Error(
+                    compile_failure(cell_error(Input, "TypeError", "Duplicate tool binding"), used))
             }
         }
         bytes_held = int.saturating_add(bytes_held, 24 + n)

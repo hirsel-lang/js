@@ -148,8 +148,8 @@ fn wire_value(mut vm: Vm, mut writer: WireWriter, value: u64, depth: u32) -> Res
     }
     if val.is_number(value) {
         let number = val.unbox_f64(value)
-        if !std.float.is_finite(number) || value == val.NEG_ZERO_BITS || (float.eq(float.trunc(
-            number), number) && float.gt(float.abs(number), 9007199254740991.0)) {
+        if !std.float.is_finite(number) || value == val.NEG_ZERO_BITS || (float.eq(
+            float.trunc(number), number) && float.gt(float.abs(number), 9007199254740991.0)) {
             return Error(UnsupportedValue)
         }
         let rendered = num_to_string(number)

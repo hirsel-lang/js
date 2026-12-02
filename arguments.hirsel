@@ -154,8 +154,8 @@ fn start_args_work(vm: Vm, callee: u64, this_arg: u64, receiver: u64, bid: u32, 
     }
     ArgsWork(callee: callee, this_arg: this_arg, receiver: receiver, bid: bid,
         constructs: constructs, args: take args, search_size, index: 0, source: list.new(),
-        record: None, elements: None, element: 0, converting: false, convert: coerce_start(
-        val.UNDEFINED, false), called: false, reserved: 0)
+        record: None, elements: None, element: 0, converting: false,
+        convert: coerce_start(val.UNDEFINED, false), called: false, reserved: 0)
 }
 
 fn args_keep_element(mut vm: Vm, mut work: ArgsWork, value: u64) -> Result[(), u64] {

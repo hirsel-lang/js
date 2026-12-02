@@ -98,8 +98,8 @@ fn alloc_reg(mut c: Compiler, sp: val.Span) -> Result[u32, val.Diagnostic] {
     let idx = cur_idx(c)
     let r = c.stack[idx].next_reg
     if r >= 250u32 {
-        return Error(comp_err(c, sp, string.from(
-            "function register limit exceeded (too many locals/expressions)")))
+        return Error(comp_err(c, sp,
+            string.from("function register limit exceeded (too many locals/expressions)")))
     }
     c.stack[idx].next_reg = r + 1u32
     if c.stack[idx].next_reg > c.stack[idx].max_regs {
@@ -606,9 +606,9 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
 /// Stops compilation at the next node once the meter is exhausted.
 fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
     if val.compile_refused(c.meter) {
-        return Error(val.Diagnostic(kind: string.from("LimitError"), message: string.from(
-            "compile budget exhausted"), span: val.Span(start: 0u32, end: 0u32), line: 1u32,
-            col: 1u32))
+        return Error(val.Diagnostic(kind: string.from("LimitError"),
+            message: string.from("compile budget exhausted"), span: val.Span(start: 0u32,
+            end: 0u32), line: 1u32, col: 1u32))
     }
     Ok(())
 }
@@ -633,8 +633,8 @@ pkg fn compile(source: String, tool_names: List[String], mut meter: val.CompileM
     built?
     let Compiler(tree: take c_tree, protos: take c_protos, ..) = take c
     let ast.Ast(source: take src_bytes, ..) = take c_tree
-    Ok(bc.CompiledProgram(source: take src_bytes, protos: take c_protos, tool_names: clone(
-        tool_names)))
+    Ok(bc.CompiledProgram(source: take src_bytes, protos: take c_protos,
+        tool_names: clone(tool_names)))
 }
 
 fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
@@ -671,8 +671,8 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         handlers: list.new(), ics: list.new()))
     let parent_cid = c.stack[cur_idx(c)].class_id
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack, new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow,
-        parent_cid))
+    list.push(mut c.stack,
+        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, parent_cid))
     // Allocate registers 0..param_count for incoming arguments
     let mut fixed_params: u32 = 0u32
     let mut param_regs: List[u32] = list.new()

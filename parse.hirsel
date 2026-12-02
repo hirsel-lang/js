@@ -501,8 +501,8 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
         },
         At => Error(err_here(p, string.from(
             "TypeScript decorators (@...) are not supported; wrap the function or class directly"))),
-        KwWith => Error(err_here(p, string.from(
-            "'with' statements are not supported; use destructuring instead"))),
+        KwWith => Error(err_here(p,
+            string.from("'with' statements are not supported; use destructuring instead"))),
         KwImport => Error(err_here(p, string.from(
             "'import' declarations are not supported; tools and builtins are available directly as globals"))),
         KwNamespace => Error(err_here(p, string.from(
@@ -765,8 +765,8 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
     list.push(mut body, add_stmt(mut p, SReturn(Some(result_e)), sp))
     let param = add_pat(mut p, PIdent(clone(name)), sp)
     let mut params: List[ast.Param] = list.new()
-    list.push(mut params, ast.Param(pat: param, default_val: None, is_rest: false,
-        prop_assign: None))
+    list.push(mut params,
+        ast.Param(pat: param, default_val: None, is_rest: false, prop_assign: None))
     let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(take body),
         is_async: false, is_generator: false, is_arrow: true, span: sp))
     let callee = add_expr(mut p, EFn(fidx), sp)
@@ -1173,8 +1173,9 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                 continue
             }
             let body = parse_block_stmts(mut p)?
-            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(
-                take body), is_async: is_async, is_generator: is_gen, is_arrow: false, span: msp))
+            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params,
+                body: BBlock(take body), is_async: is_async, is_generator: is_gen, is_arrow: false,
+                span: msp))
             list.push(mut members, CMethod(is_static, pkind, take key, fidx))
         } else {
             if eat(mut p, Colon) {
@@ -1192,8 +1193,8 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
         }
     }
     let _ = expect(mut p, RBrace, string.from("expected '}' after class"))?
-    Ok(add_class(mut p, ast.ClassDef(name: take name, super_expr: super_expr, members: take members,
-        span: sp)))
+    Ok(add_class(mut p,
+        ast.ClassDef(name: take name, super_expr: super_expr, members: take members, span: sp)))
 }
 
 // `abstract`/`declare` is a modifier unless it is itself the member name (`abstract() {}`,
@@ -1290,8 +1291,8 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 } else {
                     let id_name: String = match key {
                         KIdent(s) => clone(s),
-                        _ => return Error(err_at(p, ksp, string.from(
-                            "expected ':' in object destructuring pattern"))),
+                        _ => return Error(err_at(p, ksp,
+                            string.from("expected ':' in object destructuring pattern"))),
                     }
                     let target = add_pat(mut p, PIdent(take id_name), ksp)
                     let def_v: Option[u32] = if eat(mut p, Eq) {
@@ -1313,8 +1314,8 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 let _ = advance(mut p);
                 Ok(add_pat(mut p, PIdent(take s), sp))
             },
-            None => Error(err_here(p, string.from(
-                "expected binding identifier or destructuring pattern"))),
+            None => Error(
+                err_here(p, string.from("expected binding identifier or destructuring pattern"))),
         },
     }
     p.depth -= 1u32
@@ -1341,8 +1342,8 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
                             _ => None,
                         }
                         match e_assign {
-                            Some((lhs, rhs)) => list.push(mut pe, PatItem(expr_to_pat(mut p, lhs)?,
-                                Some(rhs))),
+                            Some((lhs, rhs)) => list.push(mut pe,
+                                PatItem(expr_to_pat(mut p, lhs)?, Some(rhs))),
                             None => list.push(mut pe, PatItem(expr_to_pat(mut p, e)?, None)),
                         }
                     },
@@ -1361,14 +1362,14 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
                             _ => None,
                         }
                         match v_assign {
-                            Some((lhs, rhs)) => list.push(mut pp, PatKey(clone(k), expr_to_pat(
-                                mut p, lhs)?, Some(rhs))),
-                            None => list.push(mut pp, PatKey(clone(k), expr_to_pat(mut p, v)?,
-                                None)),
+                            Some((lhs, rhs)) => list.push(mut pp,
+                                PatKey(clone(k), expr_to_pat(mut p, lhs)?, Some(rhs))),
+                            None => list.push(mut pp,
+                                PatKey(clone(k), expr_to_pat(mut p, v)?, None)),
                         }
                     },
-                    _ => return Error(err_at(p, sp, string.from(
-                        "invalid destructuring assignment target"))),
+                    _ => return Error(
+                        err_at(p, sp, string.from("invalid destructuring assignment target"))),
                 }
             }
             Ok(add_pat(mut p, PObject(take pp), sp))
@@ -1488,8 +1489,8 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
             let _ = advance(mut p) // =>
             let pat = add_pat(mut p, PIdent(take id), sp)
             let mut params: List[ast.Param] = list.new()
-            list.push(mut params, ast.Param(pat: pat, default_val: None, is_rest: false,
-                prop_assign: None))
+            list.push(mut params,
+                ast.Param(pat: pat, default_val: None, is_rest: false, prop_assign: None))
             let body = parse_arrow_body(mut p)?
             let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: take body,
                 is_async: is_async, is_generator: false, is_arrow: true, span: sp))
@@ -1746,8 +1747,8 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
                             let _ = advance(mut p);
                             e = add_expr(mut p, EMember(e, take name, false), sp)
                         },
-                        None => return Error(err_here(p, string.from(
-                            "expected property name after '.'"))),
+                        None => return Error(
+                            err_here(p, string.from("expected property name after '.'"))),
                     },
                 }
             },
@@ -1772,8 +1773,8 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
                                 let _ = advance(mut p);
                                 e = add_expr(mut p, EMember(e, take name, true), sp)
                             },
-                            None => return Error(err_here(p, string.from(
-                                "expected property name after '?.'"))),
+                            None => return Error(
+                                err_here(p, string.from("expected property name after '?.'"))),
                         },
                     }
                 }
@@ -1989,8 +1990,9 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 skip_ts_type(mut p)?
             }
             let body = parse_block_stmts(mut p)?
-            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params, body: BBlock(
-                take body), is_async: is_async, is_generator: is_gen, is_arrow: false, span: psp))
+            let fidx = add_fn(mut p, ast.FnDef(name: None, params: take params,
+                body: BBlock(take body), is_async: is_async, is_generator: is_gen, is_arrow: false,
+                span: psp))
             let fe = add_expr(mut p, EFn(fidx), psp)
             let mk: ast.PropKind = if pkind == PInit {
                 PMethod

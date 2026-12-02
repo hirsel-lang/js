@@ -374,8 +374,8 @@ pkg fn line_col(src: Bytes, byte_pos: u32) -> (u32, u32) {
 fn lex_err(src: Bytes, pos: u64, take msg: String) -> val.Diagnostic {
     let sp: u32 = int.narrow(pos)
     let (line, col) = line_col(src, sp)
-    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg, span: val.Span(start: sp,
-        end: sp), line: line, col: col)
+    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg,
+        span: val.Span(start: sp, end: sp), line: line, col: col)
 }
 
 fn skip_ws_comments(mut lx: Lexer) -> Result[(), val.Diagnostic] {
@@ -470,15 +470,15 @@ fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
                     }
                     cp = (cp << 4u32) | h
                     if cp > 0x10ffffu32 {
-                        return Error(lex_err(lx.src, lx.pos, string.from(
-                            "unicode code point out of range")))
+                        return Error(
+                            lex_err(lx.src, lx.pos, string.from("unicode code point out of range")))
                     }
                     any = true
                     lx.pos += 1u64
                 }
                 if !any || lx.pos >= n || lx.src[lx.pos] != b'}' {
-                    return Error(lex_err(lx.src, lx.pos, string.from(
-                        "unterminated unicode escape")))
+                    return Error(
+                        lex_err(lx.src, lx.pos, string.from("unterminated unicode escape")))
                 }
                 lx.pos += 1u64
                 str_js.push_codepoint_wtf8(mut out, cp)
@@ -759,8 +759,8 @@ pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Toke
         val.compile_charge(mut meter, 1, bytes[Token])
         if start >= n || val.compile_refused(meter) {
             let end_u: u32 = int.narrow(start)
-            list.push(mut out, Token(kind: Eof, span: val.Span(start: end_u, end: end_u),
-                line_before: lb))
+            list.push(mut out,
+                Token(kind: Eof, span: val.Span(start: end_u, end: end_u), line_before: lb))
             break
         }
         let b = lx.src[start]
@@ -1021,8 +1021,8 @@ pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Toke
                     lx.pos += 1u64;
                     Caret
                 },
-                _ => return Error(lex_err(lx.src, start, string.from(
-                    "unexpected character in source"))),
+                _ => return Error(
+                    lex_err(lx.src, start, string.from("unexpected character in source"))),
             }
         }
         lx.prev_allows_regex = allows_regex_after(kind)

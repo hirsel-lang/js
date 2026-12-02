@@ -169,13 +169,13 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
                 let nkey = intern_or_throw(mut vm, string.from("name"))?
                 let mkey = intern_or_throw(mut vm, string.from("message"))?
                 let name = match heap.obj_find(vm.h, int.narrow(id), nkey) {
-                    Some((o, sp)) => to_string_native(mut vm, vm.h.objs[int.widen(
-                        o)].slots[int.widen(sp.slot)])?,
+                    Some((o, sp)) => to_string_native(mut vm,
+                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)])?,
                     None => string.from("Error"),
                 }
                 let msg = match heap.obj_find(vm.h, int.narrow(id), mkey) {
-                    Some((o, sp)) => to_string_native(mut vm, vm.h.objs[int.widen(
-                        o)].slots[int.widen(sp.slot)])?,
+                    Some((o, sp)) => to_string_native(mut vm,
+                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)])?,
                     None => string.new(),
                 }
                 if string.byte_len(msg) == 0u64 {
@@ -192,8 +192,8 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             if sk == heap.SUB_URL {
                 let hkey = intern_or_throw(mut vm, string.from("href"))?
                 if let Some((o, sp)) = heap.obj_find(vm.h, int.narrow(id), hkey) {
-                    return to_string_native(mut vm, vm.h.objs[int.widen(o)].slots[int.widen(
-                        sp.slot)])
+                    return to_string_native(mut vm,
+                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)])
                 }
             }
             if sk == heap.SUB_URL_PARAMS {
@@ -419,8 +419,8 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
         if !std.float.is_finite(fb) || !float.eq(float.trunc(fb), fb) {
             return Ok(false)
         }
-        return Ok(float.eq(bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(a))].value),
-            fb))
+        return Ok(
+            float.eq(bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(a))].value), fb))
     }
     if val.is_number(a) && val.is_kind(b, val.KIND_BIGINT) {
         return abstract_eq(mut vm, b, a)

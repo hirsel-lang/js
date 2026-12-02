@@ -9,9 +9,9 @@ edges = ["hirsel.ai/regex@2", "std@1"]
 
 [[package]]
 id = "hirsel.ai/regex@2"
-version = "2.0.0"
-root = "sha256:04236820a7387898f159f365a0e7d97e9e8af6bdfa8388b6cd7ad3493091d711"
-source = "git:https://github.com/hirsel-lang/regex#a0c32cb95d42d81da5f8ae3d36aa53bf271b8075"
+version = "2.0.1"
+root = "sha256:1d7ed4deb338d7b408bcecb205b8e67e803a63081634b15dd8aceafd13c2047f"
+source = "git:https://github.com/hirsel-lang/regex#76d7c5d395df6e24ba650b20c8f10efe9cf5920d"
 edges = ["std@1"]
 
 [[package]]

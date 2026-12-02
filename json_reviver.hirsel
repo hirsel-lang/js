@@ -40,8 +40,8 @@ fn push_revive(mut vm: Vm, mut work: ReviveWork, holder: u64, key: u64, value: u
     } else {
         0
     }
-    list.push(mut work.stack, ReviveFrame(holder: holder, key: key, value: value, cursor: 0,
-        width: width, shape: shape))
+    list.push(mut work.stack,
+        ReviveFrame(holder: holder, key: key, value: value, cursor: 0, width: width, shape: shape))
     Ok(())
 }
 

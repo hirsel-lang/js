@@ -72,21 +72,21 @@ fn ctor_class(vm: Vm, name: String) -> Result[u64, String] {
 /// Installs every builtin property of non-object receivers and the constructors' statics. Runs
 /// after the constructors are global.
 pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
-    for (name, bid) in[("push", B_ARR_PUSH), ("pop", B_ARR_POP), ("shift", B_ARR_SHIFT), ("unshift",
-        B_ARR_UNSHIFT), ("slice", B_ARR_SLICE), ("splice", B_ARR_SPLICE), ("concat", B_ARR_CONCAT),
-        ("join", B_ARR_JOIN), ("indexOf", B_ARR_INDEX_OF), ("lastIndexOf", B_ARR_LAST_INDEX_OF), (
-        "includes", B_ARR_INCLUDES), ("at", B_ARR_AT), ("reverse", B_ARR_REVERSE), ("toReversed",
-        B_ARR_TO_REVERSED), ("sort", B_ARR_SORT), ("toSorted", B_ARR_TO_SORTED), ("fill",
-        B_ARR_FILL), ("flat", B_ARR_FLAT), ("flatMap", B_ARR_FLAT_MAP), ("map", B_ARR_MAP), (
-        "filter", B_ARR_FILTER), ("reduce", B_ARR_REDUCE), ("reduceRight", B_ARR_REDUCE_RIGHT), (
-        "forEach", B_ARR_FOR_EACH), ("find", B_ARR_FIND), ("findIndex", B_ARR_FIND_INDEX), (
-        "findLast", B_ARR_FIND_LAST), ("findLastIndex", B_ARR_FIND_LAST_INDEX), ("some",
-        B_ARR_SOME), ("every", B_ARR_EVERY), ("entries", B_ARR_ENTRIES), ("keys", B_ARR_KEYS), (
-        "values", B_ARR_VALUES), ("with", B_ARR_WITH), ("toSpliced", B_ARR_TO_SPLICED), ("toString",
-        B_ARR_JOIN)] {
+    for (name, bid) in [("push", B_ARR_PUSH), ("pop", B_ARR_POP), ("shift", B_ARR_SHIFT), (
+        "unshift", B_ARR_UNSHIFT), ("slice", B_ARR_SLICE), ("splice", B_ARR_SPLICE), ("concat",
+        B_ARR_CONCAT), ("join", B_ARR_JOIN), ("indexOf", B_ARR_INDEX_OF), ("lastIndexOf",
+        B_ARR_LAST_INDEX_OF), ("includes", B_ARR_INCLUDES), ("at", B_ARR_AT), ("reverse",
+        B_ARR_REVERSE), ("toReversed", B_ARR_TO_REVERSED), ("sort", B_ARR_SORT), ("toSorted",
+        B_ARR_TO_SORTED), ("fill", B_ARR_FILL), ("flat", B_ARR_FLAT), ("flatMap", B_ARR_FLAT_MAP), (
+        "map", B_ARR_MAP), ("filter", B_ARR_FILTER), ("reduce", B_ARR_REDUCE), ("reduceRight",
+        B_ARR_REDUCE_RIGHT), ("forEach", B_ARR_FOR_EACH), ("find", B_ARR_FIND), ("findIndex",
+        B_ARR_FIND_INDEX), ("findLast", B_ARR_FIND_LAST), ("findLastIndex", B_ARR_FIND_LAST_INDEX),
+        ("some", B_ARR_SOME), ("every", B_ARR_EVERY), ("entries", B_ARR_ENTRIES), ("keys",
+        B_ARR_KEYS), ("values", B_ARR_VALUES), ("with", B_ARR_WITH), ("toSpliced",
+        B_ARR_TO_SPLICED), ("toString", B_ARR_JOIN)] {
         def_method(mut vm, CLS_ARR, string.from(name), bid)?
     }
-    for (name, bid) in[("charAt", B_STR_CHAR_AT), ("charCodeAt", B_STR_CHAR_CODE_AT), (
+    for (name, bid) in [("charAt", B_STR_CHAR_AT), ("charCodeAt", B_STR_CHAR_CODE_AT), (
         "codePointAt", B_STR_CODE_POINT_AT), ("at", B_STR_AT), ("slice", B_STR_SLICE), ("substring",
         B_STR_SUBSTRING), ("indexOf", B_STR_INDEX_OF), ("lastIndexOf", B_STR_LAST_INDEX_OF), (
         "includes", B_STR_INCLUDES), ("startsWith", B_STR_STARTS_WITH), ("endsWith",
@@ -98,21 +98,21 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         "localeCompare", B_STR_LOCALE_CMP), ("concat", B_STR_CONCAT)] {
         def_method(mut vm, CLS_STR, string.from(name), bid)?
     }
-    for (name, bid) in[("toFixed", B_NUM_TO_FIXED), ("toString", B_NUM_TO_STR), ("toLocaleString",
+    for (name, bid) in [("toFixed", B_NUM_TO_FIXED), ("toString", B_NUM_TO_STR), ("toLocaleString",
         B_NUM_TO_LOCALE_STR)] {
         def_method(mut vm, CLS_NUM, string.from(name), bid)?
     }
-    for (name, bid) in[("toString", B_BIGINT_TO_STR), ("toLocaleString", B_BIGINT_TO_STR)] {
+    for (name, bid) in [("toString", B_BIGINT_TO_STR), ("toLocaleString", B_BIGINT_TO_STR)] {
         def_method(mut vm, CLS_BIGINT, string.from(name), bid)?
     }
     def_intrinsic(mut vm, CLS_MAP, string.from("size"), Size)?
-    for (name, bid) in[("get", B_MAP_GET), ("set", B_MAP_SET), ("has", B_MAP_HAS), ("delete",
+    for (name, bid) in [("get", B_MAP_GET), ("set", B_MAP_SET), ("has", B_MAP_HAS), ("delete",
         B_MAP_DELETE), ("clear", B_MAP_CLEAR), ("keys", B_MAP_KEYS), ("values", B_MAP_VALUES), (
         "entries", B_MAP_ENTRIES), ("forEach", B_MAP_FOR_EACH)] {
         def_method(mut vm, CLS_MAP, string.from(name), bid)?
     }
     def_intrinsic(mut vm, CLS_SET, string.from("size"), Size)?
-    for (name, bid) in[("add", B_SET_ADD), ("has", B_SET_HAS), ("delete", B_SET_DELETE), ("clear",
+    for (name, bid) in [("add", B_SET_ADD), ("has", B_SET_HAS), ("delete", B_SET_DELETE), ("clear",
         B_SET_CLEAR), ("entries", B_SET_ENTRIES), ("forEach", B_SET_FOR_EACH), ("union",
         B_SET_UNION), ("intersection", B_SET_INTERSECT), ("difference", B_SET_DIFF)] {
         def_method(mut vm, CLS_SET, string.from(name), bid)?
@@ -121,104 +121,104 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let values = mk_native(mut vm, B_SET_VALUES, string.from("values"))?
     def_intrinsic(mut vm, CLS_SET, string.from("values"), Fixed(values))?
     def_intrinsic(mut vm, CLS_SET, string.from("keys"), Fixed(values))?
-    for (name, bid) in[("then", B_PROM_THEN), ("catch", B_PROM_CATCH), ("finally",
+    for (name, bid) in [("then", B_PROM_THEN), ("catch", B_PROM_CATCH), ("finally",
         B_PROM_FINALLY)] {
         def_method(mut vm, CLS_PROMISE, string.from(name), bid)?
     }
     def_intrinsic(mut vm, CLS_REGEX, string.from("source"), RegexSource)?
     def_intrinsic(mut vm, CLS_REGEX, string.from("lastIndex"), RegexLastIndex)?
     let mut flag: u8 = 0u8
-    for name in["global", "ignoreCase", "multiline", "dotAll", "sticky", "unicode"] {
+    for name in ["global", "ignoreCase", "multiline", "dotAll", "sticky", "unicode"] {
         def_intrinsic(mut vm, CLS_REGEX, string.from(name), RegexFlag(flag))?
         flag += 1u8
     }
-    for (name, bid) in[("test", B_RE_TEST), ("exec", B_RE_EXEC)] {
+    for (name, bid) in [("test", B_RE_TEST), ("exec", B_RE_EXEC)] {
         def_method(mut vm, CLS_REGEX, string.from(name), bid)?
     }
     def_intrinsic(mut vm, CLS_BYTES, string.from("length"), ByteLength)?
     def_intrinsic(mut vm, CLS_BYTES, string.from("byteLength"), ByteLength)?
-    for (name, bid) in[("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)] {
+    for (name, bid) in [("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)] {
         def_method(mut vm, CLS_BYTES, string.from(name), bid)?
     }
-    for (name, bid) in[("next", B_GEN_NEXT), ("return", B_GEN_RETURN), ("throw", B_GEN_THROW)] {
+    for (name, bid) in [("next", B_GEN_NEXT), ("return", B_GEN_RETURN), ("throw", B_GEN_THROW)] {
         def_method(mut vm, CLS_GEN, string.from(name), bid)?
     }
-    for (name, bid) in[("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)] {
+    for (name, bid) in [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)] {
         def_method(mut vm, CLS_CALLABLE, string.from(name), bid)?
     }
-    for (name, bid) in[("getTime", B_DATE_GET_TIME), ("valueOf", B_DATE_GET_TIME), ("toISOString",
+    for (name, bid) in [("getTime", B_DATE_GET_TIME), ("valueOf", B_DATE_GET_TIME), ("toISOString",
         B_DATE_TO_ISO), ("toJSON", B_DATE_TO_ISO), ("toLocaleString", B_DATE_TO_LOCALE), (
         "toLocaleDateString", B_DATE_TO_LOCALE)] {
         def_method(mut vm, CLS_DATE, string.from(name), bid)?
     }
-    for (name, bid) in[("get", B_URLP_GET), ("getAll", B_URLP_GET_ALL), ("has", B_URLP_HAS), ("set",
-        B_URLP_SET), ("append", B_URLP_APPEND), ("delete", B_URLP_DELETE), ("toString",
+    for (name, bid) in [("get", B_URLP_GET), ("getAll", B_URLP_GET_ALL), ("has", B_URLP_HAS), (
+        "set", B_URLP_SET), ("append", B_URLP_APPEND), ("delete", B_URLP_DELETE), ("toString",
         B_URLP_TO_STR), ("entries", B_URLP_ENTRIES)] {
         def_method(mut vm, CLS_URLP, string.from(name), bid)?
     }
-    for (name, bid) in[("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJ_PROTO_TO_STR)] {
+    for (name, bid) in [("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJ_PROTO_TO_STR)] {
         def_method(mut vm, CLS_OBJECT, string.from(name), bid)?
     }
     let statics1 = ctor_class(vm, string.from("Object"))?
-    for (name, bid) in[("keys", B_OBJ_KEYS), ("values", B_OBJ_VALUES), ("entries", B_OBJ_ENTRIES), (
-        "fromEntries", B_OBJ_FROM_ENTRIES), ("assign", B_OBJ_ASSIGN), ("freeze", B_OBJ_FREEZE), (
+    for (name, bid) in [("keys", B_OBJ_KEYS), ("values", B_OBJ_VALUES), ("entries", B_OBJ_ENTRIES),
+        ("fromEntries", B_OBJ_FROM_ENTRIES), ("assign", B_OBJ_ASSIGN), ("freeze", B_OBJ_FREEZE), (
         "isFrozen", B_OBJ_IS_FROZEN), ("hasOwn", B_OBJ_HAS_OWN), ("is", B_OBJ_IS), ("groupBy",
         B_OBJ_GROUP_BY), ("create", B_OBJ_CREATE)] {
         def_method(mut vm, statics1, string.from(name), bid)?
     }
     let statics2 = ctor_class(vm, string.from("Array"))?
-    for (name, bid) in[("isArray", B_ARR_IS_ARRAY), ("from", B_ARR_FROM), ("of", B_ARR_OF)] {
+    for (name, bid) in [("isArray", B_ARR_IS_ARRAY), ("from", B_ARR_FROM), ("of", B_ARR_OF)] {
         def_method(mut vm, statics2, string.from(name), bid)?
     }
     let statics3 = ctor_class(vm, string.from("String"))?
-    for (name, bid) in[("fromCharCode", B_STR_FROM_CHAR_CODE), ("fromCodePoint",
+    for (name, bid) in [("fromCharCode", B_STR_FROM_CHAR_CODE), ("fromCodePoint",
         B_STR_FROM_CODE_POINT)] {
         def_method(mut vm, statics3, string.from(name), bid)?
     }
     let statics4 = ctor_class(vm, string.from("Number"))?
-    for (name, bid) in[("isNaN", B_NUM_IS_NAN), ("isFinite", B_NUM_IS_FINITE), ("isInteger",
+    for (name, bid) in [("isNaN", B_NUM_IS_NAN), ("isFinite", B_NUM_IS_FINITE), ("isInteger",
         B_NUM_IS_INT), ("isSafeInteger", B_NUM_IS_SAFE_INT), ("parseInt", B_NUM_PARSE_INT), (
         "parseFloat", B_NUM_PARSE_FLOAT)] {
         def_method(mut vm, statics4, string.from(name), bid)?
     }
     let number = ctor_class(vm, string.from("Number"))?
-    def_intrinsic(mut vm, number, string.from("MAX_SAFE_INTEGER"), Fixed(val.box_f64(
-        9007199254740991.0)))?
-    def_intrinsic(mut vm, number, string.from("MIN_SAFE_INTEGER"), Fixed(val.box_f64(
-        -9007199254740991.0)))?
+    def_intrinsic(mut vm, number, string.from("MAX_SAFE_INTEGER"),
+        Fixed(val.box_f64(9007199254740991.0)))?
+    def_intrinsic(mut vm, number, string.from("MIN_SAFE_INTEGER"),
+        Fixed(val.box_f64(-9007199254740991.0)))?
     def_intrinsic(mut vm, number, string.from("EPSILON"), Fixed(val.box_f64(std.float.EPSILON)))?
     def_intrinsic(mut vm, number, string.from("POSITIVE_INFINITY"), Fixed(val.POS_INF_BITS))?
     def_intrinsic(mut vm, number, string.from("NEGATIVE_INFINITY"), Fixed(val.NEG_INF_BITS))?
     def_intrinsic(mut vm, number, string.from("NaN"), Fixed(val.NAN_CANON))?
     let statics5 = ctor_class(vm, string.from("Promise"))?
-    for (name, bid) in[("resolve", B_PROM_RESOLVE), ("reject", B_PROM_REJECT), ("all", B_PROM_ALL),
+    for (name, bid) in [("resolve", B_PROM_RESOLVE), ("reject", B_PROM_REJECT), ("all", B_PROM_ALL),
         ("allSettled", B_PROM_ALL_SETTLED), ("race", B_PROM_RACE), ("any", B_PROM_ANY), (
         "withResolvers", B_PROM_WITH_RESOLVERS)] {
         def_method(mut vm, statics5, string.from(name), bid)?
     }
     let statics6 = ctor_class(vm, string.from("Date"))?
-    for (name, bid) in[("now", B_DATE_NOW), ("parse", B_DATE_PARSE)] {
+    for (name, bid) in [("now", B_DATE_NOW), ("parse", B_DATE_PARSE)] {
         def_method(mut vm, statics6, string.from(name), bid)?
     }
     let statics7 = ctor_class(vm, string.from("Map"))?
-    for (name, bid) in[("groupBy", B_MAP_GROUP_BY)] {
+    for (name, bid) in [("groupBy", B_MAP_GROUP_BY)] {
         def_method(mut vm, statics7, string.from(name), bid)?
     }
     let statics8 = ctor_class(vm, string.from("Uint8Array"))?
-    for (name, bid) in[("from", B_U8_FROM)] {
+    for (name, bid) in [("from", B_U8_FROM)] {
         def_method(mut vm, statics8, string.from(name), bid)?
     }
     let symbol = ctor_class(vm, string.from("Symbol"))?
-    def_intrinsic(mut vm, symbol, string.from("iterator"), Fixed(val.box_obj(val.KIND_SYMBOL,
-        heap.SYM_ITERATOR)))?
-    def_intrinsic(mut vm, symbol, string.from("asyncIterator"), Fixed(val.box_obj(val.KIND_SYMBOL,
-        heap.SYM_ASYNC_ITERATOR)))?
-    def_intrinsic(mut vm, symbol, string.from("toStringTag"), Fixed(val.box_obj(val.KIND_SYMBOL,
-        heap.SYM_TO_STRING_TAG)))?
-    def_intrinsic(mut vm, symbol, string.from("toPrimitive"), Fixed(val.box_obj(val.KIND_SYMBOL,
-        heap.SYM_TO_PRIMITIVE)))?
+    def_intrinsic(mut vm, symbol, string.from("iterator"),
+        Fixed(val.box_obj(val.KIND_SYMBOL, heap.SYM_ITERATOR)))?
+    def_intrinsic(mut vm, symbol, string.from("asyncIterator"),
+        Fixed(val.box_obj(val.KIND_SYMBOL, heap.SYM_ASYNC_ITERATOR)))?
+    def_intrinsic(mut vm, symbol, string.from("toStringTag"),
+        Fixed(val.box_obj(val.KIND_SYMBOL, heap.SYM_TO_STRING_TAG)))?
+    def_intrinsic(mut vm, symbol, string.from("toPrimitive"),
+        Fixed(val.box_obj(val.KIND_SYMBOL, heap.SYM_TO_PRIMITIVE)))?
     let error_proto = Fixed(val.box_obj(val.KIND_OBJ, vm.h.proto_error))
-    for name in["Error", "TypeError", "RangeError"] {
+    for name in ["Error", "TypeError", "RangeError"] {
         let class = ctor_class(vm, string.from(name))?
         def_intrinsic(mut vm, class, string.from("prototype"), error_proto)?
     }
@@ -312,8 +312,8 @@ fn read_intrinsic(mut vm: Vm, target: u64, entry: Intrinsic) -> Result[u64, u64]
             let source = re_js.source_of(vm.h.regexes[int.widen(val.unbox_handle(target))].compiled)
             alloc_str_val(mut vm, take source)
         },
-        RegexLastIndex => Ok(val.box_i32(int.truncate(vm.h.regexes[int.widen(val.unbox_handle(
-            target))].last_index))),
+        RegexLastIndex => Ok(
+            val.box_i32(int.truncate(vm.h.regexes[int.widen(val.unbox_handle(target))].last_index))),
         RegexFlag(flag) => {
             let f = re_js.flags_of(vm.h.regexes[int.widen(val.unbox_handle(target))].compiled)
             Ok(val.box_bool(if flag == 0u8 {
@@ -330,8 +330,8 @@ fn read_intrinsic(mut vm: Vm, target: u64, entry: Intrinsic) -> Result[u64, u64]
                 f.unicode
             }))
         },
-        ByteLength => Ok(val.box_i32(int.narrow(list.len(vm.h.bytes_list[int.widen(val.unbox_handle(
-            target))].data)))),
+        ByteLength => Ok(val.box_i32(
+            int.narrow(list.len(vm.h.bytes_list[int.widen(val.unbox_handle(target))].data)))),
     }
 }
 

@@ -54,8 +54,8 @@ fn render_frame(vm: Vm, mark: heap.FrameSite) -> Option[js.CellFrame] {
     if mark.pc == 0 || mark.pc > list.len(proto.spans) {
         return None
     }
-    Some(js.CellFrame(function: clone(proto.name), site: js.cell_site(vm.prog.source,
-        proto.spans[mark.pc - 1]), is_async: proto.is_async))
+    Some(js.CellFrame(function: clone(proto.name),
+        site: js.cell_site(vm.prog.source, proto.spans[mark.pc - 1]), is_async: proto.is_async))
 }
 
 fn use_rejection(mut vm: Vm, pid: u32, value: u64) {
@@ -83,8 +83,8 @@ fn queue_tool(mut vm: Vm, take name: String, args: List[u64]) -> Result[u64, u64
     } else {
         match encode_wire(mut vm, args[0], vm.cell_limits.wire_bytes) {
             Ok(take encoded) => take encoded,
-            Error(UnsupportedValue) => return Err_type(mut vm, string.from(
-                "tool argument is not plain JSON")),
+            Error(UnsupportedValue) => return Err_type(mut vm,
+                string.from("tool argument is not plain JSON")),
             Error(SizeLimit) => {
                 vm.stop = Some(js.limit_error(Wire))
                 return Error(val.UNDEFINED)
@@ -207,8 +207,8 @@ pkg fn usage(vm: Vm) -> js.CellUsage {
         None => 0,
     }
     js.CellUsage(steps: vm.cell_limits.steps - vm.fuel, peak_bytes: vm.h.heap_peak,
-        result_bytes: result_size, log_bytes: vm.logs_text_bytes, calls: int.narrow(
-        vm.issued_before - 1))
+        result_bytes: result_size, log_bytes: vm.logs_text_bytes,
+        calls: int.narrow(vm.issued_before - 1))
 }
 
 pkg fn cap_diagnostic(mut error: js.CellError, limit: u64) -> bool {
@@ -315,8 +315,8 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
                 let failure = option.unwrap(meter_error(vm))
                 return finish_error(mut vm, take failure)
             },
-            Error(UnsupportedValue) => return finish_error(mut vm, js.cell_error(Serialization,
-                "TypeError", "Code Mode result is not plain JSON")),
+            Error(UnsupportedValue) => return finish_error(mut vm,
+                js.cell_error(Serialization, "TypeError", "Code Mode result is not plain JSON")),
         }
     }
     if state == heap.PROM_REJECTED {

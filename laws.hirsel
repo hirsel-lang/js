@@ -1334,3 +1334,72 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     }
     Ok(())
 }
+
+// Test262 380d42b73e4b386bdd4364655ca130b03c3ba735, test/built-ins/.
+// Return the observable assertions through the cell's JSON result.
+@test
+fn law_test262_profile() -> Result[(), ()] {
+    // JSON/parse/text-negative-zero.js
+    assert_js(
+        "return ['-0', ' \\n-0', '-0  \\t', '\\n\\t -0\\n   '].map(s => Object.is(JSON.parse(s), -0)).concat(Object.is(JSON.parse(-0), 0))",
+        "[true,true,true,true,true]")
+    // JSON/parse/reviver-call-order.js
+    assert_js(
+        "const calls = []; JSON.parse('{\"p1\":0,\"p2\":0,\"p1\":0,\"2\":0,\"1\":0}', (k, v) => { calls.push(k); return v; }); return calls",
+        "[\"1\",\"2\",\"p1\",\"p2\",\"\"]")
+    // RegExp/prototype/test/y-fail-lastindex.js
+    assert_js("const r = /c/y; r.lastIndex = 1; return [r.test('abc'), r.lastIndex]", "[false,0]")
+    // String/prototype/startsWith/coerced-values-of-position.js
+    assert_js(
+        "return [NaN, null, false, '', '0', undefined, 0.4, true, '1', 1.4].map(p => 'The future is cool!'.startsWith('The future', p))",
+        "[true,true,true,true,true,true,true,false,false,false]")
+    assert_js(
+        "const s = '😀z'; return [s.startsWith('\\ude00', 1), s.endsWith('\\ud83d', 1), s.endsWith('😀', { valueOf() { return 2; } }), s.startsWith('z', 4294967296), s.endsWith('', -Infinity)]",
+        "[true,true,true,false,true]")
+    Ok(())
+}
+
+// QuickJS 1febd3c32a91a246a452428b33020a4a5ebc2c21, tests/test_closure.js and
+// tests/test_builtin.js. Keep the closure and coercion side effects visible.
+@test
+fn law_quickjs_profile() -> Result[(), ()] {
+    // test_closure2: a nested declaration calls its named function expression.
+    assert_js(
+        "const f = function self(n) { function again(n) { return self(n - 1); } return n === 0 ? 0 : again(n); }; return f(1)",
+        "0")
+    // test_arrow_function: a nested arrow resolves the enclosing arguments.
+    assert_js(
+        "function f() { return (() => arguments)(); } const a = f(1, 2); return [a.length, a[0], a[1]]",
+        "[2,1,2]")
+    // test_array: coercion may grow the array after the search has read its length.
+    assert_js(
+        "const a = [4, 2, null], b = [4, 2, null]; const i = a.indexOf(1.25, { valueOf() { a.push(1.25); return 0; } }); const has = b.includes(1.25, { valueOf() { b.push(1.25); return 0; } }); return [i, has, a[3], b[3]]",
+        "[-1,false,1.25,1.25]")
+    assert_js(
+        "let f = function self(n) { return n ? self(n - 1) : self; }; const captured = f; f = null; const shadow = function name(name) { return name; }; return [captured(2) === captured, typeof self, shadow(7)]",
+        "[true,\"undefined\",7]")
+    assert_js(
+        "function f(x) { const g = () => arguments; const a = g(); x = 9; return [g() === a, Array.isArray(a), a[0], a.length, Object.keys(a)]; } return f(1, 2)",
+        "[true,false,1,2,[\"0\",\"1\"]]")
+    assert_js(
+        "const a = [0, 0, 0]; const i = a.lastIndexOf(1, { valueOf() { a.push(1); return 99; } }); const b = [0, 1]; let ran = false; const empty = [].includes(0, { valueOf() { ran = true; return 0; } }); const c = [0, 1]; const missing = c.indexOf(undefined, { valueOf() { c.length = 1; return 0; } }); return [i, a[3], b.lastIndexOf(1, undefined), ran, empty, missing]",
+        "[-1,1,-1,false,false,-1]")
+    // test_json: malformed escape and malformed value both throw SyntaxError.
+    assert_js_fails("return JSON.parse('\\n\"  \\\\@x\"')", "SyntaxError")
+    assert_js_fails("return JSON.parse('\\n{ \"a\": @x }')", "SyntaxError")
+    Ok(())
+}
+
+// Oxc 2a102ee75c283d5343454bb509f5ce388c77352e, packages/codegen/test/fixtures/
+// array-pattern-rest.js and napi/parser/test/parse-raw.test.ts (checks semantic).
+@test
+fn law_oxc_parser_profile() -> Result[(), ()] {
+    assert_js(
+        "const arr = [10, 20, 30]; const [, ...tail] = arr; const [...all] = arr; return [tail, all]",
+        "[[20,30],[10,20,30]]")
+    assert_js_fails("let x; let x;", "SyntaxError")
+    assert_js_fails("{ const x = 1; let [x] = [2]; }", "SyntaxError")
+    assert_js_fails("function f(x) { let x; }", "SyntaxError")
+    assert_js("var x = 1; var x = 2; { let x = 3; } return x", "2")
+    Ok(())
+}

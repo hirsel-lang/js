@@ -1805,6 +1805,10 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             vm.regs[base + a] = vm.frames[fidx].this_val
             Ok(None)
         },
+        82u32 => {
+            vm.regs[base + a] = val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
+            Ok(None)
+        },
         79u32 => {
             let cid: u64 = int.widen(vm.frames[fidx].closure)
             let st_obj = vm.h.closures[cid].static_obj
@@ -2203,6 +2207,31 @@ fn exec_op(mut vm: Vm, fidx: u64, p_idx: u64, base: u64, ins: u32, op: u32, a: u
             vm.regs[base + a] = value
             Ok(None)
         },
+        83u32 => {
+            let count = list.len(vm.frames[fidx].args)
+            admit_bulk(mut vm, count)?
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            let length = intern_or_throw(mut vm, string.from("length"))?
+            if let Error(take e) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(length),
+                array_index(count), false) {
+                return Err_range(mut vm, take e)
+            }
+            for i in 0u64 .. count {
+                let mut name = string.new()
+                string.push_u64(mut name, i)
+                let key = intern_or_throw(mut vm, take name)?
+                let value = vm.frames[fidx].args[i]
+                if let Error(take e) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(key),
+                    value, true) {
+                    return Err_range(mut vm, take e)
+                }
+            }
+            vm.regs[base + a] = val.box_obj(val.KIND_OBJ, oid)
+            Ok(None)
+        },
         80u32 => {
             let from = bc.dec_b(ins)
             let count = list.len(vm.frames[fidx].args)
@@ -2497,7 +2526,7 @@ fn dispatch_call(mut vm: Vm, fn_v: u64, this_v: u64, take args: List[u64], is_ne
             }
             if bid != B_FN_CALL && bid != B_FN_APPLY {
                 if let Some(_) = next_conversion(mut vm, bid, target, args, 0)? {
-                    let work = start_args_work(fn_v, this_v, target, bid, is_new, take args)
+                    let work = start_args_work(vm, fn_v, this_v, target, bid, is_new, take args)
                     return queue_callback_op(mut vm, Args(work), ret_reg)
                 }
             }

@@ -62,6 +62,7 @@ pkg type CallbackNext: send =
     | Resume(u32, u64, bool)
     | Complete(u64)
     | PublishString(StringFinishWork)
+    | SearchArray(BulkArrayWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_FOR_EACH ||
@@ -348,7 +349,8 @@ fn prepare_callback_op(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         return Ok(ArrayEdit(start_array_edit(mut vm, bid, recv, args)?))
     }
     if uses_bulk_array(bid) {
-        return Ok(BulkArray(start_bulk_array(mut vm, bid, recv, args)?))
+        let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+        return Ok(BulkArray(start_bulk_array(mut vm, bid, recv, args, size)?))
     }
     if uses_object_work(bid) {
         return Ok(Object(start_object_work(vm, bid, args)))
@@ -701,6 +703,11 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
     u64] {
     let mut work = take issuing
     match take next {
+        SearchArray(take search) => {
+            vm.h.heap_bytes -= callback_reservation(work.op)
+            work.op = BulkArray(take search)
+            list.push(mut vm.callback_work, take work)
+        },
         PublishString(take text) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
             work.op = StringFinish(take text)

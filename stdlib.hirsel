@@ -1162,18 +1162,35 @@ fn invoke_builtin(mut vm: Vm, bid: u32, recv: u64, take args: List[u64], is_new:
             Ok(val.box_i32(str_js.last_index_of(vm.h.strs, hay, needle, from)))
         }
     }
-    if bid == B_STR_STARTS_WITH {
+    if bid == B_STR_STARTS_WITH || bid == B_STR_ENDS_WITH {
         return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let p = to_string_native(mut vm, arg_or(args, 0u64))?
-            Ok(val.box_bool(std.string.starts_with(s, p)))
-        }
-    }
-    if bid == B_STR_ENDS_WITH {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let p = to_string_native(mut vm, arg_or(args, 0u64))?
-            Ok(val.box_bool(std.string.ends_with(s, p)))
+            let hay = val.unbox_str(recv)
+            let needle = val.unbox_str(to_str_val(mut vm, arg_or(args, 0u64))?)
+            let len = str_js.utf16_len(vm.h.strs, hay)
+            let limit: f64 = float.from_int(len)
+            let pos = arg_or(args, 1u64)
+            let f = if pos == val.UNDEFINED && bid == B_STR_ENDS_WITH {
+                limit
+            } else {
+                to_number(mut vm, pos)?
+            }
+            let at: u32 = if std.float.is_nan(f) || float.le(f, 0.0) {
+                0u32
+            } else if float.ge(f, limit) {
+                len
+            } else {
+                result.unwrap(float.to_int(float.trunc(f)))
+            }
+            let count = str_js.utf16_len(vm.h.strs, needle)
+            if bid == B_STR_ENDS_WITH && at < count {
+                return Ok(val.FALSE)
+            }
+            let match_start = if bid == B_STR_ENDS_WITH {
+                at - count
+            } else {
+                at
+            }
+            Ok(val.box_bool(str_js.matches_at(vm.h.strs, hay, needle, match_start)))
         }
     }
     if bid == B_STR_TRIM {

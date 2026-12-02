@@ -9,6 +9,7 @@ pkg type ArgsWork: send {
     bid: u32,
     constructs: bool,
     args: List[u64],
+    search_size: Option[u64],
     index: u64,
     // A source list (`NumberElements`) as it stood when its conversion began, the primitives
     // converted so far, and the next element to convert.
@@ -80,11 +81,16 @@ fn arg_hint(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], index: u64) ->
         }
     }
     if index == 1 {
+        if is_array_search(bid) && val.is_kind(receiver, val.KIND_ARR) && list.len(
+            vm.h.arrs[int.widen(val.unbox_handle(receiver))].elems) == 0 {
+            return Ok(NoConversion)
+        }
         if bid == B_STR_SLICE || bid == B_STR_SUBSTRING || bid == B_U8_SLICE || bid ==
             B_ARR_SLICE || bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED || bid == B_ARR_FILL ||
             bid == B_ARR_INDEX_OF || bid == B_ARR_INCLUDES || bid == B_ARR_LAST_INDEX_OF || bid ==
             B_STR_INDEX_OF || bid == B_STR_INCLUDES || bid == B_STR_LAST_INDEX_OF || bid ==
-            B_NUM_PARSE_INT || bid == B_STR_SPLIT {
+            B_NUM_PARSE_INT || bid == B_STR_SPLIT || bid == B_STR_STARTS_WITH || bid ==
+            B_STR_ENDS_WITH {
             return Ok(NumberArg)
         }
         if bid == B_URLP_APPEND || bid == B_URLP_SET || bid == B_URL_CTOR || bid == B_RE_CTOR ||
@@ -139,12 +145,17 @@ fn next_conversion(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], from: u
     Ok(None)
 }
 
-fn start_args_work(callee: u64, this_arg: u64, receiver: u64, bid: u32, constructs: bool,
+fn start_args_work(vm: Vm, callee: u64, this_arg: u64, receiver: u64, bid: u32, constructs: bool,
     take args: List[u64]) -> ArgsWork {
+    let search_size = if is_array_search(bid) && val.is_kind(receiver, val.KIND_ARR) {
+        Some(list.len(vm.h.arrs[int.widen(val.unbox_handle(receiver))].elems))
+    } else {
+        None
+    }
     ArgsWork(callee: callee, this_arg: this_arg, receiver: receiver, bid: bid,
-        constructs: constructs, args: take args, index: 0, source: list.new(), record: None,
-        elements: None, element: 0, converting: false, convert: coerce_start(val.UNDEFINED, false),
-        called: false, reserved: 0)
+        constructs: constructs, args: take args, search_size, index: 0, source: list.new(),
+        record: None, elements: None, element: 0, converting: false, convert: coerce_start(
+        val.UNDEFINED, false), called: false, reserved: 0)
 }
 
 fn args_keep_element(mut vm: Vm, mut work: ArgsWork, value: u64) -> Result[(), u64] {
@@ -251,6 +262,9 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
             Ok(Continue)
         },
         None => {
+            if let Some(size) = work.search_size {
+                return Ok(SearchArray(start_bulk_array(mut vm, bid, receiver, work.args, size)?))
+            }
             work.called = true
             let args = replace(mut work.args, list.new())
             Ok(if work.constructs {

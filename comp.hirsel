@@ -32,6 +32,7 @@ type FnCompiler: send {
     is_async: bool,
     is_generator: bool,
     is_arrow: bool,
+    arguments_pc: Option[u32],
     code: List[u32],
     spans: List[val.Span],
     consts: List[bc.Const],
@@ -53,7 +54,8 @@ scoped type Compiler {
     tree: ast.Ast,
     protos: List[bc.FnProto],
     stack: List[FnCompiler],
-    next_class_id: u32
+    next_class_id: u32,
+    has_arguments_reference: bool
 }
 
 fn new_fn_comp(take name: String, is_async: bool, is_gen: bool, is_arrow: bool, class_id: u32) ->
@@ -64,6 +66,7 @@ fn new_fn_comp(take name: String, is_async: bool, is_gen: bool, is_arrow: bool, 
         is_async: is_async,
         is_generator: is_gen,
         is_arrow: is_arrow,
+        arguments_pc: None,
         code: list.new(),
         spans: list.new(),
         consts: list.new(),
@@ -210,26 +213,46 @@ fn mangle_priv(c: Compiler, name: String) -> String {
 }
 
 // ---- Scopes & Variable Resolution ----
+fn local_in_scope(fc: FnCompiler, name: String) -> Option[u32] {
+    let mut i = list.len(fc.locals)
+    while i > 0u64 {
+        i -= 1u64
+        if fc.locals[i].depth < fc.scope_depth {
+            break
+        }
+        if fc.locals[i].name == name {
+            return Some(fc.locals[i].reg)
+        }
+    }
+    None
+}
+
 fn declare_local(mut c: Compiler, take name: String, is_const: bool, sp: val.Span) -> Result[u32,
     val.Diagnostic] {
     let idx = cur_idx(c)
-    let depth = c.stack[idx].scope_depth
-    // Reuse existing var at same depth (for `var` redeclaration)
-    let n = list.len(c.stack[idx].locals)
-    let mut i = n
-    while i > 0u64 {
-        i -= 1u64
-        if c.stack[idx].locals[i].depth < depth {
-            break
-        }
-        if c.stack[idx].locals[i].name == name {
-            return Ok(c.stack[idx].locals[i].reg)
-        }
+    if let Some(reg) = local_in_scope(c.stack[idx], name) {
+        return Ok(reg)
     }
     let reg = alloc_reg(mut c, sp)?
+    let depth = c.stack[idx].scope_depth
     list.push(mut c.stack[idx].locals, Local(name: take name, reg: reg, depth: depth,
         is_const: is_const, is_captured: false, tdz: false))
     Ok(reg)
+}
+
+fn predeclare_lexical(mut c: Compiler, name: String, is_const: bool, sp: val.Span) -> Result[(),
+    val.Diagnostic] {
+    let idx = cur_idx(c)
+    if local_in_scope(c.stack[idx], name) != None {
+        let mut message = string.from("Duplicate lexical binding: ")
+        string.push(mut message, name)
+        return Error(comp_err(c, sp, take message))
+    }
+    let reg = declare_local(mut c, clone(name), is_const, sp)?
+    let last = list.len(c.stack[idx].locals) - 1u64
+    c.stack[idx].locals[last].tdz = true
+    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, bc.SPEC_HOLE), sp)
+    Ok(())
 }
 
 // Clears the temporal dead zone once a hoisted lexical declaration has been initialised.
@@ -314,6 +337,29 @@ fn add_upval_in(mut c: Compiler, fn_idx: u64, is_local: bool, index: u32, name: 
     (int.narrow(n), tdz)
 }
 
+// A non-arrow function owns its arguments binding. Emit its initialization
+// only if a read, write, or capture resolves to that binding.
+fn prepare_arguments(mut c: Compiler, sp: val.Span) -> Result[(), val.Diagnostic] {
+    let idx = cur_idx(c)
+    if c.has_arguments_reference && !c.stack[idx].is_arrow {
+        let reg = declare_local(mut c, string.from("arguments"), false, sp)?
+        let pc = emit(mut c, bc.enc_abc(bc.OP_NOP, reg, 0u32, 0u32), sp)
+        c.stack[idx].arguments_pc = Some(pc)
+    }
+    Ok(())
+}
+
+fn use_arguments(mut c: Compiler, idx: u64, name: String, reg: u32) {
+    if name == "arguments" {
+        if let Some(pc) = c.stack[idx].arguments_pc {
+            let at: u64 = int.widen(pc)
+            if bc.dec_a(c.stack[idx].code[at]) == (int.widen(reg) : u64) {
+                c.stack[idx].code[at] = bc.enc_abc(bc.OP_LOAD_ARGUMENTS, reg, 0u32, 0u32)
+            }
+        }
+    }
+}
+
 fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, bool)] {
     if fn_idx == 0u64 {
         return None
@@ -321,6 +367,7 @@ fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, 
     let parent = fn_idx - 1u64
     if let Some((lidx, reg, _, tdz)) = resolve_local_in(c.stack[parent], name) {
         c.stack[parent].locals[lidx].is_captured = true
+        use_arguments(mut c, parent, name, reg)
         return Some(add_upval_in(mut c, fn_idx, true, reg, name, tdz))
     }
     if let Some((p_uv, tdz)) = resolve_upval_in(mut c, parent, name) {
@@ -332,6 +379,7 @@ fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, 
 fn resolve_binding(mut c: Compiler, name: String) -> Binding {
     let idx = cur_idx(c)
     if let Some((_, reg, is_const, tdz)) = resolve_local_in(c.stack[idx], name) {
+        use_arguments(mut c, idx, name, reg)
         return BLocal(reg, is_const, tdz)
     }
     if let Some((uv, tdz)) = resolve_upval_in(mut c, idx, name) {
@@ -438,32 +486,33 @@ fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String],
     }
 }
 
-fn lexical_names(tree: ast.Ast, stmts: List[u32]) -> List[(String, bool)] {
-    let mut out: List[(String, bool)] = list.new()
+fn prepare_block_lexicals(mut c: Compiler, stmts: List[u32]) -> Result[(), val.Diagnostic] {
     for sid in stmts {
-        match tree.stmts[int.widen(sid)].kind {
+        let node: ast.StmtNode = clone(c.tree.stmts[int.widen(sid)])
+        let ast.StmtNode(kind: take kind, span: sp) = take node
+        match take kind {
             SVar(vk, items) => {
-                let is_const = match vk {
-                    VVar => continue,
-                    VConst => true,
-                    _ => false,
+                if vk == VVar {
+                    continue
                 }
                 let mut names: List[String] = list.new()
                 for it in items {
-                    collect_pat_names(tree, it.pat, mut names)
+                    collect_pat_names(c.tree, it.pat, mut names)
                 }
                 for name in names {
-                    list.push(mut out, (clone(name), is_const))
+                    predeclare_lexical(mut c, name, vk == VConst, sp)?
                 }
             },
-            SClass(cidx) => match tree.classes[int.widen(cidx)].name {
-                Some(name) => list.push(mut out, (clone(name), false)),
-                None => (),
+            SClass(cidx) => {
+                let class_name: Option[String] = clone(c.tree.classes[int.widen(cidx)].name)
+                if let Some(take name) = take class_name {
+                    predeclare_lexical(mut c, name, false, sp)?
+                }
             },
             _ => (),
         }
     }
-    take out
+    Ok(())
 }
 
 fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
@@ -476,14 +525,7 @@ fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), va
     }
     // Lexical bindings of this body are visible to its hoisted functions from the start and stay
     // uninitialised (ECMA-262 §9.1.1.1) until their declaration runs.
-    let lexical = lexical_names(c.tree, stmts)
-    for (name, is_const) in lexical {
-        let reg = declare_local(mut c, clone(name), is_const, sp)?
-        let idx = cur_idx(c)
-        let last = list.len(c.stack[idx].locals) - 1u64
-        c.stack[idx].locals[last].tdz = true
-        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, bc.SPEC_HOLE), sp)
-    }
+    prepare_block_lexicals(mut c, stmts)?
     // Every hoisted function name is bound before any of their bodies compile, so each body sees
     // the functions declared after it (ECMA-262 §16.1.7 GlobalDeclarationInstantiation).
     let mut hoisted: List[(u32, u32, val.Span)] = list.new()
@@ -496,7 +538,7 @@ fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), va
         }
     }
     for (fidx, reg, f_span) in hoisted {
-        let pid = compile_fn_def(mut c, fidx)?
+        let pid = compile_fn_def(mut c, fidx, false)?
         let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, reg, pid), f_span)
     }
     Ok(())
@@ -575,8 +617,17 @@ fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
 pkg fn compile(source: String, tool_names: List[String], mut meter: val.CompileMeter,
     max_depth: u32) -> Result[bc.CompiledProgram, val.Diagnostic] {
     let tree = parse.parse(source, mut meter, max_depth)?
+    let mut has_arguments_reference = false
+    for expr in tree.exprs {
+        if let EIdent(name) = expr.kind {
+            if name == "arguments" {
+                has_arguments_reference = true
+                break
+            }
+        }
+    }
     let mut c = Compiler(meter: meter, tree: take tree, protos: list.new(), stack: list.new(),
-        next_class_id: 1u32)
+        next_class_id: 1u32, has_arguments_reference)
     let built = compile_main(mut c)
     meter = c.meter
     built?
@@ -606,7 +657,7 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
     )
 }
 
-fn compile_fn_def(mut c: Compiler, fidx: u32) -> Result[u32, val.Diagnostic] {
+fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, val.Diagnostic] {
     let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
     let pid: u32 = int.narrow(list.len(c.protos))
     let fname: String = match fdef.name {
@@ -637,6 +688,16 @@ fn compile_fn_def(mut c: Compiler, fidx: u32) -> Result[u32, val.Diagnostic] {
         }
     }
     c.stack[cur_idx(c)].param_count = fixed_params
+    // A named expression has its own immutable binding, outside the
+    // parameter and body scope. Each invocation loads the current closure.
+    if expression {
+        if let Some(name) = fdef.name {
+            let reg = declare_local(mut c, clone(name), true, fdef.span)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_CLOSURE, reg, 0u32, 0u32), fdef.span)
+            begin_scope(mut c)
+        }
+    }
+    prepare_arguments(mut c, fdef.span)?
     // Bind parameters (handling defaults, destructuring, and TS constructor param properties!)
     let mut pi: u64 = 0u64
     while pi < list.len(fdef.params) {
@@ -701,6 +762,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         },
         SBlock(stmts) => {
             begin_scope(mut c)
+            prepare_block_lexicals(mut c, stmts)?
             for s in stmts {
                 compile_stmt(mut c, s)?
             }
@@ -1408,7 +1470,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                 } else {
                     proto_r
                 }
-                let mpid = compile_fn_def(mut c, fidx)?
+                let mpid = compile_fn_def(mut c, fidx, false)?
                 let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, tmp_r, mpid), sp)
                 let kr = compile_prop_key_reg(mut c, clone(k), sp)?
                 match pkind {
@@ -1477,6 +1539,7 @@ fn compile_class_ctor(mut c: Compiler, name: Option[String], ctor_fn: Option[u32
             }
         }
         c.stack[cur_idx(c)].param_count = fixed
+        prepare_arguments(mut c, sp)?
         let tr = alloc_reg(mut c, sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 0u32, 0u32), sp)
         // Bind params + TS param properties
@@ -1643,7 +1706,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
         },
         EFn(fidx) => {
-            let pid = compile_fn_def(mut c, fidx)?
+            let pid = compile_fn_def(mut c, fidx, true)?
             let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, dst, pid), sp)
         },
         EClass(cidx) => compile_class_into(mut c, cidx, dst)?,

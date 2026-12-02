@@ -458,6 +458,19 @@ pkg fn index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
     -1i32
 }
 
+pkg fn matches_at(a: StrArena, hay: u32, needle: u32, start: u32) -> bool {
+    let text = view a.entries[int.widen(hay)]
+    let pattern = view a.entries[int.widen(needle)]
+    if pattern.utf16_len > text.utf16_len - start {
+        return false
+    }
+    let at: u64 = int.widen(start)
+    if text.ascii && pattern.ascii {
+        return list.starts_with_at(text.raw, at, pattern.raw)
+    }
+    list.starts_with_at(to_utf16(a, hay), at, to_utf16(a, needle))
+}
+
 pkg fn last_index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
     let hlen = utf16_len(a, hay)
     let nlen = utf16_len(a, needle)

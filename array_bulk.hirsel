@@ -15,6 +15,25 @@ fn uses_bulk_array(bid: u32) -> bool {
         B_ARR_INCLUDES || bid == B_ARR_KEYS || bid == B_ARR_VALUES || bid == B_ARR_ENTRIES
 }
 
+fn is_array_search(bid: u32) -> bool {
+    bid == B_ARR_INDEX_OF || bid == B_ARR_LAST_INDEX_OF || bid == B_ARR_INCLUDES
+}
+
+fn search_start(mut vm: Vm, arg: u64, len: i64) -> Result[i64, u64] {
+    let val = to_number(mut vm, arg)?
+    let max: f64 = float.from_int(len)
+    if std.float.is_nan(val) {
+        return Ok(0)
+    }
+    if float.ge(val, max) {
+        return Ok(len)
+    }
+    if float.lt(float.trunc(val), -max) {
+        return Ok(-len - 1)
+    }
+    Ok(result.unwrap(float.to_int(float.trunc(val))))
+}
+
 fn array_arg_index(mut vm: Vm, arg: u64, default: i64) -> Result[i64, u64] {
     if arg == val.UNDEFINED {
         return Ok(default)
@@ -30,9 +49,8 @@ fn array_clamp(index: i64, size: i64) -> i64 {
     }
 }
 
-pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[BulkArrayWork,
-    u64] {
-    let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64], size: u64) -> Result[
+    BulkArrayWork, u64] {
     let len: i64 = int.narrow(size)
     let mut cursor: i64 = 0
     let mut end = len
@@ -50,7 +68,11 @@ pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Res
     } else if bid == B_ARR_REVERSE {
         end = len / 2
     } else if bid == B_ARR_LAST_INDEX_OF {
-        let from = array_arg_index(mut vm, arg_or(args, 1), len - 1)?
+        let from = if len == 0 || list.len(args) < 2 {
+            len - 1
+        } else {
+            search_start(mut vm, args[1], len)?
+        }
         cursor = if from < 0 {
             len + from
         } else {
@@ -58,8 +80,9 @@ pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Res
         }
         end = -1
     } else if bid == B_ARR_INCLUDES || bid == B_ARR_INDEX_OF {
-        let from = array_arg_index(mut vm, arg_or(args, 1), 0)?
-        cursor = array_clamp(from, len)
+        if len != 0 && list.len(args) >= 2 {
+            cursor = array_clamp(search_start(mut vm, args[1], len)?, len)
+        }
     } else if bid == B_ARR_WITH {
         let index = array_arg_index(mut vm, arg_or(args, 0), 0)?
         let at = if index < 0 {
@@ -166,7 +189,7 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         })
     }
     if bid == B_ARR_INDEX_OF || descending {
-        return Ok(if strict_eq(vm, value, work.value) {
+        return Ok(if present && value != val.HOLE && strict_eq(vm, value, work.value) {
             Complete(array_index(at))
         } else {
             Continue

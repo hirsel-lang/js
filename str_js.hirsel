@@ -432,38 +432,25 @@ pkg fn index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
     if nlen == 0u32 {
         return int.truncate(start)
     }
-    if start + nlen > hlen {
+    if nlen > hlen - start {
         return -1i32
     }
     let eh = view a.entries[int.widen(hay)]
     let en = view a.entries[int.widen(needle)]
     if eh.ascii && en.ascii {
-        let last: u64 = int.widen(hlen - nlen)
-        let nl: u64 = int.widen(nlen)
-        let mut i: u64 = int.widen(start)
-        while i <= last {
-            let mut j: u64 = 0u64
-            while j < nl && eh.raw[i + j] == en.raw[j] {
-                j += 1u64
-            }
-            if j == nl {
-                return int.truncate(i)
-            }
-            i += 1u64
+        let text = option.unwrap(string.view_utf8(eh.raw))
+        let pattern = option.unwrap(string.view_utf8(en.raw))
+        return match std.string.find(text, int.widen(start), pattern) {
+            Some(index) => int.truncate(index),
+            None => -1i32,
         }
-        return -1i32
     }
     let uh = to_utf16(a, hay)
     let un = to_utf16(a, needle)
     let last: u64 = int.widen(hlen - nlen)
-    let nl: u64 = int.widen(nlen)
     let mut i: u64 = int.widen(start)
     while i <= last {
-        let mut j: u64 = 0u64
-        while j < nl && uh[i + j] == un[j] {
-            j += 1u64
-        }
-        if j == nl {
+        if list.starts_with_at(uh, i, un) {
             return int.truncate(i)
         }
         i += 1u64
@@ -483,15 +470,10 @@ pkg fn last_index_of(a: StrArena, hay: u32, needle: u32, from: u32) -> i32 {
     }
     let uh = to_utf16(a, hay)
     let un = to_utf16(a, needle)
-    let nl: u64 = int.widen(nlen)
     let mut i: i64 = int.widen(max_start)
     while i >= 0i64 {
         let iu: u64 = int.narrow(i)
-        let mut j: u64 = 0u64
-        while j < nl && uh[iu + j] == un[j] {
-            j += 1u64
-        }
-        if j == nl {
+        if list.starts_with_at(uh, iu, un) {
             return int.truncate(iu)
         }
         i -= 1i64

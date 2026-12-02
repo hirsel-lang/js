@@ -118,8 +118,8 @@ iterations, 5 runs, a loop step 19.4 ns), a bare read such as `x = Math.abs`
 costs 21 to 23 ns per step it is charged, within the loop's own cost, so a read
 carries no extra charge.
 
-CI pins Hirsel v0.4.2-pre, which rejects the package's `hcfg` with "unknown
-field"; that red is expected until the pin moves and is not worked around.
+Use a Hirsel toolchain with package content v5 support for `hirsel check` and
+`hirsel test`. The release workflow pin tracks the published toolchain.
 
 ### Garbage collection
 

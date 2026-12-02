@@ -540,14 +540,6 @@ pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
     }
 }
 
-fn ascii_lower(b: u8) -> u8 {
-    if b >= b'A' && b <= b'Z' {
-        b + 32u8
-    } else {
-        b
-    }
-}
-
 fn is_word_byte(b: u8) -> bool {
     (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
 }
@@ -558,7 +550,7 @@ fn is_space_byte(b: u8) -> bool {
 
 fn eq_byte(a: u8, b: u8, ci: bool) -> bool {
     if ci {
-        ascii_lower(a) == ascii_lower(b)
+        int.to_ascii_lower(a) == int.to_ascii_lower(b)
     } else {
         a == b
     }
@@ -634,7 +626,7 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
                 return Ok(None)
             }
             let b = if ci {
-                ascii_lower(text[pos])
+                int.to_ascii_lower(text[pos])
             } else {
                 text[pos]
             }
@@ -642,12 +634,12 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
             for r in ranges {
                 spend_match(mut fuel, 1)?
                 let lo = if ci {
-                    ascii_lower(r.lo)
+                    int.to_ascii_lower(r.lo)
                 } else {
                     r.lo
                 }
                 let hi = if ci {
-                    ascii_lower(r.hi)
+                    int.to_ascii_lower(r.hi)
                 } else {
                     r.hi
                 }

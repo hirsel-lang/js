@@ -17,8 +17,10 @@ pkg_v1.Package(
         "vm"), ("js.hirsel", "js")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: [])), ("regex", Published(
         package: "hirsel.ai/regex", major: 2,
-        root: "sha256:314dcfc43b4af1d53337888c3bda99d93613427a1b47b07bb04a4da6658ebcba",
-        locator: Registry("https://pkg.hirsel.ai"), authority: []))],
+        root: "sha256:04236820a7387898f159f365a0e7d97e9e8af6bdfa8388b6cd7ad3493091d711",
+        locator: Git(url: "https://github.com/hirsel-lang/regex",
+            rev: "a0c32cb95d42d81da5f8ae3d36aa53bf271b8075", reference: None, dir: None),
+        authority: []))],
     compute_exports: Some(["js.evaluate"]),
     tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(268435456), grants: [],
         runs: [])),

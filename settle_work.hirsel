@@ -29,31 +29,62 @@ pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork,
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
-    let res_id = match heap.alloc_native(mut vm.h, NPromiseResolve(pid), string.from("resolve"),
-        val.UNDEFINED) {
+    let res_id = match heap.alloc_native(
+        mut vm.h,
+        NPromiseResolve(pid),
+        string.from("resolve"),
+        val.UNDEFINED,
+    ) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
-    let rej_id = match heap.alloc_native(mut vm.h, NPromiseReject(pid), string.from("reject"),
-        val.UNDEFINED) {
+    let rej_id = match heap.alloc_native(
+        mut vm.h,
+        NPromiseReject(pid),
+        string.from("reject"),
+        val.UNDEFINED,
+    ) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
     let mut ca: List[u64] = list.with_capacity(2)
     list.push(mut ca, val.box_obj(val.KIND_NATIVE, res_id))
     list.push(mut ca, val.box_obj(val.KIND_NATIVE, rej_id))
-    Ok(settle_start(exec_fn, val.UNDEFINED, take ca, pid, false, val.box_obj(val.KIND_PROMISE,
-        pid)))
+    Ok(settle_start(
+        exec_fn,
+        val.UNDEFINED,
+        take ca,
+        pid,
+        false,
+        val.box_obj(val.KIND_PROMISE, pid),
+    ))
 }
 
-pkg fn settle_start(callee: u64, this_arg: u64, take args: List[u64], target: u32, adopt: bool,
-    result: u64) -> SettleWork {
-    SettleWork(callee: callee, this_arg: this_arg, args: args, target: target, adopt: adopt,
-        result: result, started: false, threw: false)
+pkg fn settle_start(
+    callee: u64,
+    this_arg: u64,
+    take args: List[u64],
+    target: u32,
+    adopt: bool,
+    result: u64,
+) -> SettleWork {
+    SettleWork(
+        callee: callee,
+        this_arg: this_arg,
+        args: args,
+        target: target,
+        adopt: adopt,
+        result: result,
+        started: false,
+        threw: false,
+    )
 }
 
-pkg fn settle_step(mut vm: Vm, mut work: SettleWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn settle_step(
+    mut vm: Vm,
+    mut work: SettleWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     if !work.started {
         work.started = true
         let args = replace(mut work.args, list.new())
@@ -68,8 +99,11 @@ pkg fn settle_step(mut vm: Vm, mut work: SettleWork, reply: Option[u64]) -> Resu
     Ok(Complete(work.result))
 }
 
-pkg fn finally_step(mut vm: Vm, mut work: FinallyWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn finally_step(
+    mut vm: Vm,
+    mut work: FinallyWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let _ = reply
     if !work.started && is_callable(work.callback) {
         work.started = true

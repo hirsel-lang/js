@@ -1,3 +1,5 @@
+//! Register-based JavaScript bytecode instruction set and compiled function metadata.
+
 // Register-based bytecode ISA (flat List[u32], 1 word per instruction) + function metadata.
 //
 // Instruction encodings:

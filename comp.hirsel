@@ -1,3 +1,5 @@
+//! Register bytecode compiler translating parsed JS/TS ASTs to bytecode programs.
+
 // Register bytecode compiler (ast.Ast -> bc.CompiledProgram).
 //
 // Features:
@@ -58,8 +60,13 @@ scoped type Compiler {
     has_arguments_reference: bool
 }
 
-fn new_fn_comp(take name: String, is_async: bool, is_gen: bool, is_arrow: bool, class_id: u32) ->
-    FnCompiler {
+fn new_fn_comp(
+    take name: String,
+    is_async: bool,
+    is_gen: bool,
+    is_arrow: bool,
+    class_id: u32,
+) -> FnCompiler {
     FnCompiler(
         name: take name,
         param_count: 0u32,
@@ -90,16 +97,24 @@ fn cur_idx(c: Compiler) -> u64 {
 
 fn comp_err(c: Compiler, sp: val.Span, take msg: String) -> val.Diagnostic {
     let (line, col) = lex.line_col(c.tree.source, sp.start)
-    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg, span: sp, line: line,
-        col: col)
+    val.Diagnostic(
+        kind: string.from("SyntaxError"),
+        message: take msg,
+        span: sp,
+        line: line,
+        col: col,
+    )
 }
 
 fn alloc_reg(mut c: Compiler, sp: val.Span) -> Result[u32, val.Diagnostic] {
     let idx = cur_idx(c)
     let r = c.stack[idx].next_reg
     if r >= 250u32 {
-        return Error(comp_err(c, sp,
-            string.from("function register limit exceeded (too many locals/expressions)")))
+        return Error(comp_err(
+            c,
+            sp,
+            string.from("function register limit exceeded (too many locals/expressions)"),
+        ))
     }
     c.stack[idx].next_reg = r + 1u32
     if c.stack[idx].next_reg > c.stack[idx].max_regs {
@@ -227,21 +242,38 @@ fn local_in_scope(fc: FnCompiler, name: String) -> Option[u32] {
     None
 }
 
-fn declare_local(mut c: Compiler, take name: String, is_const: bool, sp: val.Span) -> Result[u32,
-    val.Diagnostic] {
+fn declare_local(
+    mut c: Compiler,
+    take name: String,
+    is_const: bool,
+    sp: val.Span,
+) -> Result[u32, val.Diagnostic] {
     let idx = cur_idx(c)
     if let Some(reg) = local_in_scope(c.stack[idx], name) {
         return Ok(reg)
     }
     let reg = alloc_reg(mut c, sp)?
     let depth = c.stack[idx].scope_depth
-    list.push(mut c.stack[idx].locals, Local(name: take name, reg: reg, depth: depth,
-        is_const: is_const, is_captured: false, tdz: false))
+    list.push(
+        mut c.stack[idx].locals,
+        Local(
+            name: take name,
+            reg: reg,
+            depth: depth,
+            is_const: is_const,
+            is_captured: false,
+            tdz: false,
+        ),
+    )
     Ok(reg)
 }
 
-fn predeclare_lexical(mut c: Compiler, name: String, is_const: bool, sp: val.Span) -> Result[(),
-    val.Diagnostic] {
+fn predeclare_lexical(
+    mut c: Compiler,
+    name: String,
+    is_const: bool,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     let idx = cur_idx(c)
     if local_in_scope(c.stack[idx], name) != None {
         let mut message = string.from("Duplicate lexical binding: ")
@@ -317,8 +349,14 @@ fn resolve_local_in(fc: FnCompiler, name: String) -> Option[(u64, u32, bool, boo
     None
 }
 
-fn add_upval_in(mut c: Compiler, fn_idx: u64, is_local: bool, index: u32, name: String,
-    tdz: bool) -> (u32, bool) {
+fn add_upval_in(
+    mut c: Compiler,
+    fn_idx: u64,
+    is_local: bool,
+    index: u32,
+    name: String,
+    tdz: bool,
+) -> (u32, bool) {
     let n = list.len(c.stack[fn_idx].upvals)
     let mut i: u64 = 0u64
     while i < n {
@@ -409,8 +447,12 @@ fn collect_pat_names(tree: ast.Ast, pid: u32, mut out: List[String]) {
     }
 }
 
-fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String], mut fns: List[
-    u32]) {
+fn collect_hoisted_vars(
+    tree: ast.Ast,
+    stmts: List[u32],
+    mut vars: List[String],
+    mut fns: List[u32],
+) {
     for sid in stmts {
         match tree.stmts[int.widen(sid)].kind {
             SVar(VVar, items) => for it in items {
@@ -566,10 +608,23 @@ fn empty_completion(tree: ast.Ast, sid: u32) -> bool {
 fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
     // Reserve proto 0 for top-level implicit async script
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
-    list.push(mut c.protos, bc.FnProto(name: string.from("<main>"), param_count: 0u32,
-        max_regs: 0u32, is_async: true, is_generator: false, is_arrow: false, code: list.new(),
-        spans: list.new(), consts: list.new(), upvals: list.new(), handlers: list.new(),
-        ics: list.new()))
+    list.push(
+        mut c.protos,
+        bc.FnProto(
+            name: string.from("<main>"),
+            param_count: 0u32,
+            max_regs: 0u32,
+            is_async: true,
+            is_generator: false,
+            is_arrow: false,
+            code: list.new(),
+            spans: list.new(),
+            consts: list.new(),
+            upvals: list.new(),
+            handlers: list.new(),
+            ics: list.new(),
+        ),
+    )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, 0u32))
     let top: List[u32] = clone(c.tree.body)
@@ -606,16 +661,24 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
 /// Stops compilation at the next node once the meter is exhausted.
 fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
     if val.compile_refused(c.meter) {
-        return Error(val.Diagnostic(kind: string.from("LimitError"),
-            message: string.from("compile budget exhausted"), span: val.Span(start: 0u32,
-            end: 0u32), line: 1u32, col: 1u32))
+        return Error(val.Diagnostic(
+            kind: string.from("LimitError"),
+            message: string.from("compile budget exhausted"),
+            span: val.Span(start: 0u32, end: 0u32),
+            line: 1u32,
+            col: 1u32,
+        ))
     }
     Ok(())
 }
 
 // ---- Entry Point ----
-pkg fn compile(source: String, tool_names: List[String], mut meter: val.CompileMeter,
-    max_depth: u32) -> Result[bc.CompiledProgram, val.Diagnostic] {
+pkg fn compile(
+    source: String,
+    tool_names: List[String],
+    mut meter: val.CompileMeter,
+    max_depth: u32,
+) -> Result[bc.CompiledProgram, val.Diagnostic] {
     let tree = parse.parse(source, mut meter, max_depth)?
     let mut has_arguments_reference = false
     for expr in tree.exprs {
@@ -626,21 +689,42 @@ pkg fn compile(source: String, tool_names: List[String], mut meter: val.CompileM
             }
         }
     }
-    let mut c = Compiler(meter: meter, tree: take tree, protos: list.new(), stack: list.new(),
-        next_class_id: 1u32, has_arguments_reference)
+    let mut c = Compiler(
+        meter: meter,
+        tree: take tree,
+        protos: list.new(),
+        stack: list.new(),
+        next_class_id: 1u32,
+        has_arguments_reference,
+    )
     let built = compile_main(mut c)
     meter = c.meter
     built?
     let Compiler(tree: take c_tree, protos: take c_protos, ..) = take c
     let ast.Ast(source: take src_bytes, ..) = take c_tree
-    Ok(bc.CompiledProgram(source: take src_bytes, protos: take c_protos,
-        tool_names: clone(tool_names)))
+    Ok(bc.CompiledProgram(
+        source: take src_bytes,
+        protos: take c_protos,
+        tool_names: clone(tool_names),
+    ))
 }
 
 fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
-    let FnCompiler(name: take fn_name, param_count: pc, max_regs: mr, is_async: ia,
-        is_generator: ig, is_arrow: iar, code: take cd, spans: take sps, consts: take ks,
-        upvals: take uvs, handlers: take hs, ics: take ics_l, ..) = take fc
+    let FnCompiler(
+        name: take fn_name,
+        param_count: pc,
+        max_regs: mr,
+        is_async: ia,
+        is_generator: ig,
+        is_arrow: iar,
+        code: take cd,
+        spans: take sps,
+        consts: take ks,
+        upvals: take uvs,
+        handlers: take hs,
+        ics: take ics_l,
+        ..,
+    ) = take fc
     bc.FnProto(
         name: take fn_name,
         param_count: pc,
@@ -665,14 +749,29 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         None => string.from("<anonymous>")
     }
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
-    list.push(mut c.protos, bc.FnProto(name: clone(fname), param_count: 0u32, max_regs: 0u32,
-        is_async: fdef.is_async, is_generator: fdef.is_generator, is_arrow: fdef.is_arrow,
-        code: list.new(), spans: list.new(), consts: list.new(), upvals: list.new(),
-        handlers: list.new(), ics: list.new()))
+    list.push(
+        mut c.protos,
+        bc.FnProto(
+            name: clone(fname),
+            param_count: 0u32,
+            max_regs: 0u32,
+            is_async: fdef.is_async,
+            is_generator: fdef.is_generator,
+            is_arrow: fdef.is_arrow,
+            code: list.new(),
+            spans: list.new(),
+            consts: list.new(),
+            upvals: list.new(),
+            handlers: list.new(),
+            ics: list.new(),
+        ),
+    )
     let parent_cid = c.stack[cur_idx(c)].class_id
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack,
-        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, parent_cid))
+    list.push(
+        mut c.stack,
+        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, parent_cid),
+    )
     // Allocate registers 0..param_count for incoming arguments
     let mut fixed_params: u32 = 0u32
     let mut param_regs: List[u32] = list.new()
@@ -823,10 +922,19 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         },
         SWhile(test, body) => compile_while_labeled(mut c, None, test, body, sp),
         SDoWhile(body, test) => compile_do_while_labeled(mut c, None, body, test, sp),
-        SFor(init, test, upd, body) => compile_for_labeled(mut c, None, take init, test, upd, body,
-            sp),
-        SForOf(is_await, vk, pat, rhs, body) => compile_for_of_labeled(mut c, None, is_await, vk,
-            pat, rhs, body, sp),
+        SFor(
+            init,
+            test,
+            upd,
+            body,
+        ) => compile_for_labeled(mut c, None, take init, test, upd, body, sp),
+        SForOf(
+            is_await,
+            vk,
+            pat,
+            rhs,
+            body,
+        ) => compile_for_of_labeled(mut c, None, is_await, vk, pat, rhs, body, sp),
         SForIn(vk, pat, rhs, body) => compile_for_in_labeled(mut c, None, vk, pat, rhs, body, sp),
         SSwitch(disc, cases) => compile_switch_labeled(mut c, None, disc, take cases, sp),
         SLabeled(lbl, inner) => {
@@ -835,12 +943,25 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
             match take ikind {
                 SWhile(t, b) => compile_while_labeled(mut c, Some(take lbl), t, b, isp),
                 SDoWhile(b, t) => compile_do_while_labeled(mut c, Some(take lbl), b, t, isp),
-                SFor(i, t, u, b) => compile_for_labeled(mut c, Some(take lbl), take i, t, u, b,
-                    isp),
-                SForOf(ia, vk, pt, r, b) => compile_for_of_labeled(mut c, Some(take lbl), ia, vk,
-                    pt, r, b, isp),
-                SForIn(vk, pt, r, b) => compile_for_in_labeled(mut c, Some(take lbl), vk, pt, r, b,
-                    isp),
+                SFor(
+                    i,
+                    t,
+                    u,
+                    b,
+                ) => compile_for_labeled(mut c, Some(take lbl), take i, t, u, b, isp),
+                SForOf(
+                    ia,
+                    vk,
+                    pt,
+                    r,
+                    b,
+                ) => compile_for_of_labeled(mut c, Some(take lbl), ia, vk, pt, r, b, isp),
+                SForIn(
+                    vk,
+                    pt,
+                    r,
+                    b,
+                ) => compile_for_in_labeled(mut c, Some(take lbl), vk, pt, r, b, isp),
                 SSwitch(d, cs) => compile_switch_labeled(mut c, Some(take lbl), d, take cs, isp),
                 _ => {
                     push_loop(mut c, Some(take lbl), None, true)
@@ -918,8 +1039,16 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                 },
                 None => 0xffffffffu32,
             }
-            list.push(mut c.stack[cur_idx(c)].handlers, bc.TryHandler(try_start: try_start,
-                try_end: try_end, catch_pc: catch_pc, finally_pc: fin_pc, exc_reg: exc_reg))
+            list.push(
+                mut c.stack[cur_idx(c)].handlers,
+                bc.TryHandler(
+                    try_start: try_start,
+                    try_end: try_end,
+                    catch_pc: catch_pc,
+                    finally_pc: fin_pc,
+                    exc_reg: exc_reg,
+                ),
+            )
             Ok(())
         },
     }
@@ -928,13 +1057,25 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
 fn push_loop(mut c: Compiler, take label: Option[String], cont_pc: Option[u32], is_switch: bool) {
     let idx = cur_idx(c)
     let depth = c.stack[idx].scope_depth
-    list.push(mut c.stack[idx].loops, LoopCtx(label: take label, scope_depth: depth,
-        continue_pc: cont_pc, break_patches: list.new(), continue_patches: list.new(),
-        is_switch: is_switch))
+    list.push(
+        mut c.stack[idx].loops,
+        LoopCtx(
+            label: take label,
+            scope_depth: depth,
+            continue_pc: cont_pc,
+            break_patches: list.new(),
+            continue_patches: list.new(),
+            is_switch: is_switch,
+        ),
+    )
 }
 
-fn find_loop(c: Compiler, lbl: Option[String], need_continue: bool, sp: val.Span) -> Result[u64,
-    val.Diagnostic] {
+fn find_loop(
+    c: Compiler,
+    lbl: Option[String],
+    need_continue: bool,
+    sp: val.Span,
+) -> Result[u64, val.Diagnostic] {
     let idx = cur_idx(c)
     let mut i = list.len(c.stack[idx].loops)
     while i > 0u64 {
@@ -950,11 +1091,15 @@ fn find_loop(c: Compiler, lbl: Option[String], need_continue: bool, sp: val.Span
             },
         }
     }
-    Error(comp_err(c, sp, if need_continue {
-        string.from("illegal continue statement")
-    } else {
-        string.from("illegal break statement")
-    }))
+    Error(comp_err(
+        c,
+        sp,
+        if need_continue {
+            string.from("illegal continue statement")
+        } else {
+            string.from("illegal break statement")
+        },
+    ))
 }
 
 fn pop_loop_patch_breaks(mut c: Compiler) {
@@ -970,8 +1115,13 @@ fn pop_loop_patch_breaks(mut c: Compiler) {
     }
 }
 
-fn compile_while_labeled(mut c: Compiler, take lbl: Option[String], test: u32, body: u32,
-    sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_while_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    test: u32,
+    body: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, Some(start_pc), false)
     let base = c.stack[cur_idx(c)].next_reg
@@ -987,8 +1137,13 @@ fn compile_while_labeled(mut c: Compiler, take lbl: Option[String], test: u32, b
     Ok(())
 }
 
-fn compile_do_while_labeled(mut c: Compiler, take lbl: Option[String], body: u32, test: u32,
-    sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_do_while_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    body: u32,
+    test: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, None, false)
     compile_stmt(mut c, body)?
@@ -1005,8 +1160,15 @@ fn compile_do_while_labeled(mut c: Compiler, take lbl: Option[String], body: u32
     Ok(())
 }
 
-fn compile_for_labeled(mut c: Compiler, take lbl: Option[String], take init: ast.ForInit,
-    test: Option[u32], upd: Option[u32], body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_for_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    take init: ast.ForInit,
+    test: Option[u32],
+    upd: Option[u32],
+    body: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
     let init_base = c.stack[cur_idx(c)].next_reg
     match take init {
@@ -1064,17 +1226,34 @@ fn compile_for_labeled(mut c: Compiler, take lbl: Option[String], take init: ast
     Ok(())
 }
 
-fn compile_for_of_labeled(mut c: Compiler, take lbl: Option[String], is_await: bool, vk: Option[
-    ast.VarKind], pat: u32, rhs: u32, body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_for_of_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    is_await: bool,
+    vk: Option[ast.VarKind],
+    pat: u32,
+    rhs: u32,
+    body: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
     let iter_r = alloc_reg(mut c, sp)?
     let val_r = alloc_regs(mut c, 2u32, sp)? // val_r = value, val_r+1 = done
     compile_expr_into(mut c, rhs, iter_r)?
-    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, iter_r, if is_await {
-        1u32
-    } else {
-        0u32
-    }), sp)
+    let _ = emit(
+        mut c,
+        bc.enc_abc(
+            bc.OP_ITER_INIT,
+            iter_r,
+            iter_r,
+            if is_await {
+                1u32
+            } else {
+                0u32
+            },
+        ),
+        sp,
+    )
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, Some(start_pc), false)
     let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
@@ -1101,8 +1280,15 @@ fn compile_for_of_labeled(mut c: Compiler, take lbl: Option[String], is_await: b
     Ok(())
 }
 
-fn compile_for_in_labeled(mut c: Compiler, take lbl: Option[String], vk: Option[ast.VarKind],
-    pat: u32, rhs: u32, body: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_for_in_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    vk: Option[ast.VarKind],
+    pat: u32,
+    rhs: u32,
+    body: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
     let keys_r = alloc_reg(mut c, sp)?
     let iter_r = alloc_reg(mut c, sp)?
@@ -1130,8 +1316,13 @@ fn compile_for_in_labeled(mut c: Compiler, take lbl: Option[String], vk: Option[
     Ok(())
 }
 
-fn compile_switch_labeled(mut c: Compiler, take lbl: Option[String], disc: u32, take cases: List[
-    ast.SwitchCase], sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_switch_labeled(
+    mut c: Compiler,
+    take lbl: Option[String],
+    disc: u32,
+    take cases: List[ast.SwitchCase],
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
     let disc_r = alloc_reg(mut c, sp)?
     compile_expr_into(mut c, disc, disc_r)?
@@ -1176,8 +1367,13 @@ fn compile_switch_labeled(mut c: Compiler, take lbl: Option[String], disc: u32, 
 }
 
 // ---- Pattern Binding ----
-fn bind_pattern(mut c: Compiler, pid: u32, src_reg: u32, is_const: bool, is_decl: bool) -> Result[
-    (), val.Diagnostic] {
+fn bind_pattern(
+    mut c: Compiler,
+    pid: u32,
+    src_reg: u32,
+    is_const: bool,
+    is_decl: bool,
+) -> Result[(), val.Diagnostic] {
     let pnode: ast.PatNode = clone(c.tree.pats[int.widen(pid)])
     let ast.PatNode(kind: take pkind, span: sp) = take pnode
     match take pkind {
@@ -1274,8 +1470,11 @@ fn bind_pattern(mut c: Compiler, pid: u32, src_reg: u32, is_const: bool, is_decl
     }
 }
 
-fn compile_prop_key_reg(mut c: Compiler, take key: ast.PropKey, sp: val.Span) -> Result[u32,
-    val.Diagnostic] {
+fn compile_prop_key_reg(
+    mut c: Compiler,
+    take key: ast.PropKey,
+    sp: val.Span,
+) -> Result[u32, val.Diagnostic] {
     let r = alloc_reg(mut c, sp)?
     match take key {
         KIdent(take s) => {
@@ -1300,8 +1499,13 @@ fn compile_prop_key_reg(mut c: Compiler, take key: ast.PropKey, sp: val.Span) ->
     Ok(r)
 }
 
-fn emit_get_prop_name(mut c: Compiler, dst: u32, obj: u32, name: String, sp: val.Span) -> Result[(),
-    val.Diagnostic] {
+fn emit_get_prop_name(
+    mut c: Compiler,
+    dst: u32,
+    obj: u32,
+    name: String,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     if let Some(ic) = add_ic(mut c, string.into_bytes(clone(name))) {
         let _ = emit(mut c, bc.enc_abc(bc.OP_GET_PROP, dst, obj, ic), sp)
     } else {
@@ -1314,8 +1518,13 @@ fn emit_get_prop_name(mut c: Compiler, dst: u32, obj: u32, name: String, sp: val
     Ok(())
 }
 
-fn emit_set_prop_name(mut c: Compiler, obj: u32, name: String, val_r: u32, sp: val.Span) -> Result[
-    (), val.Diagnostic] {
+fn emit_set_prop_name(
+    mut c: Compiler,
+    obj: u32,
+    name: String,
+    val_r: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     if let Some(ic) = add_ic(mut c, string.into_bytes(clone(name))) {
         let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROP, obj, val_r, ic), sp)
     } else {
@@ -1356,8 +1565,12 @@ fn emit_load_name(mut c: Compiler, name: String, dst: u32, sp: val.Span) {
     }
 }
 
-fn emit_store_name(mut c: Compiler, name: String, src: u32, sp: val.Span) -> Result[(),
-    val.Diagnostic] {
+fn emit_store_name(
+    mut c: Compiler,
+    name: String,
+    src: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     match resolve_binding(mut c, name) {
         BLocal(reg, is_const, tdz) => {
             if tdz {
@@ -1387,8 +1600,12 @@ fn emit_store_name(mut c: Compiler, name: String, src: u32, sp: val.Span) -> Res
     Ok(())
 }
 
-fn emit_store_lhs_expr(mut c: Compiler, lhs: u32, src: u32, sp: val.Span) -> Result[(),
-    val.Diagnostic] {
+fn emit_store_lhs_expr(
+    mut c: Compiler,
+    lhs: u32,
+    src: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     let base = c.stack[cur_idx(c)].next_reg
     let lkind: ast.ExprKind = clone(c.tree.exprs[int.widen(lhs)].kind)
     match take lkind {
@@ -1441,8 +1658,14 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     }
     let base = c.stack[cur_idx(c)].next_reg
     // Compile constructor proto (injecting instance field initializers at top of constructor!)
-    let ctor_pid = compile_class_ctor(mut c, cdef.name, ctor_fn, inst_fields, cdef.super_expr !=
-        None, sp)?
+    let ctor_pid = compile_class_ctor(
+        mut c,
+        cdef.name,
+        ctor_fn,
+        inst_fields,
+        cdef.super_expr != None,
+        sp,
+    )?
     let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, dst, ctor_pid), sp)
     // Create `.prototype` object on class constructor
     let proto_r = alloc_reg(mut c, sp)?
@@ -1504,18 +1727,37 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     Ok(())
 }
 
-fn compile_class_ctor(mut c: Compiler, name: Option[String], ctor_fn: Option[u32],
-    inst_fields: List[(ast.PropKey, Option[u32])], has_super: bool, sp: val.Span) -> Result[u32,
-    val.Diagnostic] {
+fn compile_class_ctor(
+    mut c: Compiler,
+    name: Option[String],
+    ctor_fn: Option[u32],
+    inst_fields: List[(ast.PropKey, Option[u32])],
+    has_super: bool,
+    sp: val.Span,
+) -> Result[u32, val.Diagnostic] {
     let pid: u32 = int.narrow(list.len(c.protos))
     let cname: String = match name {
         Some(s) => clone(s),
         None => string.from("<class>")
     }
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
-    list.push(mut c.protos, bc.FnProto(name: clone(cname), param_count: 0u32, max_regs: 0u32,
-        is_async: false, is_generator: false, is_arrow: false, code: list.new(), spans: list.new(),
-        consts: list.new(), upvals: list.new(), handlers: list.new(), ics: list.new()))
+    list.push(
+        mut c.protos,
+        bc.FnProto(
+            name: clone(cname),
+            param_count: 0u32,
+            max_regs: 0u32,
+            is_async: false,
+            is_generator: false,
+            is_arrow: false,
+            code: list.new(),
+            spans: list.new(),
+            consts: list.new(),
+            upvals: list.new(),
+            handlers: list.new(),
+            ics: list.new(),
+        ),
+    )
     let cid = c.stack[cur_idx(c)].class_id
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(mut c.stack, new_fn_comp(take cname, false, false, false, cid))
@@ -1662,16 +1904,27 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 1u32), sp)
         },
         EBool(b) => {
-            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, if b {
-                3u32
-            } else {
-                2u32
-            }), sp)
+            let _ = emit(
+                mut c,
+                bc.enc_abx(
+                    bc.OP_LOAD_SPEC,
+                    dst,
+                    if b {
+                        3u32
+                    } else {
+                        2u32
+                    },
+                ),
+                sp,
+            )
         },
         ENum(s) => {
             let f = parse_js_num_lit(s) ?=> |take e| comp_err(c, sp, take e)
-            if std.float.is_finite(f) && float.eq(float.trunc(f), f) && float.to_bits64(f) !=
-                val.NEG_ZERO_BITS && float.ge(f, -32768.0) && float.le(f, 32767.0) {
+            if std.float.is_finite(f)
+                && float.eq(float.trunc(f), f)
+                && float.to_bits64(f) != val.NEG_ZERO_BITS
+                && float.ge(f, -32768.0)
+                && float.le(f, 32767.0) {
                 if let Ok(n) = (float.to_int(f) : Result[i32, FloatError]) {
                     let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, dst, n), sp)
                     return Ok(())
@@ -1848,11 +2101,20 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
             }
             let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, one_r, 1i32), sp)
-            let _ = emit(mut c, bc.enc_abc(if is_inc {
-                bc.OP_ADD
-            } else {
-                bc.OP_SUB
-            }, cur_r, cur_r, one_r), sp)
+            let _ = emit(
+                mut c,
+                bc.enc_abc(
+                    if is_inc {
+                        bc.OP_ADD
+                    } else {
+                        bc.OP_SUB
+                    },
+                    cur_r,
+                    cur_r,
+                    one_r,
+                ),
+                sp,
+            )
             emit_store_lhs_expr(mut c, target, cur_r, sp)?
             if is_prefix {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
@@ -2029,8 +2291,11 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
             free_to(mut c, base)
         },
-        ECall(callee, args, optional) => compile_call(mut c, callee, take args, optional, false,
-            dst, sp)?,
+        ECall(
+            callee,
+            args,
+            optional,
+        ) => compile_call(mut c, callee, take args, optional, false, dst, sp)?,
         ENew(callee, args) => compile_call(mut c, callee, take args, false, true, dst, sp)?,
         EAwait(sub) => {
             compile_expr_into(mut c, sub, dst)?
@@ -2079,8 +2344,15 @@ fn has_spread(args: List[ast.CallArg]) -> bool {
     false
 }
 
-fn compile_call(mut c: Compiler, callee: u32, take args: List[ast.CallArg], optional: bool,
-    is_new: bool, dst: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+fn compile_call(
+    mut c: Compiler,
+    callee: u32,
+    take args: List[ast.CallArg],
+    optional: bool,
+    is_new: bool,
+    dst: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
     let base = c.stack[cur_idx(c)].next_reg
     let spread = has_spread(args)
     let callee_kind: ast.ExprKind = clone(c.tree.exprs[int.widen(callee)].kind)

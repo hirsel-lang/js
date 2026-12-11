@@ -9,8 +9,13 @@ pkg type StringFinishWork: send {
 
 fn finish_native_string(take raw: Bytes, mut reserved: u64) -> CallbackNext {
     reserved -= list.len(raw)
-    PublishString(
-        StringFinishWork(raw: take raw, at: 0, ascii: true, units: 0, hash: std.check.start()))
+    PublishString(StringFinishWork(
+        raw: take raw,
+        at: 0,
+        ascii: true,
+        units: 0,
+        hash: std.check.start(),
+    ))
 }
 
 fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[CallbackNext, u64] {
@@ -28,8 +33,13 @@ fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[Callback
             return Error(val.UNDEFINED)
         }
         let raw = replace(mut work.raw, list.new())
-        let id = str_js.alloc_measured(mut vm.h.strs, take raw, work.ascii, work.units,
-            std.check.finish(work.hash))
+        let id = str_js.alloc_measured(
+            mut vm.h.strs,
+            take raw,
+            work.ascii,
+            work.units,
+            std.check.finish(work.hash),
+        )
         return Ok(Complete(val.box_str(id)))
     }
     let first = work.at

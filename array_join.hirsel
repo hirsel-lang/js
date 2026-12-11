@@ -27,20 +27,34 @@ fn join_push(mut vm: Vm, mut work: JoinWork, array: u64, separator: u64) -> Resu
     }
     let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(array))].elems)
     work.reserved += bytes[JoinFrame]
-    list.push(mut work.stack, JoinFrame(array: array, separator: separator, width: width, index: 0,
-        needs_separator: false))
+    list.push(
+        mut work.stack,
+        JoinFrame(
+            array: array,
+            separator: separator,
+            width: width,
+            index: 0,
+            needs_separator: false,
+        ),
+    )
     Ok(())
 }
 
 fn start_join_work(mut vm: Vm, recv: u64, args: List[u64]) -> Result[JoinWork, u64] {
     let comma = val.box_str(intern_or_throw(mut vm, string.from(","))?)
     let separator = arg_or(args, 0)
-    let mut work = JoinWork(phase: if separator == val.UNDEFINED {
-        JoinRead
-    } else {
-        JoinSeparator
-    }, stack: list.new(), convert: coerce_start(separator, true), out: list.new(),
-        default_separator: comma, reserved: 0)
+    let mut work = JoinWork(
+        phase: if separator == val.UNDEFINED {
+            JoinRead
+        } else {
+            JoinSeparator
+        },
+        stack: list.new(),
+        convert: coerce_start(separator, true),
+        out: list.new(),
+        default_separator: comma,
+        reserved: 0,
+    )
     join_push(mut vm, mut work, recv, comma)?
     Ok(take work)
 }

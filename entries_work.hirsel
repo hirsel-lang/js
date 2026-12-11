@@ -26,8 +26,11 @@ pkg type EntriesWork: send {
 }
 
 pkg fn uses_entries_work(bid: u32) -> bool {
-    bid == B_OBJ_FROM_ENTRIES || bid == B_MAP_CTOR || bid == B_OBJ_GROUP_BY || bid ==
-        B_MAP_GROUP_BY || puts_set_items(bid)
+    bid == B_OBJ_FROM_ENTRIES
+        || bid == B_MAP_CTOR
+        || bid == B_OBJ_GROUP_BY
+        || bid == B_MAP_GROUP_BY
+        || puts_set_items(bid)
 }
 
 fn puts_set_items(bid: u32) -> bool {
@@ -46,8 +49,12 @@ fn groups(bid: u32) -> bool {
     bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
 }
 
-pkg fn start_entries_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[EntriesWork,
-    u64] {
+pkg fn start_entries_work(
+    mut vm: Vm,
+    bid: u32,
+    recv: u64,
+    args: List[u64],
+) -> Result[EntriesWork, u64] {
     let source = arg_or(args, 0)
     let callback = arg_or(args, 1)
     if groups(bid) && !is_callable(callback) {
@@ -60,19 +67,23 @@ pkg fn start_entries_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> R
     let items: List[u64] = if set_op {
         let a: u64 = int.widen(val.unbox_handle(recv))
         let b: u64 = int.widen(val.unbox_handle(source))
-        admit_bulk(mut vm, list.len(vm.h.sets[a].entries) + if bid == B_SET_UNION {
-            list.len(vm.h.sets[b].entries)
-        } else {
-            0
-        })?
+        admit_bulk(
+            mut vm,
+            list.len(vm.h.sets[a].entries)
+                + if bid == B_SET_UNION {
+                    list.len(vm.h.sets[b].entries)
+                } else {
+                    0
+                },
+        )?
         let mut keys: List[u64] = list.new()
         set_keys(vm, a, mut keys)
         if bid == B_SET_UNION {
             set_keys(vm, b, mut keys)
         }
         take keys
-    } else if (bid == B_MAP_CTOR || bid == B_SET_CTOR) && (source == val.UNDEFINED || source ==
-        val.NULL) {
+    } else if (bid == B_MAP_CTOR || bid == B_SET_CTOR)
+        && (source == val.UNDEFINED || source == val.NULL) {
         list.new()
     } else {
         collect_iterable(mut vm, source)?
@@ -97,16 +108,31 @@ pkg fn start_entries_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> R
             Error(take e) => return Err_range(mut vm, take e),
         }
     }
-    Ok(EntriesWork(bid: bid, items: take items, index: 0, key: val.UNDEFINED, value: val.UNDEFINED,
-        convert: coerce_start(val.UNDEFINED, true), callback: callback, other: if set_op {
-        source
-    } else {
-        val.UNDEFINED
-    }, out: out, phase: EntryKey, reserved: reserved))
+    Ok(EntriesWork(
+        bid: bid,
+        items: take items,
+        index: 0,
+        key: val.UNDEFINED,
+        value: val.UNDEFINED,
+        convert: coerce_start(val.UNDEFINED, true),
+        callback: callback,
+        other: if set_op {
+            source
+        } else {
+            val.UNDEFINED
+        },
+        out: out,
+        phase: EntryKey,
+        reserved: reserved,
+    ))
 }
 
-fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> Result[CallbackNext,
-    u64] {
+fn entry_read(
+    mut vm: Vm,
+    mut work: EntriesWork,
+    slot: i32,
+    got: EntryPhase,
+) -> Result[CallbackNext, u64] {
     let item = work.items[work.index]
     match read_elem(mut vm, item, val.box_i32(slot))? {
         Value(v) => entries_step(mut vm, mut work, Some(v), got),
@@ -117,14 +143,19 @@ fn entry_read(mut vm: Vm, mut work: EntriesWork, slot: i32, got: EntryPhase) -> 
     }
 }
 
-fn entry_store(mut vm: Vm, mut work: EntriesWork, key: u64, value: u64) -> Result[CallbackNext,
-    u64] {
+fn entry_store(
+    mut vm: Vm,
+    mut work: EntriesWork,
+    key: u64,
+    value: u64,
+) -> Result[CallbackNext, u64] {
     if val.is_kind(work.out, val.KIND_MAP) {
         coll_put(mut vm, true, int.widen(val.unbox_handle(work.out)), coll_key(key), value)?
     } else {
         let pk = to_prop_key(mut vm, key)?
-        if let Error(take e) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.out), pk, value,
-            true) {
+        if let Error(
+            take e,
+        ) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.out), pk, value, true) {
             return Err_range(mut vm, take e)
         }
     }
@@ -176,14 +207,21 @@ fn alloc_bucket(mut vm: Vm) -> Result[u64, u64] {
     }
 }
 
-pkg fn entries_next(mut vm: Vm, mut work: EntriesWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn entries_next(
+    mut vm: Vm,
+    mut work: EntriesWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let phase = work.phase
     entries_step(mut vm, mut work, reply, phase)
 }
 
-fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: EntryPhase) -> Result[
-    CallbackNext, u64] {
+fn entries_step(
+    mut vm: Vm,
+    mut work: EntriesWork,
+    reply: Option[u64],
+    phase: EntryPhase,
+) -> Result[CallbackNext, u64] {
     match phase {
         EntryKeyGot => {
             work.key = option.unwrap(reply)
@@ -224,8 +262,12 @@ fn entries_step(mut vm: Vm, mut work: EntriesWork, reply: Option[u64], phase: En
     if puts_set_items(work.bid) {
         let item = work.items[work.index]
         if work.bid == B_SET_INTERSECT || work.bid == B_SET_DIFF {
-            let held = match coll_find(mut vm, false, int.widen(val.unbox_handle(work.other)),
-                item)? {
+            let held = match coll_find(
+                mut vm,
+                false,
+                int.widen(val.unbox_handle(work.other)),
+                item,
+            )? {
                 Some(_) => true,
                 None => false,
             }
@@ -268,8 +310,11 @@ pkg type SpreadWork: send {
     key: u32
 }
 
-pkg fn spread_step(mut vm: Vm, mut work: SpreadWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn spread_step(
+    mut vm: Vm,
+    mut work: SpreadWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     if let Some(value) = reply {
         spread_store(mut vm, work, work.key, value)?
     }
@@ -296,8 +341,9 @@ pkg fn spread_step(mut vm: Vm, mut work: SpreadWork, reply: Option[u64]) -> Resu
 }
 
 fn spread_store(mut vm: Vm, work: SpreadWork, key: u32, value: u64) -> Result[(), u64] {
-    if let Error(take e) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.target), key, value,
-        true) {
+    if let Error(
+        take e,
+    ) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.target), key, value, true) {
         return Err_range(mut vm, take e)
     }
     Ok(())

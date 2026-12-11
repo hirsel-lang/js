@@ -1,3 +1,5 @@
+//! Pure-Hirsel arbitrary-precision signed BigInt arithmetic for JavaScript.
+
 // Arbitrary-precision signed BigInt in pure Hirsel (base 2^32 limbs, little-endian).
 // Supports exact 64-bit IDs at the tool boundary plus full JS BigInt arithmetic & bitwise ops.
 pkg type BigInt: codec + send {
@@ -50,11 +52,13 @@ pkg fn from_i64(n: i64) -> BigInt {
         return BigInt(neg: true, limbs: take ls)
     }
     let is_neg = n < 0i64
-    let mag: u64 = int.narrow(if is_neg {
-        -n
-    } else {
-        n
-    })
+    let mag: u64 = int.narrow(
+        if is_neg {
+            -n
+        } else {
+            n
+        },
+    )
     let BigInt(limbs: take ls, ..) = from_u64(mag)
     BigInt(neg: is_neg, limbs: take ls)
 }
@@ -401,11 +405,14 @@ fn twos_words(a: BigInt, len: u64) -> (List[u32], u32) {
     if !a.neg {
         let mut i: u64 = 0u64
         while i < len {
-            list.push(mut out, if i < list.len(a.limbs) {
-                a.limbs[i]
-            } else {
-                0u32
-            })
+            list.push(
+                mut out,
+                if i < list.len(a.limbs) {
+                    a.limbs[i]
+                } else {
+                    0u32
+                },
+            )
             i += 1u64
         }
         return (take out, 0u32)

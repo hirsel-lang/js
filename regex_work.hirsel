@@ -26,32 +26,57 @@ pkg type RegexWork: send {
 }
 
 fn uses_regex_work(bid: u32, args: List[u64]) -> bool {
-    bid == B_RE_TEST || bid == B_RE_EXEC || bid == B_STR_MATCH || bid == B_STR_MATCH_ALL || bid ==
-        B_STR_SEARCH || (bid == B_STR_SPLIT && val.is_kind(arg_or(args, 0), val.KIND_REGEX))
+    bid == B_RE_TEST
+        || bid == B_RE_EXEC
+        || bid == B_STR_MATCH
+        || bid == B_STR_MATCH_ALL
+        || bid == B_STR_SEARCH
+        || (bid == B_STR_SPLIT && val.is_kind(arg_or(args, 0), val.KIND_REGEX))
 }
 
 fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
     let direct = bid == B_RE_EXEC || bid == B_RE_TEST
     let arg = arg_or(args, 0)
-    RegexWork(bid: bid, input: if direct {
-        val.UNDEFINED
-    } else {
-        recv
-    }, regex: if direct {
-        recv
-    } else {
-        arg
-    }, convert: coerce_start(arg, true), phase: if !direct && val.is_kind(arg, val.KIND_REGEX) {
-        RegexText
-    } else {
-        RegexConvert
-    }, text: string.new(), search: 0, split: 0, current: None, group: 0, captures: list.new(),
-        out: list.new(), repeated: false, update_index: false, reserved: 0, match_reservation: 0)
+    RegexWork(
+        bid: bid,
+        input: if direct {
+            val.UNDEFINED
+        } else {
+            recv
+        },
+        regex: if direct {
+            recv
+        } else {
+            arg
+        },
+        convert: coerce_start(arg, true),
+        phase: if !direct && val.is_kind(arg, val.KIND_REGEX) {
+            RegexText
+        } else {
+            RegexConvert
+        },
+        text: string.new(),
+        search: 0,
+        split: 0,
+        current: None,
+        group: 0,
+        captures: list.new(),
+        out: list.new(),
+        repeated: false,
+        update_index: false,
+        reserved: 0,
+        match_reservation: 0,
+    )
 }
 
 // The inner option is the match; the outer option signals admission this slice.
-fn regex_leaf(mut vm: Vm, rid: u64, text: String, at: u64, mut reserved: u64) -> Result[Option[
-    Option[re_js.ExecResult]], u64] {
+fn regex_leaf(
+    mut vm: Vm,
+    rid: u64,
+    text: String,
+    at: u64,
+    mut reserved: u64,
+) -> Result[Option[Option[re_js.ExecResult]], u64] {
     let size = string.byte_len(text)
     if at > size {
         return Ok(Some(None))
@@ -60,8 +85,8 @@ fn regex_leaf(mut vm: Vm, rid: u64, text: String, at: u64, mut reserved: u64) ->
     if !admit_native_leaf(mut vm, allowance)? {
         return Ok(None)
     }
-    let capture_bytes = re_js.capture_slots(vm.h.regexes[rid].compiled) * (bytes[Option[
-        re_js.MatchSpan]] + 2 * bytes[u64])
+    let capture_bytes = re_js.capture_slots(vm.h.regexes[rid].compiled)
+        * (bytes[Option[re_js.MatchSpan]] + 2 * bytes[u64])
     let scratch = re_js.match_scratch(vm.h.regexes[rid].compiled, allowance)
     if let Error(_) = heap.charge(mut vm.h, capture_bytes + scratch) {
         return Error(val.UNDEFINED)
@@ -278,8 +303,10 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             if work.update_index {
                 work.search = int.widen(vm.h.regexes[rid].last_index)
             }
-            work.repeated = work.bid == B_STR_MATCH_ALL || work.bid == B_STR_SPLIT || (work.bid ==
-                B_STR_MATCH && flags.global)
+            work
+                .repeated = work.bid == B_STR_MATCH_ALL
+                || work.bid == B_STR_SPLIT
+                || (work.bid == B_STR_MATCH && flags.global)
             work.phase = RegexSearch
         },
         RegexSearch => {

@@ -106,8 +106,15 @@ pkg fn coll_of(vm: Vm, is_map: bool, id: u64) -> View[heap.JsCollection] in vm {
     }
 }
 
-fn coll_probe(vm: Vm, c: heap.JsCollection, slots: List[u32], key: u64, h: u64, from: u64,
-    limit: u64) -> (Option[u64], u64) {
+fn coll_probe(
+    vm: Vm,
+    c: heap.JsCollection,
+    slots: List[u32],
+    key: u64,
+    h: u64,
+    from: u64,
+    limit: u64,
+) -> (Option[u64], u64) {
     let cap = list.len(slots)
     let mut points = from
     if cap == 0 {
@@ -137,8 +144,14 @@ fn coll_probe(vm: Vm, c: heap.JsCollection, slots: List[u32], key: u64, h: u64, 
     }
 }
 
-fn coll_lookup(vm: Vm, c: heap.JsCollection, key: u64, h: u64, from: u64, limit: u64) -> (Option[
-    u64], u64) {
+fn coll_lookup(
+    vm: Vm,
+    c: heap.JsCollection,
+    key: u64,
+    h: u64,
+    from: u64,
+    limit: u64,
+) -> (Option[u64], u64) {
     let (found, points) = coll_probe(vm, c, c.slots, key, h, from, limit)
     if let Some(_) = found {
         return (found, points)
@@ -153,8 +166,10 @@ fn coll_lookup(vm: Vm, c: heap.JsCollection, key: u64, h: u64, from: u64, limit:
 pkg fn coll_find(mut vm: Vm, is_map: bool, id: u64, key: u64) -> Result[Option[u64], u64] {
     let (h, hashing) = coll_hash(vm, key)
     let limit = coll_allowance(vm)
-    let (found, points) = coll_lookup(vm, coll_of(vm, is_map, id), key, h, COLL_OP_POINTS + hashing,
-        limit)
+    let (
+        found,
+        points,
+    ) = coll_lookup(vm, coll_of(vm, is_map, id), key, h, COLL_OP_POINTS + hashing, limit)
     admit_bulk(mut vm, coll_steps(points))?
     Ok(found)
 }
@@ -197,8 +212,15 @@ pkg type CollPut: send {
     place: u64
 }
 
-fn coll_free_slot(slots: List[u32], fresh: bool, cap: u64, h: u64, taken: List[u64], from: u64,
-    limit: u64) -> (u64, u64) {
+fn coll_free_slot(
+    slots: List[u32],
+    fresh: bool,
+    cap: u64,
+    h: u64,
+    taken: List[u64],
+    from: u64,
+    limit: u64,
+) -> (u64, u64) {
     let mask = cap - 1
     let mut i = h & mask
     let mut points = from
@@ -214,11 +236,24 @@ fn coll_free_slot(slots: List[u32], fresh: bool, cap: u64, h: u64, taken: List[u
     }
 }
 
-fn coll_plan(vm: Vm, c: heap.JsCollection, key: u64, h: u64, from: u64, limit: u64) -> (CollPut,
-    u64) {
+fn coll_plan(
+    vm: Vm,
+    c: heap.JsCollection,
+    key: u64,
+    h: u64,
+    from: u64,
+    limit: u64,
+) -> (CollPut, u64) {
     let (found, looked) = coll_lookup(vm, c, key, h, from, limit)
-    let mut plan = CollPut(found: found, hash: h, grow: 0, moved: list.new(), moved_to: list.new(),
-        migrated: c.migrated, place: 0)
+    let mut plan = CollPut(
+        found: found,
+        hash: h,
+        grow: 0,
+        moved: list.new(),
+        moved_to: list.new(),
+        migrated: c.migrated,
+        place: 0,
+    )
     if let Some(_) = found {
         return (take plan, looked)
     }
@@ -245,8 +280,10 @@ fn coll_plan(vm: Vm, c: heap.JsCollection, key: u64, h: u64, from: u64, limit: u
         budget -= 1
         points += COLL_MOVE_POINTS
         if e.present {
-            let (slot, after) = coll_free_slot(c.slots, fresh, slots, e.hash, plan.moved_to, points,
-                limit)
+            let (
+                slot,
+                after,
+            ) = coll_free_slot(c.slots, fresh, slots, e.hash, plan.moved_to, points, limit)
             points = after
             list.push(mut plan.moved, cursor)
             list.push(mut plan.moved_to, slot)
@@ -263,8 +300,10 @@ fn coll_plan(vm: Vm, c: heap.JsCollection, key: u64, h: u64, from: u64, limit: u
 pkg fn coll_plan_put(mut vm: Vm, is_map: bool, id: u64, key: u64) -> Result[CollPut, u64] {
     let (h, hashing) = coll_hash(vm, key)
     let limit = coll_allowance(vm)
-    let (plan, points) = coll_plan(vm, coll_of(vm, is_map, id), key, h, COLL_OP_POINTS + hashing,
-        limit)
+    let (
+        plan,
+        points,
+    ) = coll_plan(vm, coll_of(vm, is_map, id), key, h, COLL_OP_POINTS + hashing, limit)
     admit_bulk(mut vm, coll_steps(points))?
     Ok(take plan)
 }
@@ -298,8 +337,14 @@ fn coll_apply(mut c: heap.JsCollection, plan: CollPut, key: u64, value: u64) -> 
 
 /// Carries out an admitted plan: a Map entry that holds the key takes `value`, and otherwise a new
 /// entry joins the end of the order. New entry and index bytes are charged before they exist.
-pkg fn coll_commit_put(mut vm: Vm, is_map: bool, id: u64, take plan: CollPut, key: u64,
-    value: u64) -> Result[(), u64] {
+pkg fn coll_commit_put(
+    mut vm: Vm,
+    is_map: bool,
+    id: u64,
+    take plan: CollPut,
+    key: u64,
+    value: u64,
+) -> Result[(), u64] {
     if let Some(at) = plan.found {
         if is_map {
             heap.gc_shade(mut vm.h, value)
@@ -339,36 +384,49 @@ pkg fn coll_key(k: u64) -> u64 {
 /// Map get, set, has and delete, and Set add, has and delete.
 pkg fn collection_keyed(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
     let is_map = bid == B_MAP_GET || bid == B_MAP_SET || bid == B_MAP_HAS || bid == B_MAP_DELETE
-    if !val.is_kind(recv, if is_map {
-        val.KIND_MAP
-    } else {
-        val.KIND_SET
-    }) {
+    if !val.is_kind(
+        recv,
+        if is_map {
+            val.KIND_MAP
+        } else {
+            val.KIND_SET
+        },
+    ) {
         return Err_type(mut vm, string.from("collection method called on incompatible receiver"))
     }
     let id: u64 = int.widen(val.unbox_handle(recv))
     let key = arg_or(args, 0)
     if bid == B_MAP_SET || bid == B_SET_ADD {
-        coll_put(mut vm, is_map, id, coll_key(key), if is_map {
-            arg_or(args, 1)
-        } else {
-            val.TRUE
-        })?
+        coll_put(
+            mut vm,
+            is_map,
+            id,
+            coll_key(key),
+            if is_map {
+                arg_or(args, 1)
+            } else {
+                val.TRUE
+            },
+        )?
         return Ok(recv)
     }
     if bid == B_MAP_DELETE || bid == B_SET_DELETE {
         return Ok(val.box_bool(coll_delete(mut vm, is_map, id, key)?))
     }
     match coll_get(mut vm, is_map, id, key)? {
-        Some(value) => Ok(if bid == B_MAP_GET {
-            value
-        } else {
-            val.TRUE
-        }),
-        None => Ok(if bid == B_MAP_GET {
-            val.UNDEFINED
-        } else {
-            val.FALSE
-        }),
+        Some(value) => Ok(
+            if bid == B_MAP_GET {
+                value
+            } else {
+                val.TRUE
+            },
+        ),
+        None => Ok(
+            if bid == B_MAP_GET {
+                val.UNDEFINED
+            } else {
+                val.FALSE
+            },
+        ),
     }
 }

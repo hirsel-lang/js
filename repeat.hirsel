@@ -9,8 +9,15 @@ pkg type RepeatWork: send {
 }
 
 fn start_repeat_work(source: u64, args: List[u64]) -> RepeatWork {
-    RepeatWork(source: source, convert: coerce_start(arg_or(args, 0), false), setup: false,
-        output: list.new(), offset: 0, copies: 0, reserved: 0)
+    RepeatWork(
+        source: source,
+        convert: coerce_start(arg_or(args, 0), false),
+        setup: false,
+        output: list.new(),
+        offset: 0,
+        copies: 0,
+        reserved: 0,
+    )
 }
 
 fn repeat_step(mut vm: Vm, mut work: RepeatWork, reply: Option[u64]) -> Result[CallbackNext, u64] {

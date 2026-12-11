@@ -7,8 +7,11 @@ pkg type CollectionScan: send {
 }
 
 fn uses_collection_scan(bid: u32) -> bool {
-    bid == B_MAP_KEYS || bid == B_MAP_VALUES || bid == B_MAP_ENTRIES || bid == B_SET_VALUES ||
-        bid == B_SET_ENTRIES
+    bid == B_MAP_KEYS
+        || bid == B_MAP_VALUES
+        || bid == B_MAP_ENTRIES
+        || bid == B_SET_VALUES
+        || bid == B_SET_ENTRIES
 }
 
 fn start_collection_scan(mut vm: Vm, bid: u32, recv: u64) -> Result[CollectionScan, u64] {
@@ -58,11 +61,15 @@ fn collection_scan_step(mut vm: Vm, mut work: CollectionScan) -> Result[Callback
         item.key
     }
     let out = if bid == B_MAP_ENTRIES || bid == B_SET_ENTRIES {
-        from_pair(mut vm, item.key, if is_map {
-            item.value
-        } else {
-            item.key
-        })?
+        from_pair(
+            mut vm,
+            item.key,
+            if is_map {
+                item.value
+            } else {
+                item.key
+            },
+        )?
     } else {
         value
     }

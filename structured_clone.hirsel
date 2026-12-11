@@ -25,8 +25,13 @@ pkg type CloneWork: send {
 }
 
 fn start_clone_work(args: List[u64]) -> CloneWork {
-    CloneWork(stage: Visit(arg_or(args, 0)), seen: map.new(), pairs: list.new(), stack: list.new(),
-        reserved: 0)
+    CloneWork(
+        stage: Visit(arg_or(args, 0)),
+        seen: map.new(),
+        pairs: list.new(),
+        stack: list.new(),
+        reserved: 0,
+    )
 }
 
 // A clone under construction is reachable from its pair entry. Each frame also holds its
@@ -105,8 +110,14 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
                 heap.gc_shade(mut vm.h, value)
                 list.push(mut vm.h.arrs[id].elems, value)
             } else {
-                coll_commit_put(mut vm, false, id, option.unwrap(replace(mut plan, None)), value,
-                    val.TRUE)?
+                coll_commit_put(
+                    mut vm,
+                    false,
+                    id,
+                    option.unwrap(replace(mut plan, None)),
+                    value,
+                    val.TRUE,
+                )?
             }
         },
         Property(key) => {
@@ -190,16 +201,31 @@ fn clone_open(mut vm: Vm, mut work: CloneWork, source: u64) -> Result[CallbackNe
     }
     remember_clone(mut vm, mut work, source, target)?
     reserve_clone(mut vm, mut work, bytes[CloneFrame])?
-    list.push(mut work.stack, CloneFrame(source: source, target: target, shape: shape, index: 0,
-        aux_index: 0, edge: NoEdge, members: heap.object_members(), member_bytes: 0))
+    list.push(
+        mut work.stack,
+        CloneFrame(
+            source: source,
+            target: target,
+            shape: shape,
+            index: 0,
+            aux_index: 0,
+            edge: NoEdge,
+            members: heap.object_members(),
+            member_bytes: 0,
+        ),
+    )
     work.stage = Walk
     Ok(Continue)
 }
 
 fn clone_close(mut vm: Vm, mut work: CloneWork) -> Result[CallbackNext, u64] {
     let frame = option.unwrap(list.pop(mut work.stack))
-    let CloneFrame(target: target, members: take members, member_bytes: member_bytes, ..) =
-        take frame
+    let CloneFrame(
+        target: target,
+        members: take members,
+        member_bytes: member_bytes,
+        ..,
+    ) = take frame
     if val.is_kind(target, val.KIND_OBJ) {
         heap.object_members_finish(mut vm.h, val.unbox_handle(target), take members)
     }

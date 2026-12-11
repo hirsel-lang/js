@@ -54,8 +54,11 @@ fn render_frame(vm: Vm, mark: heap.FrameSite) -> Option[js.CellFrame] {
     if mark.pc == 0 || mark.pc > list.len(proto.spans) {
         return None
     }
-    Some(js.CellFrame(function: clone(proto.name),
-        site: js.cell_site(vm.prog.source, proto.spans[mark.pc - 1]), is_async: proto.is_async))
+    Some(js.CellFrame(
+        function: clone(proto.name),
+        site: js.cell_site(vm.prog.source, proto.spans[mark.pc - 1]),
+        is_async: proto.is_async,
+    ))
 }
 
 fn use_rejection(mut vm: Vm, pid: u32, value: u64) {
@@ -83,8 +86,9 @@ fn queue_tool(mut vm: Vm, take name: String, args: List[u64]) -> Result[u64, u64
     } else {
         match encode_wire(mut vm, args[0], vm.cell_limits.wire_bytes) {
             Ok(take encoded) => take encoded,
-            Error(UnsupportedValue) => return Err_type(mut vm,
-                string.from("tool argument is not plain JSON")),
+            Error(
+                UnsupportedValue,
+            ) => return Err_type(mut vm, string.from("tool argument is not plain JSON")),
             Error(SizeLimit) => {
                 vm.stop = Some(js.limit_error(Wire))
                 return Error(val.UNDEFINED)
@@ -107,8 +111,15 @@ fn queue_tool(mut vm: Vm, take name: String, args: List[u64]) -> Result[u64, u64
     vm.next_call_id += 1
     heap.gc_shade(mut vm.h, heap.promise_value(prom))
     map.insert(mut vm.pending_calls, id, PendingHostCall(prom: prom, name: clone(name), span: span))
-    list.push(mut vm.outbound_calls, js.Intent(id: id, name: take name, args_json: take raw,
-        site: js.cell_site(vm.prog.source, span)))
+    list.push(
+        mut vm.outbound_calls,
+        js.Intent(
+            id: id,
+            name: take name,
+            args_json: take raw,
+            site: js.cell_site(vm.prog.source, span),
+        ),
+    )
     Ok(val.box_obj(val.KIND_PROMISE, prom))
 }
 
@@ -150,13 +161,18 @@ fn console_text(mut vm: Vm, value: u64, left: u64) -> Result[(String, bool), u64
 
 fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64, u64] {
     let n = list.len(vm.logs)
-    let fixed = 22 + string.byte_len(level) + (if n > 0 {
-        1u64
-    } else {
-        0u64
-    })
-    if vm.truncation.logs || n >= int.widen(vm.cell_limits.log_count) || vm.logs_encoded_bytes +
-        fixed > vm.cell_limits.log_bytes {
+    let fixed = 22
+        + string.byte_len(level)
+        + (
+            if n > 0 {
+                1u64
+            } else {
+                0u64
+            }
+        )
+    if vm.truncation.logs
+        || n >= int.widen(vm.cell_limits.log_count)
+        || vm.logs_encoded_bytes + fixed > vm.cell_limits.log_bytes {
         vm.truncation.logs = true
         return Ok(val.UNDEFINED)
     }
@@ -206,9 +222,13 @@ pkg fn usage(vm: Vm) -> js.CellUsage {
         Some(outcome) => outcome.usage.result_bytes,
         None => 0,
     }
-    js.CellUsage(steps: vm.cell_limits.steps - vm.fuel, peak_bytes: vm.h.heap_peak,
-        result_bytes: result_size, log_bytes: vm.logs_text_bytes,
-        calls: int.narrow(vm.issued_before - 1))
+    js.CellUsage(
+        steps: vm.cell_limits.steps - vm.fuel,
+        peak_bytes: vm.h.heap_peak,
+        result_bytes: result_size,
+        log_bytes: vm.logs_text_bytes,
+        calls: int.narrow(vm.issued_before - 1),
+    )
 }
 
 pkg fn cap_diagnostic(mut error: js.CellError, limit: u64) -> bool {
@@ -244,8 +264,11 @@ pkg fn cap_diagnostic(mut error: js.CellError, limit: u64) -> bool {
     clipped
 }
 
-fn finish(mut vm: Vm, take value: Option[Bytes], take failure: Option[js.CellError]) ->
-    js.CellStep {
+fn finish(
+    mut vm: Vm,
+    take value: Option[Bytes],
+    take failure: Option[js.CellError],
+) -> js.CellStep {
     let mut truncation = vm.truncation
     let error = match take failure {
         Some(take cause) => {
@@ -260,8 +283,13 @@ fn finish(mut vm: Vm, take value: Option[Bytes], take failure: Option[js.CellErr
     if let Some(data) = view value {
         used.result_bytes = list.len(data)
     }
-    let outcome = js.CellOutcome(value_json: take value, logs: clone(vm.logs), error: take error,
-        usage: used, truncation: truncation)
+    let outcome = js.CellOutcome(
+        value_json: take value,
+        logs: clone(vm.logs),
+        error: take error,
+        usage: used,
+        truncation: truncation,
+    )
     vm.done = Some(clone(outcome))
     Finished(take outcome)
 }
@@ -315,8 +343,12 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
                 let failure = option.unwrap(meter_error(vm))
                 return finish_error(mut vm, take failure)
             },
-            Error(UnsupportedValue) => return finish_error(mut vm,
-                js.cell_error(Serialization, "TypeError", "Code Mode result is not plain JSON")),
+            Error(
+                UnsupportedValue,
+            ) => return finish_error(
+                mut vm,
+                js.cell_error(Serialization, "TypeError", "Code Mode result is not plain JSON"),
+            ),
         }
     }
     if state == heap.PROM_REJECTED {
@@ -341,8 +373,12 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
     finish_error(mut vm, js.cell_error(Unresolved, "Error", "Code Mode promise has no producer"))
 }
 
-pkg fn deliver(mut vm: Vm, id: u64, take reply: js.CellReply, now_ms: u64) -> Result[(),
-    js.ProtocolFault] {
+pkg fn deliver(
+    mut vm: Vm,
+    id: u64,
+    take reply: js.CellReply,
+    now_ms: u64,
+) -> Result[(), js.ProtocolFault] {
     if let Some(_) = view vm.done {
         return Error(Finished)
     }

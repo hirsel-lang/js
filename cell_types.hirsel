@@ -1,3 +1,5 @@
+//! Public JavaScript/TypeScript VM facade and Code Mode cell wire types.
+
 // Code Mode wire types. The program and VM handles are defined by the facade.
 pub type CellLimits: codec + send {
     steps: u64,
@@ -142,13 +144,25 @@ pkg fn cell_site(source: Bytes, span: val.Span) -> CellSite {
             column += 1
         }
     }
-    CellSite(file: string.from("codemode.ts"), line: line, column: column, start_byte: span.start,
-        end_byte: span.end)
+    CellSite(
+        file: string.from("codemode.ts"),
+        line: line,
+        column: column,
+        start_byte: span.start,
+        end_byte: span.end,
+    )
 }
 
 pkg fn cell_error(kind: ErrorKind, name: String, message: String) -> CellError {
-    CellError(kind: kind, name: clone(name), message: clone(message), site: None, stack: list.new(),
-        limit: None, child: None)
+    CellError(
+        kind: kind,
+        name: clone(name),
+        message: clone(message),
+        site: None,
+        stack: list.new(),
+        limit: None,
+        child: None,
+    )
 }
 
 pkg fn limit_error(limit: LimitKind) -> CellError {

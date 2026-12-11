@@ -14,11 +14,20 @@ pkg type FlatWork: send {
 
 fn start_flat_work(recv: u64, args: List[u64]) -> FlatWork {
     let depth = arg_or(args, 0)
-    FlatWork(recv: recv, convert: Some(coerce_start(if depth == val.UNDEFINED {
-        val.box_i32(1)
-    } else {
-        depth
-    }, false)), stack: list.new(), out: list.new(), reserved: 0)
+    FlatWork(
+        recv: recv,
+        convert: Some(coerce_start(
+            if depth == val.UNDEFINED {
+                val.box_i32(1)
+            } else {
+                depth
+            },
+            false,
+        )),
+        stack: list.new(),
+        out: list.new(),
+        reserved: 0,
+    )
 }
 
 fn flat_push(mut vm: Vm, mut work: FlatWork, array: u64, depth: i32) -> Result[(), u64] {

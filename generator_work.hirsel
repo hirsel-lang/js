@@ -44,8 +44,11 @@ fn gen_is_completed(vm: Vm, gid: u32) -> bool {
     vm.h.gens[int.widen(gid)].state == heap.GEN_COMPLETED
 }
 
-pkg fn gen_step(mut vm: Vm, mut work: GenStepWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn gen_step(
+    mut vm: Vm,
+    mut work: GenStepWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let (value, done) = if !work.started {
         work.started = true
         if !gen_is_completed(vm, work.gid) {
@@ -95,16 +98,26 @@ pkg fn iterable_slot(bid: u32) -> Option[u64] {
     if bid == B_FN_APPLY {
         return Some(1)
     }
-    if bid == B_OBJ_FROM_ENTRIES || bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY || bid ==
-        B_MAP_CTOR || bid == B_SET_CTOR || bid == B_PROM_ALL || bid == B_PROM_ALL_SETTLED || bid ==
-        B_PROM_RACE || bid == B_PROM_ANY || bid == B_U8_CTOR {
+    if bid == B_OBJ_FROM_ENTRIES
+        || bid == B_OBJ_GROUP_BY
+        || bid == B_MAP_GROUP_BY
+        || bid == B_MAP_CTOR
+        || bid == B_SET_CTOR
+        || bid == B_PROM_ALL
+        || bid == B_PROM_ALL_SETTLED
+        || bid == B_PROM_RACE
+        || bid == B_PROM_ANY
+        || bid == B_U8_CTOR {
         return Some(0)
     }
     None
 }
 
-pkg fn collect_step(mut vm: Vm, mut work: CollectWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn collect_step(
+    mut vm: Vm,
+    mut work: CollectWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     if work.finishing {
         return Ok(Complete(option.unwrap(reply)))
     }

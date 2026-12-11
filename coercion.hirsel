@@ -12,8 +12,13 @@ pkg type CoerceWork: send {
 }
 
 fn coerce_start(value: u64, string_hint: bool) -> CoerceWork {
-    CoerceWork(value: value, string_hint: string_hint, default_hint: false, method: 0,
-        phase: CoerceLookup)
+    CoerceWork(
+        value: value,
+        string_hint: string_hint,
+        default_hint: false,
+        method: 0,
+        phase: CoerceLookup,
+    )
 }
 
 /// The preferred type a conversion site passes to ToPrimitive (ECMA-262 §7.1.1), or the
@@ -53,12 +58,21 @@ pkg type OpCoercionWork: send {
 fn start_primitive_op(op: u32, destination: u64, left: u64, right: u64) -> OpCoercionWork {
     let mut convert = coerce_start(left, op == bc.OP_IN)
     convert.default_hint = op == bc.OP_ADD
-    OpCoercionWork(op: op, destination: destination, left: left, right: right, have_left: false,
-        convert: convert)
+    OpCoercionWork(
+        op: op,
+        destination: destination,
+        left: left,
+        right: right,
+        have_left: false,
+        convert: convert,
+    )
 }
 
-fn primitive_op_step(mut vm: Vm, mut work: OpCoercionWork, reply: Option[u64]) -> Result[
-    CallbackNext, u64] {
+fn primitive_op_step(
+    mut vm: Vm,
+    mut work: OpCoercionWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let op = work.op
     match coerce_step(mut vm, mut work.convert, reply)? {
         Complete(value) => {
@@ -93,13 +107,19 @@ fn converts_on_driver(vm: Vm, value: u64) -> bool {
         return false
     }
     let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
-    kind == heap.SUB_PLAIN || (kind == heap.SUB_ERROR && (error_part_converts(vm, value, "name") ||
-        error_part_converts(vm, value, "message")))
+    kind == heap.SUB_PLAIN
+        || (
+            kind == heap.SUB_ERROR
+                && (
+                    error_part_converts(vm, value, "name")
+                        || error_part_converts(vm, value, "message")
+                )
+        )
 }
 
 fn is_error(vm: Vm, value: u64) -> bool {
-    val.is_kind(value, val.KIND_OBJ) && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind ==
-        heap.SUB_ERROR
+    val.is_kind(value, val.KIND_OBJ)
+        && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind == heap.SUB_ERROR
 }
 
 /// An error's `name` or `message` value, own or inherited.
@@ -151,8 +171,11 @@ fn start_error_text(mut vm: Vm, error: u64) -> Result[ErrorTextWork, u64] {
     Ok(ErrorTextWork(name: name, message: message, named: false, convert: coerce_start(name, true)))
 }
 
-fn error_text_step(mut vm: Vm, mut work: ErrorTextWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+fn error_text_step(
+    mut vm: Vm,
+    mut work: ErrorTextWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
         Complete(value) => value,
         take pending => return Ok(take pending),
@@ -271,15 +294,26 @@ pkg type KeyedWork: send {
 }
 
 fn start_keyed(op: KeyedOp, target: u64, key: u64, value: u64, scratch: u64) -> KeyedWork {
-    KeyedWork(op: op, target: target, key: key, value: value, scratch: scratch, phase: KeyedKey,
-        convert: coerce_start(key, true))
+    KeyedWork(
+        op: op,
+        target: target,
+        key: key,
+        value: value,
+        scratch: scratch,
+        phase: KeyedKey,
+        convert: coerce_start(key, true),
+    )
 }
 
 /// Whether a store to `target` converts its value with ToNumber for some key: a typed array
 /// element, an array `length`, a RegExp `lastIndex`.
 fn store_converts_value(vm: Vm, target: u64, value: u64) -> bool {
-    converts_on_driver(vm, value) && (val.is_kind(target, val.KIND_BYTES) || val.is_kind(target,
-        val.KIND_REGEX) || val.is_kind(target, val.KIND_ARR))
+    converts_on_driver(vm, value)
+        && (
+            val.is_kind(target, val.KIND_BYTES)
+                || val.is_kind(target, val.KIND_REGEX)
+                || val.is_kind(target, val.KIND_ARR)
+        )
 }
 
 fn keyed_converts_value(vm: Vm, work: KeyedWork, key: u32) -> bool {

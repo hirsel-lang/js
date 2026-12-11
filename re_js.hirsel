@@ -1,3 +1,5 @@
+//! Hybrid JavaScript RegExp engine combining linear NFA and backtracking execution.
+
 // Hybrid JS RegExp engine:
 // 1. Linear patterns (no lookarounds, no backreferences) compile straight to Hirsel's regex.
 // 2. Patterns with lookarounds (?=...), (?!...), (?<=...), (?<!...) or backreferences (\1..\9)
@@ -12,8 +14,14 @@ pkg type Flags: send {
 }
 
 pkg fn parse_flags(s: String) -> Result[Flags, String] {
-    let mut f = Flags(global: false, ignore_case: false, multiline: false, dot_all: false,
-        sticky: false, unicode: false)
+    let mut f = Flags(
+        global: false,
+        ignore_case: false,
+        multiline: false,
+        dot_all: false,
+        sticky: false,
+        unicode: false,
+    )
     for b in string.as_bytes(s) {
         match b {
             b'g' => if f.global {
@@ -47,8 +55,9 @@ pkg fn parse_flags(s: String) -> Result[Flags, String] {
                 f.unicode = true
             },
             b'd' => (), // indices flag ignored cleanly
-            b'v' => return Error(
-                string.from("regex flag 'v' (unicodeSets) is not supported; use 'u'")),
+            b'v' => return Error(string.from(
+                "regex flag 'v' (unicodeSets) is not supported; use 'u'",
+            )),
             _ => return Error(string.from("invalid regex flag")),
         }
     }
@@ -102,9 +111,22 @@ pkg opaque type Compiled: send =
 
 /// A pattern with no program: what the slot of a freed regular expression holds.
 pkg fn vacant() -> Compiled {
-    Backtrack(BtProg(nodes: list.new(), root: 0u32, num_groups: 0u32, flags: Flags(global: false,
-        ignore_case: false, multiline: false, dot_all: false, sticky: false, unicode: false)),
-        string.new())
+    Backtrack(
+        BtProg(
+            nodes: list.new(),
+            root: 0u32,
+            num_groups: 0u32,
+            flags: Flags(
+                global: false,
+                ignore_case: false,
+                multiline: false,
+                dot_all: false,
+                sticky: false,
+                unicode: false,
+            ),
+        ),
+        string.new(),
+    )
 }
 
 pkg fn flags_of(c: Compiled) -> Flags {
@@ -132,8 +154,10 @@ pkg fn match_allowance(c: Compiled, input_bytes: u64, at: u64) -> u64 {
 pkg fn match_scratch(c: Compiled, allowance: u64) -> u64 {
     match c {
         Linear(_, _, _, _) => 0,
-        Backtrack(_, _) => allowance * (bytes[Option[MatchSpan]] + bytes[u64] + bytes[List[Option[
-            MatchSpan]]]),
+        Backtrack(
+            _,
+            _,
+        ) => allowance * (bytes[Option[MatchSpan]] + bytes[u64] + bytes[List[Option[MatchSpan]]]),
     }
 }
 
@@ -362,8 +386,9 @@ fn bt_parse_class(mut p: BtParser) -> Result[u32, String] {
         }
         first = false
         let c = bt_read_class_char(mut p)?
-        if bt_peek(p) == Some(b'-') && p.pos + 1u64 < list.len(p.src) && p.src[p.pos + 1u64] !=
-            b']' {
+        if bt_peek(p) == Some(b'-')
+            && p.pos + 1u64 < list.len(p.src)
+            && p.src[p.pos + 1u64] != b']' {
             p.pos += 1u64
             let hi = bt_read_class_char(mut p)?
             list.push(mut ranges, CharRange(lo: c, hi: hi))
@@ -386,15 +411,17 @@ fn bt_read_class_char(mut p: BtParser) -> Result[u8, String] {
         return Error(string.from("trailing backslash in regex"))
     }
     p.pos += 1u64
-    Ok(match e {
-        b'n' => b'\n',
-        b'r' => b'\r',
-        b't' => b'\t',
-        b'f' => 12u8,
-        b'v' => 11u8,
-        b'0' => 0u8,
-        other => other,
-    })
+    Ok(
+        match e {
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'f' => 12u8,
+            b'v' => 11u8,
+            b'0' => 0u8,
+            other => other,
+        },
+    )
 }
 
 fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
@@ -485,29 +512,31 @@ fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
                 return Error(string.from("trailing backslash"))
             }
             p.pos += 1u64
-            Ok(match e {
-                b'd' => bt_add(mut p, Digit(false)),
-                b'D' => bt_add(mut p, Digit(true)),
-                b'w' => bt_add(mut p, Word(false)),
-                b'W' => bt_add(mut p, Word(true)),
-                b's' => bt_add(mut p, Space(false)),
-                b'S' => bt_add(mut p, Space(true)),
-                b'b' => bt_add(mut p, WordBound(false)),
-                b'B' => bt_add(mut p, WordBound(true)),
-                b'n' => bt_add(mut p, Lit(b'\n')),
-                b'r' => bt_add(mut p, Lit(b'\r')),
-                b't' => bt_add(mut p, Lit(b'\t')),
-                b'1' => bt_add(mut p, BackRef(1u32)),
-                b'2' => bt_add(mut p, BackRef(2u32)),
-                b'3' => bt_add(mut p, BackRef(3u32)),
-                b'4' => bt_add(mut p, BackRef(4u32)),
-                b'5' => bt_add(mut p, BackRef(5u32)),
-                b'6' => bt_add(mut p, BackRef(6u32)),
-                b'7' => bt_add(mut p, BackRef(7u32)),
-                b'8' => bt_add(mut p, BackRef(8u32)),
-                b'9' => bt_add(mut p, BackRef(9u32)),
-                other => bt_add(mut p, Lit(other)),
-            })
+            Ok(
+                match e {
+                    b'd' => bt_add(mut p, Digit(false)),
+                    b'D' => bt_add(mut p, Digit(true)),
+                    b'w' => bt_add(mut p, Word(false)),
+                    b'W' => bt_add(mut p, Word(true)),
+                    b's' => bt_add(mut p, Space(false)),
+                    b'S' => bt_add(mut p, Space(true)),
+                    b'b' => bt_add(mut p, WordBound(false)),
+                    b'B' => bt_add(mut p, WordBound(true)),
+                    b'n' => bt_add(mut p, Lit(b'\n')),
+                    b'r' => bt_add(mut p, Lit(b'\r')),
+                    b't' => bt_add(mut p, Lit(b'\t')),
+                    b'1' => bt_add(mut p, BackRef(1u32)),
+                    b'2' => bt_add(mut p, BackRef(2u32)),
+                    b'3' => bt_add(mut p, BackRef(3u32)),
+                    b'4' => bt_add(mut p, BackRef(4u32)),
+                    b'5' => bt_add(mut p, BackRef(5u32)),
+                    b'6' => bt_add(mut p, BackRef(6u32)),
+                    b'7' => bt_add(mut p, BackRef(7u32)),
+                    b'8' => bt_add(mut p, BackRef(8u32)),
+                    b'9' => bt_add(mut p, BackRef(9u32)),
+                    other => bt_add(mut p, Lit(other)),
+                },
+            )
         },
         other => {
             p.pos += 1u64
@@ -526,15 +555,21 @@ pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
         },
         Error(Syntax(se)) => {
             // Fall back to fuel-charged backtracker for lookarounds & backreferences!
-            let mut p = BtParser(src: clone(string.as_bytes(pat)), pos: 0u64, nodes: list.new(),
-                groups: 0u32)
+            let mut p = BtParser(
+                src: clone(string.as_bytes(pat)),
+                pos: 0u64,
+                nodes: list.new(),
+                groups: 0u32,
+            )
             let root = bt_parse_alt(mut p, 0u32)?
             if p.pos != list.len(p.src) {
                 return Error(string.from("unexpected token in regex"))
             }
             let BtParser(nodes: take bt_nodes, groups: bt_groups, ..) = take p
-            Ok(Backtrack(BtProg(nodes: take bt_nodes, root: root, num_groups: bt_groups, flags: f),
-                clone(pat)))
+            Ok(Backtrack(
+                BtProg(nodes: take bt_nodes, root: root, num_groups: bt_groups, flags: f),
+                clone(pat),
+            ))
         },
         Error(TooBig(_)) => Error(string.from("regular expression too large")),
     }
@@ -565,8 +600,15 @@ fn spend_match(mut fuel: u64, amount: u64) -> Result[(), String] {
 }
 
 // Fuel-charged bounded backtracking matcher.
-fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: List[Option[
-    MatchSpan]], mut fuel: u64, depth: u32) -> Result[Option[u64], String] {
+fn bt_match_node(
+    prog: BtProg,
+    node_id: u32,
+    text: Bytes,
+    pos: u64,
+    mut caps: List[Option[MatchSpan]],
+    mut fuel: u64,
+    depth: u32,
+) -> Result[Option[u64], String] {
     spend_match(mut fuel, 1)?
     if depth > 96u32 {
         return Error(string.from("RegExp recursion limit exceeded"))
@@ -704,8 +746,9 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
         Alt(l, r) => {
             spend_match(mut fuel, list.len(caps))?
             let saved: List[Option[MatchSpan]] = clone(caps)
-            if let Some(end) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth +
-                1u32)? {
+            if let Some(
+                end,
+            ) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth + 1u32)? {
                 return Ok(Some(end))
             }
             caps = take saved
@@ -714,8 +757,9 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
         Group(gid, child) => {
             spend_match(mut fuel, list.len(caps))?
             let saved: List[Option[MatchSpan]] = clone(caps)
-            if let Some(end) = bt_match_node(prog, child, text, pos, mut caps, mut fuel, depth +
-                1u32)? {
+            if let Some(
+                end,
+            ) = bt_match_node(prog, child, text, pos, mut caps, mut fuel, depth + 1u32)? {
                 let gidx: u64 = int.widen(gid)
                 if gid > 0u32 && gidx < list.len(caps) {
                     caps[gidx] = Some(MatchSpan(start: pos, end: end))
@@ -759,8 +803,15 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
         LookAhead(positive, child) => {
             spend_match(mut fuel, list.len(caps))?
             let mut sub_caps: List[Option[MatchSpan]] = clone(caps)
-            let matched = match bt_match_node(prog, child, text, pos, mut sub_caps, mut fuel,
-                depth + 1u32)? {
+            let matched = match bt_match_node(
+                prog,
+                child,
+                text,
+                pos,
+                mut sub_caps,
+                mut fuel,
+                depth + 1u32,
+            )? {
                 Some(_) => true,
                 None => false,
             }
@@ -781,8 +832,9 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
                 spend_match(mut fuel, list.len(caps))?
                 let mut sub_caps: List[Option[MatchSpan]] = clone(caps)
                 let su: u64 = int.narrow(s)
-                if let Some(end) = bt_match_node(prog, child, text, su, mut sub_caps, mut fuel,
-                    depth + 1u32)? {
+                if let Some(
+                    end,
+                ) = bt_match_node(prog, child, text, su, mut sub_caps, mut fuel, depth + 1u32)? {
                     if end == pos {
                         matched = true
                         if positive {
@@ -803,8 +855,16 @@ fn bt_match_node(prog: BtProg, node_id: u32, text: Bytes, pos: u64, mut caps: Li
 }
 
 // Sequence matcher with full backtracking over Repeat and Alt items!
-fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64, mut caps: List[
-    Option[MatchSpan]], mut fuel: u64, depth: u32) -> Result[Option[u64], String] {
+fn bt_match_seq(
+    prog: BtProg,
+    items: List[u32],
+    idx: u64,
+    text: Bytes,
+    pos: u64,
+    mut caps: List[Option[MatchSpan]],
+    mut fuel: u64,
+    depth: u32,
+) -> Result[Option[u64], String] {
     spend_match(mut fuel, 1)?
     if depth > 96u32 {
         return Error(string.from("RegExp recursion limit exceeded"))
@@ -854,8 +914,18 @@ fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64,
                     let (p_try, c_try) = view positions[k]
                     spend_match(mut fuel, list.len(c_try))?
                     let mut next_caps: List[Option[MatchSpan]] = clone(c_try)
-                    if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, p_try,
-                        mut next_caps, mut fuel, depth + 1u32)? {
+                    if let Some(
+                        end,
+                    ) = bt_match_seq(
+                        prog,
+                        items,
+                        idx + 1u64,
+                        text,
+                        p_try,
+                        mut next_caps,
+                        mut fuel,
+                        depth + 1u32,
+                    )? {
                         caps = take next_caps
                         return Ok(Some(end))
                     }
@@ -867,8 +937,18 @@ fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64,
                     let (p_try, c_try) = view positions[k]
                     spend_match(mut fuel, list.len(c_try))?
                     let mut next_caps: List[Option[MatchSpan]] = clone(c_try)
-                    if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, p_try,
-                        mut next_caps, mut fuel, depth + 1u32)? {
+                    if let Some(
+                        end,
+                    ) = bt_match_seq(
+                        prog,
+                        items,
+                        idx + 1u64,
+                        text,
+                        p_try,
+                        mut next_caps,
+                        mut fuel,
+                        depth + 1u32,
+                    )? {
                         caps = take next_caps
                         return Ok(Some(end))
                     }
@@ -880,24 +960,45 @@ fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64,
         Alt(l, r) => {
             spend_match(mut fuel, list.len(caps))?
             let saved: List[Option[MatchSpan]] = clone(caps)
-            if let Some(mid) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth +
-                1u32)? {
-                if let Some(end) = bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps,
-                    mut fuel, depth + 1u32)? {
+            if let Some(
+                mid,
+            ) = bt_match_node(prog, l, text, pos, mut caps, mut fuel, depth + 1u32)? {
+                if let Some(
+                    end,
+                ) = bt_match_seq(
+                    prog,
+                    items,
+                    idx + 1u64,
+                    text,
+                    mid,
+                    mut caps,
+                    mut fuel,
+                    depth + 1u32,
+                )? {
                     return Ok(Some(end))
                 }
             }
             caps = take saved
-            if let Some(mid) = bt_match_node(prog, r, text, pos, mut caps, mut fuel, depth +
-                1u32)? {
-                return bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps, mut fuel, depth +
-                    1u32)
+            if let Some(
+                mid,
+            ) = bt_match_node(prog, r, text, pos, mut caps, mut fuel, depth + 1u32)? {
+                return bt_match_seq(
+                    prog,
+                    items,
+                    idx + 1u64,
+                    text,
+                    mid,
+                    mut caps,
+                    mut fuel,
+                    depth + 1u32,
+                )
             }
             Ok(None)
         },
         _ => {
-            if let Some(mid) = bt_match_node(prog, item_id, text, pos, mut caps, mut fuel, depth +
-                1u32)? {
+            if let Some(
+                mid,
+            ) = bt_match_node(prog, item_id, text, pos, mut caps, mut fuel, depth + 1u32)? {
                 bt_match_seq(prog, items, idx + 1u64, text, mid, mut caps, mut fuel, depth + 1u32)
             } else {
                 Ok(None)
@@ -906,8 +1007,12 @@ fn bt_match_seq(prog: BtProg, items: List[u32], idx: u64, text: Bytes, pos: u64,
     }
 }
 
-pkg fn exec(mut c: Compiled, text: String, start_byte: u64, mut fuel: u64) -> Result[Option[
-    ExecResult], String] {
+pkg fn exec(
+    mut c: Compiled,
+    text: String,
+    start_byte: u64,
+    mut fuel: u64,
+) -> Result[Option[ExecResult], String] {
     let raw = string.as_bytes(text)
     let n = list.len(raw)
     if start_byte > n {
@@ -950,18 +1055,22 @@ pkg fn exec(mut c: Compiled, text: String, start_byte: u64, mut fuel: u64) -> Re
                 spend_match(mut fuel, cap_len)?
                 let mut caps: List[Option[MatchSpan]] = list.with_capacity(cap_len)
                 list.fill(mut caps, cap_len, None)
-                if let Some(end) = bt_match_node(prog, prog.root, raw, p, mut caps, mut fuel,
-                    0u32)? {
+                if let Some(
+                    end,
+                ) = bt_match_node(prog, prog.root, raw, p, mut caps, mut fuel, 0u32)? {
                     spend_match(mut fuel, cap_len)?
-                    let mut gs: List[Option[MatchSpan]] = list.with_capacity(
-                        int.widen(prog.num_groups))
+                    let mut gs: List[
+                        Option[MatchSpan],
+                    ] = list.with_capacity(int.widen(prog.num_groups))
                     let mut i: u64 = 1u64
                     while i < list.len(caps) {
                         list.push(mut gs, caps[i])
                         i += 1u64
                     }
-                    return Ok(
-                        Some(ExecResult(full: MatchSpan(start: p, end: end), groups: take gs)))
+                    return Ok(Some(ExecResult(
+                        full: MatchSpan(start: p, end: end),
+                        groups: take gs,
+                    )))
                 }
                 p += 1u64
             }

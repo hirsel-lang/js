@@ -7,8 +7,12 @@ pkg type ResizeWork: send {
     returns_array: bool
 }
 
-fn array_resize(mut vm: Vm, receiver: u64, key: u32, value: u64) -> Result[Option[ResizeWork],
-    u64] {
+fn array_resize(
+    mut vm: Vm,
+    receiver: u64,
+    key: u32,
+    value: u64,
+) -> Result[Option[ResizeWork], u64] {
     if !val.is_kind(receiver, val.KIND_ARR) || heap.key_is_sym(key) {
         return Ok(None)
     }
@@ -26,16 +30,27 @@ fn array_resize(mut vm: Vm, receiver: u64, key: u32, value: u64) -> Result[Optio
     Ok(None)
 }
 
-fn prepare_resize(mut vm: Vm, receiver: u64, size: u64, index: Option[u64], value: u64) -> Result[
-    ResizeWork, u64] {
+fn prepare_resize(
+    mut vm: Vm,
+    receiver: u64,
+    size: u64,
+    index: Option[u64],
+    value: u64,
+) -> Result[ResizeWork, u64] {
     let aid: u64 = int.widen(val.unbox_handle(receiver))
     let before = list.len(vm.h.arrs[aid].elems)
     let unfilled = int.saturating_sub(size, before) * bytes[u64]
     if let Error(_) = heap.charge(mut vm.h, unfilled) {
         return Error(val.UNDEFINED)
     }
-    Ok(ResizeWork(receiver: receiver, size: size, index: index, value: value, unfilled: unfilled,
-        returns_array: false))
+    Ok(ResizeWork(
+        receiver: receiver,
+        size: size,
+        index: index,
+        value: value,
+        unfilled: unfilled,
+        returns_array: false,
+    ))
 }
 
 fn start_array_length(mut vm: Vm, number: f64) -> Result[ResizeWork, u64] {
@@ -68,9 +83,11 @@ fn resize_step(mut vm: Vm, mut work: ResizeWork) -> Result[CallbackNext, u64] {
         list.truncate(mut vm.h.arrs[id].elems, work.size)
         vm.h.heap_bytes -= (current - work.size) * bytes[u64]
     }
-    Ok(Complete(if work.returns_array {
-        work.receiver
-    } else {
-        val.UNDEFINED
-    }))
+    Ok(Complete(
+        if work.returns_array {
+            work.receiver
+        } else {
+            val.UNDEFINED
+        },
+    ))
 }

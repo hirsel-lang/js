@@ -25,18 +25,35 @@ pkg fn start_sort_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         return Err_type(mut vm, string.from("sort comparator is not a function"))
     }
     let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-    let reserved = size * (if size > 1 {
-        2
-    } else {
-        1
-    }) * bytes[u64]
+    let reserved = size
+        * (
+            if size > 1 {
+                2
+            } else {
+                1
+            }
+        )
+        * bytes[u64]
     if let Error(_) = heap.charge(mut vm.h, reserved) {
         return Error(val.UNDEFINED)
     }
-    Ok(SortWork(recv: recv, callback: callback, to_sorted: bid == B_ARR_TO_SORTED, size: size,
-        input: list.new(), output: list.new(), width: 1, left: 0, mid: order.min(1, size),
-        right: order.min(1, size), end: order.min(2, size), convert: None, left_text: None,
-        right_text: None, reserved: reserved))
+    Ok(SortWork(
+        recv: recv,
+        callback: callback,
+        to_sorted: bid == B_ARR_TO_SORTED,
+        size: size,
+        input: list.new(),
+        output: list.new(),
+        width: 1,
+        left: 0,
+        mid: order.min(1, size),
+        right: order.min(1, size),
+        end: order.min(2, size),
+        convert: None,
+        left_text: None,
+        right_text: None,
+        reserved: reserved,
+    ))
 }
 
 fn sort_emit(mut work: SortWork, left: bool) {
@@ -78,8 +95,8 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     }
     if let Some(right) = work.right_text {
         let left = option.unwrap(work.left_text)
-        let width = list.len(str_js.raw_bytes(vm.h.strs, left)) + list.len(
-            str_js.raw_bytes(vm.h.strs, right))
+        let width = list.len(str_js.raw_bytes(vm.h.strs, left))
+            + list.len(str_js.raw_bytes(vm.h.strs, right))
         if !admit_native_leaf(mut vm, width)? {
             return Ok(Continue)
         }

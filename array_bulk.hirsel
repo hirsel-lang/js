@@ -10,9 +10,17 @@ pkg type BulkArrayWork: send {
 }
 
 fn uses_bulk_array(bid: u32) -> bool {
-    bid == B_ARR_FILL || bid == B_ARR_REVERSE || bid == B_ARR_TO_REVERSED || bid == B_ARR_SLICE ||
-        bid == B_ARR_WITH || bid == B_ARR_INDEX_OF || bid == B_ARR_LAST_INDEX_OF || bid ==
-        B_ARR_INCLUDES || bid == B_ARR_KEYS || bid == B_ARR_VALUES || bid == B_ARR_ENTRIES
+    bid == B_ARR_FILL
+        || bid == B_ARR_REVERSE
+        || bid == B_ARR_TO_REVERSED
+        || bid == B_ARR_SLICE
+        || bid == B_ARR_WITH
+        || bid == B_ARR_INDEX_OF
+        || bid == B_ARR_LAST_INDEX_OF
+        || bid == B_ARR_INCLUDES
+        || bid == B_ARR_KEYS
+        || bid == B_ARR_VALUES
+        || bid == B_ARR_ENTRIES
 }
 
 fn is_array_search(bid: u32) -> bool {
@@ -49,8 +57,13 @@ fn array_clamp(index: i64, size: i64) -> i64 {
     }
 }
 
-pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64], size: u64) -> Result[
-    BulkArrayWork, u64] {
+pkg fn start_bulk_array(
+    mut vm: Vm,
+    bid: u32,
+    recv: u64,
+    args: List[u64],
+    size: u64,
+) -> Result[BulkArrayWork, u64] {
     let len: i64 = int.narrow(size)
     let mut cursor: i64 = 0
     let mut end = len
@@ -94,11 +107,27 @@ pkg fn start_bulk_array(mut vm: Vm, bid: u32, recv: u64, args: List[u64], size: 
             return Err_range(mut vm, string.from("Invalid index"))
         }
         value = arg_or(args, 1)
-        return Ok(BulkArrayWork(recv: recv, value: value, bid: bid, cursor: 0, end: len,
-            size: int.narrow(at), out: list.new(), reserved: 0))
+        return Ok(BulkArrayWork(
+            recv: recv,
+            value: value,
+            bid: bid,
+            cursor: 0,
+            end: len,
+            size: int.narrow(at),
+            out: list.new(),
+            reserved: 0,
+        ))
     }
-    Ok(BulkArrayWork(recv: recv, value: value, bid: bid, cursor: cursor, end: end, size: size,
-        out: list.new(), reserved: 0))
+    Ok(BulkArrayWork(
+        recv: recv,
+        value: value,
+        bid: bid,
+        cursor: cursor,
+        end: end,
+        size: size,
+        out: list.new(),
+        reserved: 0,
+    ))
 }
 
 fn bulk_append(mut vm: Vm, mut work: BulkArrayWork, value: u64) -> Result[CallbackNext, u64] {
@@ -182,18 +211,22 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         return Ok(Continue)
     }
     if bid == B_ARR_INCLUDES {
-        return Ok(if same_value_zero(vm, value, work.value) {
-            Complete(val.TRUE)
-        } else {
-            Continue
-        })
+        return Ok(
+            if same_value_zero(vm, value, work.value) {
+                Complete(val.TRUE)
+            } else {
+                Continue
+            },
+        )
     }
     if bid == B_ARR_INDEX_OF || descending {
-        return Ok(if present && value != val.HOLE && strict_eq(vm, value, work.value) {
-            Complete(array_index(at))
-        } else {
-            Continue
-        })
+        return Ok(
+            if present && value != val.HOLE && strict_eq(vm, value, work.value) {
+                Complete(array_index(at))
+            } else {
+                Continue
+            },
+        )
     }
     let item = if bid == B_ARR_TO_REVERSED {
         vm.h.arrs[aid].elems[work.size - 1 - at]

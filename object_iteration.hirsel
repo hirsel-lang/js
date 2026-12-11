@@ -28,8 +28,16 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     } else {
         0
     }
-    ObjectWork(bid: bid, target: target, shape: shape, size: size, cursor: 0, key: val.UNDEFINED,
-        out: list.new(), reserved: 0)
+    ObjectWork(
+        bid: bid,
+        target: target,
+        shape: shape,
+        size: size,
+        cursor: 0,
+        key: val.UNDEFINED,
+        out: list.new(),
+        reserved: 0,
+    )
 }
 
 fn push_object_item(mut vm: Vm, mut work: ObjectWork, value: u64) -> Result[CallbackNext, u64] {
@@ -48,8 +56,11 @@ fn push_object_item(mut vm: Vm, mut work: ObjectWork, value: u64) -> Result[Call
     Ok(Continue)
 }
 
-pkg fn object_step(mut vm: Vm, mut work: ObjectWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn object_step(
+    mut vm: Vm,
+    mut work: ObjectWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     if let Some(value) = reply {
         return push_object_item(mut vm, mut work, value)
     }

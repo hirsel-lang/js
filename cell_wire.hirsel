@@ -53,10 +53,19 @@ fn json_text_prefix(text: String, capacity: u64) -> (u64, u64) {
     (at, encoded)
 }
 
-fn new_writer(mut vm: Vm, value: u64, limit: u64, depth_stops: bool) -> Result[WireWriter,
-    WireError] {
-    let mut writer = WireWriter(out: list.new(), limit: limit, ancestors: list.new(),
-        tasks: list.new(), depth_stops: depth_stops)
+fn new_writer(
+    mut vm: Vm,
+    value: u64,
+    limit: u64,
+    depth_stops: bool,
+) -> Result[WireWriter, WireError] {
+    let mut writer = WireWriter(
+        out: list.new(),
+        limit: limit,
+        ancestors: list.new(),
+        tasks: list.new(),
+        depth_stops: depth_stops,
+    )
     push_wire_task(mut vm, mut writer, WriteValue(value, 0))?
     Ok(take writer)
 }
@@ -148,8 +157,12 @@ fn wire_value(mut vm: Vm, mut writer: WireWriter, value: u64, depth: u32) -> Res
     }
     if val.is_number(value) {
         let number = val.unbox_f64(value)
-        if !std.float.is_finite(number) || value == val.NEG_ZERO_BITS || (float.eq(
-            float.trunc(number), number) && float.gt(float.abs(number), 9007199254740991.0)) {
+        if !std.float.is_finite(number)
+            || value == val.NEG_ZERO_BITS
+            || (
+                float.eq(float.trunc(number), number)
+                    && float.gt(float.abs(number), 9007199254740991.0)
+            ) {
             return Error(UnsupportedValue)
         }
         let rendered = num_to_string(number)
@@ -179,8 +192,8 @@ fn wire_value(mut vm: Vm, mut writer: WireWriter, value: u64, depth: u32) -> Res
         emit_wire(mut vm, mut writer, b"[")?
         return push_wire_task(mut vm, mut writer, ArrayItem(oid, 0, depth))
     }
-    if vm.h.objs[oid].sub_kind != heap.SUB_PLAIN || (vm.h.objs[oid].proto != vm.h.proto_object &&
-        vm.h.objs[oid].proto != heap.NO_HANDLE) {
+    if vm.h.objs[oid].sub_kind != heap.SUB_PLAIN
+        || (vm.h.objs[oid].proto != vm.h.proto_object && vm.h.objs[oid].proto != heap.NO_HANDLE) {
         return Error(UnsupportedValue)
     }
     emit_wire(mut vm, mut writer, b"{")?
@@ -194,8 +207,13 @@ fn wire_close(mut vm: Vm, mut writer: WireWriter, suffix: Bytes) -> Result[(), W
     Ok(())
 }
 
-fn wire_array_item(mut vm: Vm, mut writer: WireWriter, oid: u64, idx: u64, depth: u32) -> Result[(),
-    WireError] {
+fn wire_array_item(
+    mut vm: Vm,
+    mut writer: WireWriter,
+    oid: u64,
+    idx: u64,
+    depth: u32,
+) -> Result[(), WireError] {
     if idx == list.len(vm.h.arrs[oid].elems) {
         return wire_close(mut vm, mut writer, b"]")
     }
@@ -207,8 +225,14 @@ fn wire_array_item(mut vm: Vm, mut writer: WireWriter, oid: u64, idx: u64, depth
     push_wire_task(mut vm, mut writer, WriteValue(value, depth + 1))
 }
 
-fn wire_object_member(mut vm: Vm, mut writer: WireWriter, oid: u64, idx: u64, first: bool,
-    depth: u32) -> Result[(), WireError] {
+fn wire_object_member(
+    mut vm: Vm,
+    mut writer: WireWriter,
+    oid: u64,
+    idx: u64,
+    first: bool,
+    depth: u32,
+) -> Result[(), WireError] {
     let shape: u64 = int.widen(vm.h.objs[oid].shape)
     if idx == list.len(vm.h.shapes[shape].props) {
         return wire_close(mut vm, mut writer, b"}")
@@ -244,8 +268,12 @@ fn advance_wire(mut vm: Vm, mut writer: WireWriter, can_yield: bool) -> Result[b
             WriteValue(value, depth) => wire_value(mut vm, mut writer, value, depth)?,
             WriteString(id, at) => wire_string_at(mut vm, mut writer, id, at)?,
             ArrayItem(oid, idx, depth) => wire_array_item(mut vm, mut writer, oid, idx, depth)?,
-            ObjectMember(oid, idx, first, depth) => wire_object_member(mut vm, mut writer, oid, idx,
-                first, depth)?,
+            ObjectMember(
+                oid,
+                idx,
+                first,
+                depth,
+            ) => wire_object_member(mut vm, mut writer, oid, idx, first, depth)?,
             WriteColon => emit_wire(mut vm, mut writer, b":")?,
         }
     }
@@ -253,8 +281,11 @@ fn advance_wire(mut vm: Vm, mut writer: WireWriter, can_yield: bool) -> Result[b
 }
 
 fn discard_wire(mut vm: Vm, writer: WireWriter) {
-    vm.h.heap_bytes -= list.len(writer.out) + list.len(writer.tasks) * bytes[WireTask] + list.len(
-        writer.ancestors) * bytes[u64]
+    vm
+        .h
+        .heap_bytes -= list.len(writer.out)
+        + list.len(writer.tasks) * bytes[WireTask]
+        + list.len(writer.ancestors) * bytes[u64]
 }
 
 fn encode_wire(mut vm: Vm, value: u64, limit: u64) -> Result[Bytes, WireError] {
@@ -331,8 +362,8 @@ fn valid_wire_node(node: std.json.Json, depth: u32, depth_limit: u32) -> bool {
             if float.to_bits64(number) == val.NEG_ZERO_BITS {
                 return false
             }
-            if float.eq(float.trunc(number), number) && float.gt(float.abs(number),
-                9007199254740991.0) {
+            if float.eq(float.trunc(number), number)
+                && float.gt(float.abs(number), 9007199254740991.0) {
                 for c in string.as_bytes(literal) {
                     if c == b'.' || c == b'e' || c == b'E' {
                         return false

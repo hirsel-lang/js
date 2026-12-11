@@ -1,3 +1,5 @@
+//! NaN-boxed 64-bit JavaScript value representation and sans-IO host boundary types.
+
 // NaN-boxed u64 JS value representation + sans-IO host boundary types.
 //
 // Canonical f64 NaN in Hirsel SEM-2 is 0x7ff8_0000_0000_0000 (sign bit 0).

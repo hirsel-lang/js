@@ -10,11 +10,20 @@ pub opaque type CellVm: send {
 }
 
 fn valid_limits(limits: CellLimits) -> bool {
-    limits.steps > 0 && limits.charged_bytes > 0 && limits.source_bytes > 0 &&
-        limits.source_bytes <= 8192 && limits.depth > 0 && limits.depth <= 64 &&
-        limits.wire_bytes <= 16384 && limits.result_bytes <= 16384 && limits.log_bytes <= 8192 &&
-        limits.log_count <= 64 && limits.diagnostic_bytes >= 256 && limits.diagnostic_bytes <=
-        4096 && limits.diagnostic_frames <= 12 && limits.diagnostic_frames <= limits.depth
+    limits.steps > 0
+        && limits.charged_bytes > 0
+        && limits.source_bytes > 0
+        && limits.source_bytes <= 8192
+        && limits.depth > 0
+        && limits.depth <= 64
+        && limits.wire_bytes <= 16384
+        && limits.result_bytes <= 16384
+        && limits.log_bytes <= 8192
+        && limits.log_count <= 64
+        && limits.diagnostic_bytes >= 256
+        && limits.diagnostic_bytes <= 4096
+        && limits.diagnostic_frames <= 12
+        && limits.diagnostic_frames <= limits.depth
 }
 
 fn compile_failure(take error: CellError, usage: CellUsage) -> CellFailure {
@@ -31,8 +40,12 @@ fn retained_program_bytes(program: bc.CompiledProgram) -> u64 {
         total += 24 + string.byte_len(name)
     }
     for proto in program.protos {
-        total += 192 + string.byte_len(proto.name) + list.len(proto.code) * 4 + list.len(
-            proto.spans) * 8 + list.len(proto.upvals) * 8 + list.len(proto.handlers) * 20
+        total += 192
+            + string.byte_len(proto.name)
+            + list.len(proto.code) * 4
+            + list.len(proto.spans) * 8
+            + list.len(proto.upvals) * 8
+            + list.len(proto.handlers) * 20
         for constant in proto.consts {
             total += 48
             match constant {
@@ -55,8 +68,11 @@ fn retained_program_bytes(program: bc.CompiledProgram) -> u64 {
     total
 }
 
-fn compile_cell(source: String, bindings: List[String], limits: CellLimits) -> Result[CellProgram,
-    CellFailure] {
+fn compile_cell(
+    source: String,
+    bindings: List[String],
+    limits: CellLimits,
+) -> Result[CellProgram, CellFailure] {
     if !valid_limits(limits) {
         return Error(invalid_limits())
     }
@@ -72,13 +88,17 @@ fn compile_cell(source: String, bindings: List[String], limits: CellLimits) -> R
         let binding = view bindings[i]
         let n = string.byte_len(binding)
         if n == 0 || n > limits.wire_bytes {
-            return Error(
-                compile_failure(cell_error(Input, "TypeError", "Invalid tool binding"), used))
+            return Error(compile_failure(
+                cell_error(Input, "TypeError", "Invalid tool binding"),
+                used,
+            ))
         }
         for j in 0 .. i {
             if bindings[j] == binding {
-                return Error(
-                    compile_failure(cell_error(Input, "TypeError", "Duplicate tool binding"), used))
+                return Error(compile_failure(
+                    cell_error(Input, "TypeError", "Duplicate tool binding"),
+                    used,
+                ))
             }
         }
         bytes_held = int.saturating_add(bytes_held, 24 + n)
@@ -93,8 +113,14 @@ fn compile_cell(source: String, bindings: List[String], limits: CellLimits) -> R
         return Error(compile_failure(limit_error(ChargedBytes), used))
     }
     used.peak_bytes = bytes_held
-    let mut meter = val.CompileMeter(step_limit: limits.steps, byte_limit: limits.charged_bytes,
-        steps: used.steps, live: bytes_held, peak: used.peak_bytes, failure: None)
+    let mut meter = val.CompileMeter(
+        step_limit: limits.steps,
+        byte_limit: limits.charged_bytes,
+        steps: used.steps,
+        live: bytes_held,
+        peak: used.peak_bytes,
+        failure: None,
+    )
     let compiled = comp.compile(source, bindings, mut meter, limits.depth)
     let final_meter = meter
     used.steps = final_meter.steps
@@ -118,27 +144,45 @@ fn compile_cell(source: String, bindings: List[String], limits: CellLimits) -> R
     Ok(CellProgram(program: take program, limits: limits, usage: used, retained_bytes: retained))
 }
 
-pub fn codemode_compile(source: String, bindings: List[String], limits: CellLimits) -> Result[
-    CellProgram, CellFailure] {
+pub fn codemode_compile(
+    source: String,
+    bindings: List[String],
+    limits: CellLimits,
+) -> Result[CellProgram, CellFailure] {
     match compile_cell(source, bindings, limits) {
         Ok(take program) => Ok(take program),
         Error(take refused) => {
             let mut failure = take refused
             if valid_limits(limits) {
-                failure.truncation.diagnostic = vm.cap_diagnostic(mut failure.error,
-                    limits.diagnostic_bytes)
+                failure
+                    .truncation
+                    .diagnostic = vm.cap_diagnostic(mut failure.error, limits.diagnostic_bytes)
             }
             Error(take failure)
         },
     }
 }
 
-pub fn codemode_start(take program: CellProgram, seed: u64, now_ms: u64) -> Result[CellVm,
-    CellFailure] {
-    let CellProgram(program: take compiled, limits: limits, usage: used, retained_bytes: retained) =
-        take program
-    let engine = vm.start(take compiled, limits, used.steps, retained, used.peak_bytes, seed,
-        now_ms)?
+pub fn codemode_start(
+    take program: CellProgram,
+    seed: u64,
+    now_ms: u64,
+) -> Result[CellVm, CellFailure] {
+    let CellProgram(
+        program: take compiled,
+        limits: limits,
+        usage: used,
+        retained_bytes: retained,
+    ) = take program
+    let engine = vm.start(
+        take compiled,
+        limits,
+        used.steps,
+        retained,
+        used.peak_bytes,
+        seed,
+        now_ms,
+    )?
     Ok(CellVm(engine: take engine))
 }
 
@@ -146,8 +190,12 @@ pub fn codemode_poll(mut cell: CellVm, quantum: u32) -> CellStep {
     vm.poll(mut cell.engine, quantum)
 }
 
-pub fn codemode_deliver(mut cell: CellVm, id: u64, take reply: CellReply, now_ms: u64) -> Result[(),
-    ProtocolFault] {
+pub fn codemode_deliver(
+    mut cell: CellVm,
+    id: u64,
+    take reply: CellReply,
+    now_ms: u64,
+) -> Result[(), ProtocolFault] {
     vm.deliver(mut cell.engine, id, take reply, now_ms)
 }
 
@@ -180,8 +228,13 @@ fn append_revision[F](mut descriptor: Bytes, root: StaticFn[F]) {
 
 fn failed_outcome(take failure: CellFailure) -> CellOutcome {
     let CellFailure(error: take error, usage: used, truncation: clipping) = take failure
-    CellOutcome(value_json: None, logs: list.new(), error: Some(take error), usage: used,
-        truncation: clipping)
+    CellOutcome(
+        value_json: None,
+        logs: list.new(),
+        error: Some(take error),
+        usage: used,
+        truncation: clipping,
+    )
 }
 
 /// Closed compute export. Evaluates a pure snippet with seed and logical time zero.

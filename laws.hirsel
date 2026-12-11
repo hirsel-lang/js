@@ -7,8 +7,12 @@ fn eval_ok(src: String) -> String {
 fn eval_ok_logs(src: String) -> (String, List[js.Log]) {
     let mut cell = start_cell(src, list.new(), cell_limits())
     let outcome = finish_cell(mut cell)
-    let js.CellOutcome(value_json: take value_json, logs: take logs, error: take failure, ..) =
-        take outcome
+    let js.CellOutcome(
+        value_json: take value_json,
+        logs: take logs,
+        error: take failure,
+        ..,
+    ) = take outcome
     match take value_json {
         Some(take data) => (result.unwrap(string.from_utf8(take data)), take logs),
         None => {
@@ -55,34 +59,59 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
     assert_js(string.from("return 1 + 2 * 3"), string.from("7"))
     assert_js(string.from("return (2147483647 + 1) === 2147483648"), string.from("true"))
     assert_js(string.from("return 2 ** 10"), string.from("1024"))
-    assert_js(string.from("return [10 % 3, -10 % 3, (1 << 5), (-8 >> 2), (-1 >>> 0)]"),
-        string.from("[1,-1,32,-2,4294967295]"))
-    assert_js(string.from("return [~0, ~5, 0b1010 & 0b1100, 0x10 | 0x05, 0o17 ^ 0o05]"),
-        string.from("[-1,-6,8,21,10]"))
-    assert_js(string.from(
-        "return [Number.isNaN(NaN), Number.isFinite(1/0), Number.isInteger(4.0), Number.isSafeInteger(9007199254740991)]"),
-        string.from("[true,false,true,true]"))
-    assert_js(string.from(
-        "return [Math.abs(-7), Math.floor(3.9), Math.ceil(3.1), Math.round(3.5), Math.trunc(-3.9)]"),
-        string.from("[7,3,4,4,-3]"))
-    assert_js(string.from(
-        "return [Math.min(5, 2, 9), Math.max(5, 2, 9), Math.sign(-42), Math.clz32(1), Math.imul(0xffffffff, 5)]"),
-        string.from("[2,9,-1,31,-5]"))
-    assert_js(string.from(
-        "return Math.abs(Math.log(Math.E) - 1) < 1e-12 && Math.abs(Math.log2(1024) - 10) < 1e-12 && Math.abs(Math.log10(1000) - 3) < 1e-12"),
-        string.from("true"))
-    assert_js(string.from(
-        "return Math.abs(Math.atan(1) * 4 - Math.PI) < 1e-12 && Math.abs(Math.cbrt(27) - 3) < 1e-12 && Math.abs(Math.hypot(3, 4) - 5) < 1e-12"),
-        string.from("true"))
+    assert_js(
+        string.from("return [10 % 3, -10 % 3, (1 << 5), (-8 >> 2), (-1 >>> 0)]"),
+        string.from("[1,-1,32,-2,4294967295]"),
+    )
+    assert_js(
+        string.from("return [~0, ~5, 0b1010 & 0b1100, 0x10 | 0x05, 0o17 ^ 0o05]"),
+        string.from("[-1,-6,8,21,10]"),
+    )
+    assert_js(
+        string.from(
+            "return [Number.isNaN(NaN), Number.isFinite(1/0), Number.isInteger(4.0), Number.isSafeInteger(9007199254740991)]",
+        ),
+        string.from("[true,false,true,true]"),
+    )
+    assert_js(
+        string.from(
+            "return [Math.abs(-7), Math.floor(3.9), Math.ceil(3.1), Math.round(3.5), Math.trunc(-3.9)]",
+        ),
+        string.from("[7,3,4,4,-3]"),
+    )
+    assert_js(
+        string.from(
+            "return [Math.min(5, 2, 9), Math.max(5, 2, 9), Math.sign(-42), Math.clz32(1), Math.imul(0xffffffff, 5)]",
+        ),
+        string.from("[2,9,-1,31,-5]"),
+    )
+    assert_js(
+        string.from(
+            "return Math.abs(Math.log(Math.E) - 1) < 1e-12 && Math.abs(Math.log2(1024) - 10) < 1e-12 && Math.abs(Math.log10(1000) - 3) < 1e-12",
+        ),
+        string.from("true"),
+    )
+    assert_js(
+        string.from(
+            "return Math.abs(Math.atan(1) * 4 - Math.PI) < 1e-12 && Math.abs(Math.cbrt(27) - 3) < 1e-12 && Math.abs(Math.hypot(3, 4) - 5) < 1e-12",
+        ),
+        string.from("true"),
+    )
     // BigInt arbitrary precision
-    assert_js(string.from(
-        "const a = 9007199254740993n; const b = a * 2n + 1n; return b.toString()"),
-        string.from("\"18014398509481987\""))
-    assert_js(string.from(
-        "return [(100n / 7n).toString(), (100n % 7n).toString(), (2n ** 64n).toString(), (1n << 40n).toString(), (255n & 15n).toString(), (-5n >> 1n).toString()]"),
-        string.from("[\"14\",\"2\",\"18446744073709551616\",\"1099511627776\",\"15\",\"-3\"]"))
-    assert_js(string.from("return [BigInt('0xff').toString(16), 10n > 5n, 10n === 10n, typeof 1n]"),
-        string.from("[\"ff\",true,true,\"bigint\"]"))
+    assert_js(
+        string.from("const a = 9007199254740993n; const b = a * 2n + 1n; return b.toString()"),
+        string.from("\"18014398509481987\""),
+    )
+    assert_js(
+        string.from(
+            "return [(100n / 7n).toString(), (100n % 7n).toString(), (2n ** 64n).toString(), (1n << 40n).toString(), (255n & 15n).toString(), (-5n >> 1n).toString()]",
+        ),
+        string.from("[\"14\",\"2\",\"18446744073709551616\",\"1099511627776\",\"15\",\"-3\"]"),
+    )
+    assert_js(
+        string.from("return [BigInt('0xff').toString(16), 10n > 5n, 10n === 10n, typeof 1n]"),
+        string.from("[\"ff\",true,true,\"bigint\"]"),
+    )
     // Deterministic Math.random() with same seed
     let r1 = eval_ok(string.from("return [Math.random(), Math.random()]"))
     let r2 = eval_ok(string.from("return [Math.random(), Math.random()]"))
@@ -94,69 +123,111 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
 
 @test
 fn law_strings_utf16_templates() -> Result[(), ()] {
-    assert_js(string.from("const n = 'world'; return `hello ${n} ${1 + 2}!`"),
-        string.from("\"hello world 3!\""))
-    assert_js(string.from(
-        "const s = '😀a'; return [s.length, s.codePointAt(0), s.charCodeAt(2), s.slice(2)]"),
-        string.from("[3,128512,97,\"a\"]"))
-    assert_js(string.from(
-        "return ['  hi  '.trim(), '  hi  '.trimStart(), '  hi  '.trimEnd(), 'ab'.repeat(3), '5'.padStart(3, '0'), '5'.padEnd(3, '.')]"),
-        string.from("[\"hi\",\"hi  \",\"  hi\",\"ababab\",\"005\",\"5..\"]"))
-    assert_js(string.from(
-        "return ['Hello'.toLowerCase(), 'Hello'.toUpperCase(), 'a,b,c'.split(','), 'foo bar foo'.replace('foo', 'baz'), 'foo bar foo'.replaceAll('foo', 'baz')]"),
-        string.from("[\"hello\",\"HELLO\",[\"a\",\"b\",\"c\"],\"baz bar foo\",\"baz bar baz\"]"))
-    assert_js(string.from(
-        "return ['abcdef'.includes('cd'), 'abcdef'.startsWith('ab'), 'abcdef'.endsWith('ef'), 'abcdef'.indexOf('de'), 'ababa'.lastIndexOf('ba'), 'abc'.at(-1)]"),
-        string.from("[true,true,true,3,3,\"c\"]"))
+    assert_js(
+        string.from("const n = 'world'; return `hello ${n} ${1 + 2}!`"),
+        string.from("\"hello world 3!\""),
+    )
+    assert_js(
+        string.from(
+            "const s = '😀a'; return [s.length, s.codePointAt(0), s.charCodeAt(2), s.slice(2)]",
+        ),
+        string.from("[3,128512,97,\"a\"]"),
+    )
+    assert_js(
+        string.from(
+            "return ['  hi  '.trim(), '  hi  '.trimStart(), '  hi  '.trimEnd(), 'ab'.repeat(3), '5'.padStart(3, '0'), '5'.padEnd(3, '.')]",
+        ),
+        string.from("[\"hi\",\"hi  \",\"  hi\",\"ababab\",\"005\",\"5..\"]"),
+    )
+    assert_js(
+        string.from(
+            "return ['Hello'.toLowerCase(), 'Hello'.toUpperCase(), 'a,b,c'.split(','), 'foo bar foo'.replace('foo', 'baz'), 'foo bar foo'.replaceAll('foo', 'baz')]",
+        ),
+        string.from("[\"hello\",\"HELLO\",[\"a\",\"b\",\"c\"],\"baz bar foo\",\"baz bar baz\"]"),
+    )
+    assert_js(
+        string.from(
+            "return ['abcdef'.includes('cd'), 'abcdef'.startsWith('ab'), 'abcdef'.endsWith('ef'), 'abcdef'.indexOf('de'), 'ababa'.lastIndexOf('ba'), 'abc'.at(-1)]",
+        ),
+        string.from("[true,true,true,3,3,\"c\"]"),
+    )
     assert_js(
         string.from("return [String.fromCharCode(65, 66), String.fromCodePoint(128512).length]"),
-        string.from("[\"AB\",2]"))
+        string.from("[\"AB\",2]"),
+    )
     Ok(())
 }
 
 @test
 fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
     // Hoisted function + var
-    assert_js(string.from("const r = add(2, 3); function add(a, b) { return a + b; } return r"),
-        string.from("5"))
-    assert_js(string.from("var x; const before = x; x = 7; return [before === undefined, x]"),
-        string.from("[true,7]"))
+    assert_js(
+        string.from("const r = add(2, 3); function add(a, b) { return a + b; } return r"),
+        string.from("5"),
+    )
+    assert_js(
+        string.from("var x; const before = x; x = 7; return [before === undefined, x]"),
+        string.from("[true,7]"),
+    )
     // A hoisted declaration sees the body's `const`, which throws until initialised (ECMA-262
     // §9.1.1.1.1 GetBindingValue): the early call fails, the later one reads 41.
-    assert_js(string.from(
-        "function f() { return slow + 1; } let early; try { f(); } catch (e) { early = e instanceof ReferenceError; } const slow = 41; return [early, f()]"),
-        string.from("[true,42]"))
+    assert_js(
+        string.from(
+            "function f() { return slow + 1; } let early; try { f(); } catch (e) { early = e instanceof ReferenceError; } const slow = 41; return [early, f()]",
+        ),
+        string.from("[true,42]"),
+    )
     // A function declared later is visible inside an earlier one's body (ECMA-262 §16.1.7).
-    assert_js(string.from(
-        "function a() { return b() + 1; } function b() { return 41; } return a()"),
-        string.from("42"))
+    assert_js(
+        string.from("function a() { return b() + 1; } function b() { return 41; } return a()"),
+        string.from("42"),
+    )
     // Script completion value (ECMA-262 §16.1.6): declarations keep the last expression's value;
     // a script of declarations alone completes with undefined, published as null.
-    assert_js(string.from("6 * 7; const x = 1; function f() {} class K {} { let y; }"),
-        string.from("42"))
+    assert_js(
+        string.from("6 * 7; const x = 1; function f() {} class K {} { let y; }"),
+        string.from("42"),
+    )
     assert_js(string.from("const z = 3"), string.from("null"))
     // Per-iteration `for (let i...)` closure capture!
-    assert_js(string.from(
-        "const fns = []; for (let i = 0; i < 5; i++) { fns.push(() => i); } return fns.map(f => f())"),
-        string.from("[0,1,2,3,4]"))
+    assert_js(
+        string.from(
+            "const fns = []; for (let i = 0; i < 5; i++) { fns.push(() => i); } return fns.map(f => f())",
+        ),
+        string.from("[0,1,2,3,4]"),
+    )
     // Mutable closure counter
-    assert_js(string.from(
-        "function make(n) { return () => ++n; } const c = make(10); return [c(), c(), c()]"),
-        string.from("[11,12,13]"))
+    assert_js(
+        string.from(
+            "function make(n) { return () => ++n; } const c = make(10); return [c(), c(), c()]",
+        ),
+        string.from("[11,12,13]"),
+    )
     // Destructuring (array, object, nested, defaults, rest, swap)
-    assert_js(string.from(
-        "const { a, b: [x, ...rest], c = 42, ...others } = { a: 1, b: [10, 20, 30], d: 99 }; return { a, x, rest, c, others }"),
-        string.from("{\"a\":1,\"x\":10,\"rest\":[20,30],\"c\":42,\"others\":{\"d\":99}}"))
+    assert_js(
+        string.from(
+            "const { a, b: [x, ...rest], c = 42, ...others } = { a: 1, b: [10, 20, 30], d: 99 }; return { a, x, rest, c, others }",
+        ),
+        string.from("{\"a\":1,\"x\":10,\"rest\":[20,30],\"c\":42,\"others\":{\"d\":99}}"),
+    )
     assert_js(string.from("let p = 1, q = 2; [p, q] = [q, p]; return [p, q]"), string.from("[2,1]"))
     // Spread, optional chaining, nullish coalescing, logical assignment
-    assert_js(string.from(
-        "const a = [1, 2]; const b = [...a, 3]; const o = { x: 1, ...{ y: 2 } }; return [Math.max(...b), o.x + o.y]"),
-        string.from("[3,3]"))
-    assert_js(string.from(
-        "const u = null; const v = { a: { b: () => 9 } }; return [u?.a?.b === undefined, v?.a?.b?.(), u ?? 'fallback', 0 ?? 'no', '' || 'yes']"),
-        string.from("[true,9,\"fallback\",0,\"yes\"]"))
-    assert_js(string.from("let a = null; a ??= 5; a &&= 10; let b = 0; b ||= 7; return [a, b]"),
-        string.from("[10,7]"))
+    assert_js(
+        string.from(
+            "const a = [1, 2]; const b = [...a, 3]; const o = { x: 1, ...{ y: 2 } }; return [Math.max(...b), o.x + o.y]",
+        ),
+        string.from("[3,3]"),
+    )
+    assert_js(
+        string.from(
+            "const u = null; const v = { a: { b: () => 9 } }; return [u?.a?.b === undefined, v?.a?.b?.(), u ?? 'fallback', 0 ?? 'no', '' || 'yes']",
+        ),
+        string.from("[true,9,\"fallback\",0,\"yes\"]"),
+    )
+    assert_js(
+        string.from("let a = null; a ??= 5; a &&= 10; let b = 0; b ||= 7; return [a, b]"),
+        string.from("[10,7]"),
+    )
     Ok(())
 }
 
@@ -164,134 +235,231 @@ fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
 fn law_classes_typescript_accessors() -> Result[(), ()] {
     // Classes, extends, super, static, #private, getters/setters, instanceof
     let cls_src = string.from(
-        "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind === undefined, Animal.kind, d instanceof Dog, d instanceof Animal];")
+        "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind === undefined, Animal.kind, d instanceof Dog, d instanceof Animal];",
+    )
     assert_js(take cls_src, string.from("[\"Rex:100!Lab\",\"REX\",true,\"mammal\",true,true]"))
     // TypeScript: interface, type, generics, enum, as, satisfies, non-null assertion
     let ts_src = string.from(
-        "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];")
+        "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];",
+    )
     assert_js(take ts_src, string.from("[0,10,11,\"fast\",\"ok\"]"))
     // `new C<T>()` erases its type arguments (tsc emits `new Map()`).
-    assert_js(string.from(
-        "const m = new Map<string, number>(); m.set('a', 1); return [m.get('a'), new Array<number>(2).length]"),
-        string.from("[1,2]"))
+    assert_js(
+        string.from(
+            "const m = new Map<string, number>(); m.set('a', 1); return [m.get('a'), new Array<number>(2).length]",
+        ),
+        string.from("[1,2]"),
+    )
     // tsc emits `E[E["A"] = 0] = "A"` for each numeric member and no reverse entry for a string one.
-    assert_js(string.from(
-        "enum E { A, B = 5, C } enum S { X = 'x' } return [E[E.A], E[5], E.C, E[6], Object.keys(S), Object.keys(E)]"),
-        string.from("[\"A\",\"B\",6,\"C\",[\"X\"],[\"0\",\"5\",\"6\",\"A\",\"B\",\"C\"]]"))
+    assert_js(
+        string.from(
+            "enum E { A, B = 5, C } enum S { X = 'x' } return [E[E.A], E[5], E.C, E[6], Object.keys(S), Object.keys(E)]",
+        ),
+        string.from("[\"A\",\"B\",6,\"C\",[\"X\"],[\"0\",\"5\",\"6\",\"A\",\"B\",\"C\"]]"),
+    )
     // tsc emits nothing for an abstract member, so `name` is no own field of `Sq`.
-    assert_js(string.from(
-        "abstract class Shape { abstract area(): number\n abstract name: string; describe() { return Object.keys(this).length + ':' + this.area(); } } class Sq extends Shape { constructor(public s: number) { super(); } area() { return this.s * this.s; } } return new Sq(3).describe()"),
-        string.from("\"1:9\""))
+    assert_js(
+        string.from(
+            "abstract class Shape { abstract area(): number\n abstract name: string; describe() { return Object.keys(this).length + ':' + this.area(); } } class Sq extends Shape { constructor(public s: number) { super(); } area() { return this.s * this.s; } } return new Sq(3).describe()",
+        ),
+        string.from("\"1:9\""),
+    )
     // Object literal getters/setters
-    assert_js(string.from(
-        "const o = { _v: 2, get v() { return this._v * 10; }, set v(x) { this._v = x + 1; } }; const a = o.v; o.v = 4; return [a, o.v]"),
-        string.from("[20,50]"))
+    assert_js(
+        string.from(
+            "const o = { _v: 2, get v() { return this._v * 10; }, set v(x) { this._v = x + 1; } }; const a = o.v; o.v = 4; return [a, o.v]",
+        ),
+        string.from("[20,50]"),
+    )
     Ok(())
 }
 
 @test
 fn law_control_flow_exceptions_generators_async() -> Result[(), ()] {
     // try/catch/finally
-    assert_js(string.from(
-        "const log = []; try { log.push(1); throw new TypeError('boom'); } catch (e) { log.push(e.name + ':' + e.message); } finally { log.push(3); } return log"),
-        string.from("[1,\"TypeError:boom\",3]"))
-    assert_js(string.from(
-        "function f() { let x = 0; try { x = 1; return x; } finally { x = 2; } } return f()"),
-        string.from("1"))
-    // switch + fallthrough
-    assert_js(string.from(
-        "function sw(n) { const out = []; switch (n) { case 1: out.push('a'); case 2: out.push('b'); break; default: out.push('d'); } return out; } return [sw(1), sw(2), sw(9)]"),
-        string.from("[[\"a\",\"b\"],[\"b\"],[\"d\"]]"))
-    // labeled break & continue
-    assert_js(string.from(
-        "let sum = 0; outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 2) continue outer; if (i === 3) break outer; sum += i * 10 + j; } } return sum"),
-        string.from("63"))
-    // for..of & for..in
-    assert_js(string.from(
-        "const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); let s = 0; for (const v of [10, 20, 30]) s += v; return [ks, s]"),
-        string.from("[[\"a\",\"b\"],60]"))
-    // Generators + yield*
-    assert_js(string.from(
-        "function* inner() { yield 2; yield 3; } function* gen() { yield 1; yield* inner(); yield 4; } return [...gen()]"),
-        string.from("[1,2,3,4]"))
-    // Async/await + Promise combinators
-    assert_js(string.from(
-        "async function double(x) { return x * 2; } const xs = await Promise.all([double(1), double(2), double(3)]); return xs"),
-        string.from("[2,4,6]"))
-    assert_js(string.from(
-        "const rs = await Promise.allSettled([Promise.resolve(1), Promise.reject('no')]); return rs"),
+    assert_js(
         string.from(
-        "[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"no\"}]"))
-    assert_js(string.from(
-        "const v = await Promise.any([Promise.reject('a'), Promise.resolve(42), Promise.resolve(99)]); return v"),
-        string.from("42"))
-    assert_js(string.from(
-        "const { promise, resolve } = Promise.withResolvers(); resolve('hi'); return await promise"),
-        string.from("\"hi\""))
-    assert_js(string.from(
-        "let f = false; const r = await Promise.resolve(7).finally(() => { f = true; }); return [r, f]"),
-        string.from("[7,true]"))
-    assert_js(string.from(
-        "async function boom() { throw new RangeError('bad'); } try { await boom(); return 'no'; } catch (e) { return e.name + ':' + e.message; }"),
-        string.from("\"RangeError:bad\""))
+            "const log = []; try { log.push(1); throw new TypeError('boom'); } catch (e) { log.push(e.name + ':' + e.message); } finally { log.push(3); } return log",
+        ),
+        string.from("[1,\"TypeError:boom\",3]"),
+    )
+    assert_js(
+        string.from(
+            "function f() { let x = 0; try { x = 1; return x; } finally { x = 2; } } return f()",
+        ),
+        string.from("1"),
+    )
+    // switch + fallthrough
+    assert_js(
+        string.from(
+            "function sw(n) { const out = []; switch (n) { case 1: out.push('a'); case 2: out.push('b'); break; default: out.push('d'); } return out; } return [sw(1), sw(2), sw(9)]",
+        ),
+        string.from("[[\"a\",\"b\"],[\"b\"],[\"d\"]]"),
+    )
+    // labeled break & continue
+    assert_js(
+        string.from(
+            "let sum = 0; outer: for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) { if (j === 2) continue outer; if (i === 3) break outer; sum += i * 10 + j; } } return sum",
+        ),
+        string.from("63"),
+    )
+    // for..of & for..in
+    assert_js(
+        string.from(
+            "const ks = []; for (const k in { a: 1, b: 2 }) ks.push(k); let s = 0; for (const v of [10, 20, 30]) s += v; return [ks, s]",
+        ),
+        string.from("[[\"a\",\"b\"],60]"),
+    )
+    // Generators + yield*
+    assert_js(
+        string.from(
+            "function* inner() { yield 2; yield 3; } function* gen() { yield 1; yield* inner(); yield 4; } return [...gen()]",
+        ),
+        string.from("[1,2,3,4]"),
+    )
+    // Async/await + Promise combinators
+    assert_js(
+        string.from(
+            "async function double(x) { return x * 2; } const xs = await Promise.all([double(1), double(2), double(3)]); return xs",
+        ),
+        string.from("[2,4,6]"),
+    )
+    assert_js(
+        string.from(
+            "const rs = await Promise.allSettled([Promise.resolve(1), Promise.reject('no')]); return rs",
+        ),
+        string.from(
+            "[{\"status\":\"fulfilled\",\"value\":1},{\"status\":\"rejected\",\"reason\":\"no\"}]",
+        ),
+    )
+    assert_js(
+        string.from(
+            "const v = await Promise.any([Promise.reject('a'), Promise.resolve(42), Promise.resolve(99)]); return v",
+        ),
+        string.from("42"),
+    )
+    assert_js(
+        string.from(
+            "const { promise, resolve } = Promise.withResolvers(); resolve('hi'); return await promise",
+        ),
+        string.from("\"hi\""),
+    )
+    assert_js(
+        string.from(
+            "let f = false; const r = await Promise.resolve(7).finally(() => { f = true; }); return [r, f]",
+        ),
+        string.from("[7,true]"),
+    )
+    assert_js(
+        string.from(
+            "async function boom() { throw new RangeError('bad'); } try { await boom(); return 'no'; } catch (e) { return e.name + ':' + e.message; }",
+        ),
+        string.from("\"RangeError:bad\""),
+    )
     Ok(())
 }
 
 @test
 fn law_collections_json_regex_web_apis() -> Result[(), ()] {
     // A symbol key is no string key: Object.keys skips it (ECMA-262 §7.3.23).
-    assert_js(string.from(
-        "const s = Symbol('s'); const o = {b: 2, [s]: 1}; o.a = 3; return [Object.keys(o), o[s]]"),
-        string.from("[[\"b\",\"a\"],1]"))
+    assert_js(
+        string.from(
+            "const s = Symbol('s'); const o = {b: 2, [s]: 1}; o.a = 3; return [Object.keys(o), o[s]]",
+        ),
+        string.from("[[\"b\",\"a\"],1]"),
+    )
     // Array ES2024
-    assert_js(string.from(
-        "const a = [3, 1, 4, 1, 5]; return [a.toSorted((x, y) => x - y), a.toReversed(), a.with(0, 9), a.at(-1), a.findLast(x => x < 4), a.findLastIndex(x => x === 1), a[0]]"),
-        string.from("[[1,1,3,4,5],[5,1,4,1,3],[9,1,4,1,5],5,1,3,3]"))
-    assert_js(string.from(
-        "return [[1, [2, [3]]].flat(2), [1, 2].flatMap(x => [x, x * 10]), [1, 2, 3, 4].reduce((a, b) => a + b, 0), [1, 2, 3].toSpliced(1, 1, 9, 8)]"),
-        string.from("[[1,2,3],[1,10,2,20],10,[1,9,8,3]]"))
+    assert_js(
+        string.from(
+            "const a = [3, 1, 4, 1, 5]; return [a.toSorted((x, y) => x - y), a.toReversed(), a.with(0, 9), a.at(-1), a.findLast(x => x < 4), a.findLastIndex(x => x === 1), a[0]]",
+        ),
+        string.from("[[1,1,3,4,5],[5,1,4,1,3],[9,1,4,1,5],5,1,3,3]"),
+    )
+    assert_js(
+        string.from(
+            "return [[1, [2, [3]]].flat(2), [1, 2].flatMap(x => [x, x * 10]), [1, 2, 3, 4].reduce((a, b) => a + b, 0), [1, 2, 3].toSpliced(1, 1, 9, 8)]",
+        ),
+        string.from("[[1,2,3],[1,10,2,20],10,[1,9,8,3]]"),
+    )
     // Object & Map & Set
-    assert_js(string.from(
-        "const g = Object.groupBy([1, 2, 3, 4], x => x % 2 === 0 ? 'even' : 'odd'); return g"),
-        string.from("{\"odd\":[1,3],\"even\":[2,4]}"))
-    assert_js(string.from(
-        "const m = new Map([['a', 1], ['b', 2]]); m.set('c', 3); m.delete('a'); return [m.size, m.get('b'), m.has('a'), [...m.keys()]]"),
-        string.from("[2,2,false,[\"b\",\"c\"]]"))
-    assert_js(string.from(
-        "const s1 = new Set([1, 2, 3]); const s2 = new Set([2, 3, 4]); return [[...s1.union(s2)], [...s1.intersection(s2)], [...s1.difference(s2)]]"),
-        string.from("[[1,2,3,4],[2,3],[1]]"))
-    assert_js(string.from(
-        "const o = Object.freeze({ a: 1 }); let threw = false; try { o.a = 99; } catch (e) { threw = true; } return [Object.isFrozen(o), o.a, threw, Object.hasOwn(o, 'a')]"),
-        string.from("[true,1,true,true]"))
+    assert_js(
+        string.from(
+            "const g = Object.groupBy([1, 2, 3, 4], x => x % 2 === 0 ? 'even' : 'odd'); return g",
+        ),
+        string.from("{\"odd\":[1,3],\"even\":[2,4]}"),
+    )
+    assert_js(
+        string.from(
+            "const m = new Map([['a', 1], ['b', 2]]); m.set('c', 3); m.delete('a'); return [m.size, m.get('b'), m.has('a'), [...m.keys()]]",
+        ),
+        string.from("[2,2,false,[\"b\",\"c\"]]"),
+    )
+    assert_js(
+        string.from(
+            "const s1 = new Set([1, 2, 3]); const s2 = new Set([2, 3, 4]); return [[...s1.union(s2)], [...s1.intersection(s2)], [...s1.difference(s2)]]",
+        ),
+        string.from("[[1,2,3,4],[2,3],[1]]"),
+    )
+    assert_js(
+        string.from(
+            "const o = Object.freeze({ a: 1 }); let threw = false; try { o.a = 99; } catch (e) { threw = true; } return [Object.isFrozen(o), o.a, threw, Object.hasOwn(o, 'a')]",
+        ),
+        string.from("[true,1,true,true]"),
+    )
     // JSON + structuredClone (with cycle!)
-    assert_js(string.from(
-        "const o = { a: 1, toJSON() { return { ok: this.a + 1 }; } }; return JSON.stringify(o)"),
-        string.from("\"{\\\"ok\\\":2}\""))
-    assert_js(string.from(
-        "const a = { x: 1 }; a.self = a; const b = structuredClone(a); b.x = 2; return [a.x, b.x, b.self === b, b.self !== a]"),
-        string.from("[1,2,true,true]"))
-    assert_js_fails(string.from("const a = {}; a.self = a; return JSON.stringify(a)"),
-        string.from("TypeError"))
+    assert_js(
+        string.from(
+            "const o = { a: 1, toJSON() { return { ok: this.a + 1 }; } }; return JSON.stringify(o)",
+        ),
+        string.from("\"{\\\"ok\\\":2}\""),
+    )
+    assert_js(
+        string.from(
+            "const a = { x: 1 }; a.self = a; const b = structuredClone(a); b.x = 2; return [a.x, b.x, b.self === b, b.self !== a]",
+        ),
+        string.from("[1,2,true,true]"),
+    )
+    assert_js_fails(
+        string.from("const a = {}; a.self = a; return JSON.stringify(a)"),
+        string.from("TypeError"),
+    )
     // RegExp: linear (std.regex) + lookahead + lookbehind + backreference!
-    assert_js(string.from(
-        "return ['abc123def'.match(/\\d+/)[0], 'a1 b2 c3'.match(/\\w\\d/g), 'foo123'.replace(/(\\w+?)(\\d+)/, '$2-$1')]"),
-        string.from("[\"123\",[\"a1\",\"b2\",\"c3\"],\"123-foo\"]"))
-    assert_js(string.from(
-        "return ['foo1 bar2'.match(/\\w+(?=2)/)[0], 'foo1 bar2'.match(/(?<=foo)\\d+/)[0], /(\\w+) \\1/.test('hi hi'), /(\\w+) \\1/.test('hi bye')]"),
-        string.from("[\"bar\",\"1\",true,false]"))
+    assert_js(
+        string.from(
+            "return ['abc123def'.match(/\\d+/)[0], 'a1 b2 c3'.match(/\\w\\d/g), 'foo123'.replace(/(\\w+?)(\\d+)/, '$2-$1')]",
+        ),
+        string.from("[\"123\",[\"a1\",\"b2\",\"c3\"],\"123-foo\"]"),
+    )
+    assert_js(
+        string.from(
+            "return ['foo1 bar2'.match(/\\w+(?=2)/)[0], 'foo1 bar2'.match(/(?<=foo)\\d+/)[0], /(\\w+) \\1/.test('hi hi'), /(\\w+) \\1/.test('hi bye')]",
+        ),
+        string.from("[\"bar\",\"1\",true,false]"),
+    )
     // Date (logical clock), URL, URLSearchParams, Uint8Array, TextEncoder/Decoder, base64, URI
-    assert_js(string.from(
-        "return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"),
-        string.from("[1700000000000,\"2025-01-02T03:04:05.000Z\"]"))
-    assert_js(string.from(
-        "const u = new URL('https://example.com:8443/a/b?x=1&y=2'); return [u.protocol, u.hostname, u.port, u.pathname, u.searchParams.get('y')]"),
-        string.from("[\"https:\",\"example.com\",\"8443\",\"/a/b\",\"2\"]"))
-    assert_js(string.from(
-        "const enc = new TextEncoder().encode('hello'); const dec = new TextDecoder().decode(enc.slice(1, 4)); return [enc.length, dec, btoa('hi!'), atob('aGkh'), decodeURIComponent(encodeURIComponent('a b&c=1'))]"),
-        string.from("[5,\"ell\",\"aGkh\",\"hi!\",\"a b&c=1\"]"))
+    assert_js(
+        string.from("return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"),
+        string.from("[1700000000000,\"2025-01-02T03:04:05.000Z\"]"),
+    )
+    assert_js(
+        string.from(
+            "const u = new URL('https://example.com:8443/a/b?x=1&y=2'); return [u.protocol, u.hostname, u.port, u.pathname, u.searchParams.get('y')]",
+        ),
+        string.from("[\"https:\",\"example.com\",\"8443\",\"/a/b\",\"2\"]"),
+    )
+    assert_js(
+        string.from(
+            "const enc = new TextEncoder().encode('hello'); const dec = new TextDecoder().decode(enc.slice(1, 4)); return [enc.length, dec, btoa('hi!'), atob('aGkh'), decodeURIComponent(encodeURIComponent('a b&c=1'))]",
+        ),
+        string.from("[5,\"ell\",\"aGkh\",\"hi!\",\"a b&c=1\"]"),
+    )
     // Function call/apply/bind + console.log
-    let (v, logs) = eval_ok_logs(string.from(
-        "console.log('hi', 42); function add(a, b) { return this.k + a + b; } const b = add.bind({ k: 10 }, 5); return [add.call({ k: 1 }, 2, 3), add.apply({ k: 2 }, [3, 4]), b(7)]"))
+    let (
+        v,
+        logs,
+    ) = eval_ok_logs(string.from(
+        "console.log('hi', 42); function add(a, b) { return this.k + a + b; } const b = add.bind({ k: 10 }, 5); return [add.call({ k: 1 }, 2, 3), add.apply({ k: 2 }, [3, 4]), b(7)]",
+    ))
     if v != "[6,9,22]" {
         fail(clone(v))
     }
@@ -299,11 +467,17 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
         fail("console.log mismatch")
     }
     // Non-string console arguments: plain data as JSON, anything else as a fixed tag.
-    let (_, formatted) = eval_ok_logs(string.from(
-        "const c = {}; c.c = c; console.log({a: [1, 'x']}, [1, 2], 3n, () => 1, Symbol('s')); console.warn(c, [c], new Map()); return null"))
-    if list.len(formatted) != 2 || formatted[0].level != "log" || formatted[0].text !=
-        "{\"a\":[1,\"x\"]} [1,2] 3n [function] [symbol]" || formatted[1].level != "warn" ||
-        formatted[1].text != "[object] [array] [object]" {
+    let (
+        _,
+        formatted,
+    ) = eval_ok_logs(string.from(
+        "const c = {}; c.c = c; console.log({a: [1, 'x']}, [1, 2], 3n, () => 1, Symbol('s')); console.warn(c, [c], new Map()); return null",
+    ))
+    if list.len(formatted) != 2
+        || formatted[0].level != "log"
+        || formatted[0].text != "{\"a\":[1,\"x\"]} [1,2] 3n [function] [symbol]"
+        || formatted[1].level != "warn"
+        || formatted[1].text != "[object] [array] [object]" {
         fail("console formatting mismatch")
     }
     // Clear diagnostics for unsupported syntax
@@ -351,19 +525,25 @@ fn law_tool_delivery_and_replay() -> Result[(), ()] {
     list.push(mut bindings, string.from("fetch-id"))
     list.push(mut bindings, string.from("echo"))
     let source = string.from(
-        "const [id, word] = await Promise.all([tools['fetch-id'](), tools.echo({n:2})]); return {id:id.value.toString(),word,alias:typeof echo,timer:typeof setTimeout};")
+        "const [id, word] = await Promise.all([tools['fetch-id'](), tools.echo({n:2})]); return {id:id.value.toString(),word,alias:typeof echo,timer:typeof setTimeout};",
+    )
     let mut first = start_cell(source, bindings, cell_limits())
     let first_intents = wait_for_issue(mut first)
-    if list.len(first_intents) != 2 || first_intents[0].id != 1 || first_intents[0].name !=
-        "fetch-id" || first_intents[0].args_json != b"{}" || first_intents[1].id != 2 ||
-        first_intents[1].name != "echo" || first_intents[1].args_json != b"{\"n\":2}" {
+    if list.len(first_intents) != 2
+        || first_intents[0].id != 1
+        || first_intents[0].name != "fetch-id"
+        || first_intents[0].args_json != b"{}"
+        || first_intents[1].id != 2
+        || first_intents[1].name != "echo"
+        || first_intents[1].args_json != b"{\"n\":2}" {
         fail("wrong intent batch")
     }
     let mut replay = start_cell(source, bindings, cell_limits())
     let replay_intents = wait_for_issue(mut replay)
-    if replay_intents[0].id != first_intents[0].id || replay_intents[0].args_json !=
-        first_intents[0].args_json || replay_intents[1].id != first_intents[1].id ||
-        replay_intents[1].args_json != first_intents[1].args_json {
+    if replay_intents[0].id != first_intents[0].id
+        || replay_intents[0].args_json != first_intents[0].args_json
+        || replay_intents[1].id != first_intents[1].id
+        || replay_intents[1].args_json != first_intents[1].args_json {
         fail("intent replay diverged")
     }
     check_deliveries(mut first)
@@ -371,18 +551,23 @@ fn law_tool_delivery_and_replay() -> Result[(), ()] {
     let first_result = finish_cell(mut first)
     let replay_result = finish_cell(mut replay)
     let expected: Bytes = clone(
-        b"{\"id\":\"9007199254740993\",\"word\":\"done\",\"alias\":\"undefined\",\"timer\":\"undefined\"}")
-    if first_result.value_json != Some(clone(expected)) || replay_result.value_json != Some(
-        take expected) || first_result.usage.steps != replay_result.usage.steps ||
-        first_result.usage.calls != 2 {
+        b"{\"id\":\"9007199254740993\",\"word\":\"done\",\"alias\":\"undefined\",\"timer\":\"undefined\"}",
+    )
+    if first_result.value_json != Some(clone(expected))
+        || replay_result.value_json != Some(take expected)
+        || first_result.usage.steps != replay_result.usage.steps
+        || first_result.usage.calls != 2 {
         fail("delivery changed the result or replay usage")
     }
     match js.codemode_deliver(mut first, 2, Text(string.from("late")), 31) {
         Error(Finished) => (),
         _ => fail("finished cell accepted a delivery"),
     }
-    let mut detached = start_cell(string.from("tools.echo({n:3}); return 9"), bindings,
-        cell_limits())
+    let mut detached = start_cell(
+        string.from("tools.echo({n:3}); return 9"),
+        bindings,
+        cell_limits(),
+    )
     let ended = finish_cell(mut detached)
     if ended.value_json != Some(clone(b"9")) || ended.usage.calls != 0 {
         fail("an abandoned child left the completed cell")
@@ -414,27 +599,33 @@ fn check_deliveries(mut cell: js.CellVm) {
         Waiting => (),
         _ => fail("pending first result did not park"),
     }
-    result.unwrap(
-        js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")), 20))
+    result
+        .unwrap(js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")), 20))
 }
 
 @test
 fn law_depth_and_gc() -> Result[(), ()] {
     let mut limits = cell_limits()
     limits.charged_bytes = 262144
-    let mut cell = start_cell(string.from(
-        "let live = {keep:123}; for (let i = 0; i < 4000; i++) { const tmp = {a:i,b:i+1}; } return live.keep"),
-        list.new(), limits)
+    let mut cell = start_cell(
+        string.from(
+            "let live = {keep:123}; for (let i = 0; i < 4000; i++) { const tmp = {a:i,b:i+1}; } return live.keep",
+        ),
+        list.new(),
+        limits,
+    )
     let completed = finish_cell(mut cell)
-    if completed.value_json != Some(clone(b"123")) || completed.usage.peak_bytes >
-        limits.charged_bytes {
+    if completed.value_json != Some(clone(b"123"))
+        || completed.usage.peak_bytes > limits.charged_bytes {
         fail("GC did not preserve the live object within its byte budget")
     }
     // A heap of empty objects that fills the memory limit is collected in bounded units: the
     // cell completes at the default quantum and no poll runs past it.
     let mut full = start_cell(
         string.from("const xs = []; for (let i = 0; i < 31400; i++) xs.push({}); return xs.length"),
-        list.new(), cell_limits())
+        list.new(),
+        cell_limits(),
+    )
     let filled = check_poll_bound(mut full, 2048u32, vm.SLICE_OVERRUN)
     if filled.value_json != Some(clone(b"31400")) {
         fail("a full heap of empty objects did not complete")
@@ -443,9 +634,13 @@ fn law_depth_and_gc() -> Result[(), ()] {
     // nowhere else, survive it: 0 + 1 + ... + 5999 = 17997000, plus the last value 5999.
     let mut roomy = cell_limits()
     roomy.charged_bytes = 2097152
-    let mut stored = start_cell(string.from(
-        "const m = new Map(); const big = []; const h = {list: [], last: null}; for (let i = 0; i < 4000; i++) big.push({}); m.set('big', big); m.set('h', h); for (let i = 0; i < 6000; i++) { h.list.push({v: i}); h.last = {v: i}; } let s = 0; for (let i = 0; i < h.list.length; i++) s += h.list[i].v; return s + h.last.v"),
-        list.new(), roomy)
+    let mut stored = start_cell(
+        string.from(
+            "const m = new Map(); const big = []; const h = {list: [], last: null}; for (let i = 0; i < 4000; i++) big.push({}); m.set('big', big); m.set('h', h); for (let i = 0; i < 6000; i++) { h.list.push({v: i}); h.last = {v: i}; } let s = 0; for (let i = 0; i < h.list.length; i++) s += h.list[i].v; return s + h.last.v",
+        ),
+        list.new(),
+        roomy,
+    )
     if finish_cell(mut stored).value_json != Some(clone(b"18002999")) {
         fail("an object stored during a collection was freed")
     }
@@ -454,12 +649,16 @@ fn law_depth_and_gc() -> Result[(), ()] {
     // natives of 48 bytes and a 64-byte promise), so 4,000 turns need 640,000 bytes, past the
     // 262,144-byte limit, unless they are collected. Each of the five awaits yields 1 (ECMA-262
     // §27.2.5.3, §27.2.4.1-5), so the sum is 5 * 4000 = 20000.
-    let mut churn = start_cell(string.from(
-        "const p = Promise.resolve(1); const f = () => 0; let s = 0; for (let i = 0; i < 4000; i++) { s += await p.finally(f); s += (await Promise.all([p]))[0]; s += (await Promise.allSettled([p]))[0].value; s += await Promise.any([p]); s += await Promise.race([p]); } return s"),
-        list.new(), limits)
+    let mut churn = start_cell(
+        string.from(
+            "const p = Promise.resolve(1); const f = () => 0; let s = 0; for (let i = 0; i < 4000; i++) { s += await p.finally(f); s += (await Promise.all([p]))[0]; s += (await Promise.allSettled([p]))[0].value; s += await Promise.any([p]); s += await Promise.race([p]); } return s",
+        ),
+        list.new(),
+        limits,
+    )
     let churned = finish_cell(mut churn)
-    if churned.value_json != Some(clone(b"20000")) || churned.usage.peak_bytes >
-        limits.charged_bytes {
+    if churned.value_json != Some(clone(b"20000"))
+        || churned.usage.peak_bytes > limits.charged_bytes {
         fail("per-call Promise natives and promises were not freed")
     }
     // Closures, bound functions and strings are freed once unreachable. Each of the 8,000 turns
@@ -469,9 +668,13 @@ fn law_depth_and_gc() -> Result[(), ()] {
     // the cell's own, and the three together 1,184,000, against the 262,144-byte limit. The
     // calls sum 0 + 1 + ... + 7999 = 31996000 and the lengths of "str0" to "str7999" sum
     // 3 * 8000 + 10 + 180 + 2700 + 28000 = 54890.
-    let mut kinds = start_cell(string.from(
-        "let t = 0; for (let i = 0; i < 8000; i++) { const f = () => i; const b = f.bind(null); const s = 'str' + i; t += b() + s.length; } return t"),
-        list.new(), limits)
+    let mut kinds = start_cell(
+        string.from(
+            "let t = 0; for (let i = 0; i < 8000; i++) { const f = () => i; const b = f.bind(null); const s = 'str' + i; t += b() + s.length; } return t",
+        ),
+        list.new(),
+        limits,
+    )
     let kept = finish_cell(mut kinds)
     if kept.value_json != Some(clone(b"32050890")) || kept.usage.peak_bytes > limits.charged_bytes {
         fail("closures, bound functions and strings were not freed")
@@ -535,22 +738,33 @@ fn finish_cell(mut cell: js.CellVm) -> js.CellOutcome {
 fn law_codemode_metering_and_output() -> Result[(), ()] {
     let mut limits = cell_limits()
     limits.steps = 4096
-    let mut cell = start_cell(string.from("try { while (true) {} } catch (_) { return 99; }"),
-        list.new(), limits)
+    let mut cell = start_cell(
+        string.from("try { while (true) {} } catch (_) { return 99; }"),
+        list.new(),
+        limits,
+    )
     let stopped = finish_cell(mut cell)
     let Some(e) = view stopped.error else {
         fail("guest caught a hard limit")
     }
-    if e.kind != Limit || e.limit != Some(Steps) || stopped.usage.steps != limits.steps ||
-        stopped.usage.result_bytes != 0 {
+    if e.kind != Limit
+        || e.limit != Some(Steps)
+        || stopped.usage.steps != limits.steps
+        || stopped.usage.result_bytes != 0 {
         fail("step exhaustion did not settle the cell")
     }
     limits = cell_limits()
     limits.steps = 64
-    match js.codemode_compile(string.from("let total = 0; for (const x of [1]) {}"), list.new(),
-        limits) {
-        Error(refused) => if refused.error.kind != Limit || refused.error.limit != Some(Steps) ||
-            refused.usage.steps != 64 {
+    match js.codemode_compile(
+        string.from("let total = 0; for (const x of [1]) {}"),
+        list.new(),
+        limits,
+    ) {
+        Error(
+            refused,
+        ) => if refused.error.kind != Limit
+            || refused.error.limit != Some(Steps)
+            || refused.usage.steps != 64 {
             fail("compile step exhaustion was not a typed limit")
         },
         Ok(_) => fail("compile ran past its step limit"),
@@ -558,13 +772,21 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     limits = cell_limits()
     limits.log_count = 2
     limits.log_bytes = 63
-    let mut log_cell = start_cell(string.from(
-        "console.info(''); console.warn('ééééé'); console.error('discard'); throw new Error('failed');"),
-        list.new(), limits)
+    let mut log_cell = start_cell(
+        string.from(
+            "console.info(''); console.warn('ééééé'); console.error('discard'); throw new Error('failed');",
+        ),
+        list.new(),
+        limits,
+    )
     let logged = finish_cell(mut log_cell)
-    if !logged.truncation.logs || list.len(logged.logs) != 2 || logged.logs[0].level != "info" ||
-        logged.logs[0].text != "" || logged.logs[1].level != "warn" || logged.logs[1].text !=
-        "éééé" || logged.usage.log_bytes != 8 {
+    if !logged.truncation.logs
+        || list.len(logged.logs) != 2
+        || logged.logs[0].level != "info"
+        || logged.logs[0].text != ""
+        || logged.logs[1].level != "warn"
+        || logged.logs[1].text != "éééé"
+        || logged.usage.log_bytes != 8 {
         fail("encoded log budget or UTF-8 clipping was wrong")
     }
     let Some(log_error) = view logged.error else {
@@ -574,19 +796,27 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         fail("clipping hid the guest exception")
     }
     limits.result_bytes = 4
-    let mut result_cell = start_cell(string.from("console.log(1); return 'abcdef'"), list.new(),
-        limits)
+    let mut result_cell = start_cell(
+        string.from("console.log(1); return 'abcdef'"),
+        list.new(),
+        limits,
+    )
     let clipped = finish_cell(mut result_cell)
     let Some(result_error) = view clipped.error else {
         fail("oversize JSON was returned")
     }
-    if result_error.limit != Some(ResultBytes) || clipped.value_json != None ||
-        clipped.usage.result_bytes != 0 || list.len(clipped.logs) != 1 || clipped.logs[0].text !=
-        "1" {
+    if result_error.limit != Some(ResultBytes)
+        || clipped.value_json != None
+        || clipped.usage.result_bytes != 0
+        || list.len(clipped.logs) != 1
+        || clipped.logs[0].text != "1" {
         fail("result limit published partial JSON or lost preceding console")
     }
-    let mut working = start_cell(string.from("return 'é'.repeat(1000).length"), list.new(),
-        cell_limits())
+    let mut working = start_cell(
+        string.from("return 'é'.repeat(1000).length"),
+        list.new(),
+        cell_limits(),
+    )
     let mut yields: u64 = 0
     loop {
         let before = js.codemode_usage(working).steps
@@ -612,30 +842,48 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
             _ => fail("pure native work requested a host operation"),
         }
     }
-    let mut queued = start_cell(string.from(
-        "return await Promise.resolve(0).then(() => { let n=0; for(let i=0;i<100;i++) n+=i; return n; })"),
-        list.new(), cell_limits())
+    let mut queued = start_cell(
+        string.from(
+            "return await Promise.resolve(0).then(() => { let n=0; for(let i=0;i<100;i++) n+=i; return n; })",
+        ),
+        list.new(),
+        cell_limits(),
+    )
     let settled = check_slices(mut queued, 32)
     if settled.value_json != Some(clone(b"4950")) {
         fail("resumed Promise reaction did not settle its caller")
     }
-    let mut iterating = start_cell(string.from(
-        "let r = 0; try { [1,2,3].forEach(x => { if (x == 2) throw new Error('stop'); r += x; }); } catch (e) { r += 10; } const sums = [0,1].map(() => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }); return [1,2,3].map(x => [x].reduce((a, b) => a + b * 2, 0)).concat(sums, [r, [3,4].findLast(x => x < 4)])"),
-        list.new(), cell_limits())
+    let mut iterating = start_cell(
+        string.from(
+            "let r = 0; try { [1,2,3].forEach(x => { if (x == 2) throw new Error('stop'); r += x; }); } catch (e) { r += 10; } const sums = [0,1].map(() => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }); return [1,2,3].map(x => [x].reduce((a, b) => a + b * 2, 0)).concat(sums, [r, [3,4].findLast(x => x < 4)])",
+        ),
+        list.new(),
+        cell_limits(),
+    )
     let iterated = check_slices(mut iterating, 32)
     if iterated.value_json != Some(clone(b"[2,4,6,1225,1225,11,3]")) {
         fail("array callbacks did not resume between slices")
     }
-    let mut callbacks = start_cell(string.from(
-        "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; const sorted = [3,1,2].sort((a,b) => ({valueOf(){slow(); return a-b}})); let m = 0, s = 0; new Map([[1,2],[3,4]]).forEach((v,k) => { m += slow() + v*k; }); new Set([1,2]).forEach(v => { s += slow() + v; }); const a = Array.from({get length(){slow(); return 2}, get 0(){return slow()}, 1:2}, v => slow()+v); const r = 'a-a'.replaceAll('a', () => ({toString(){return slow()}})); const re = 'a1a2'.replace(/a(.)/g, (x,n) => slow()+n); const o = {get n(){return slow()}, toJSON(){return [this.n]}}; const j = JSON.parse({toString(){return JSON.stringify({o})}}, (k,v) => typeof v == 'number' ? v + slow() : v); const v = Number({valueOf(){return slow()}}); const t = String({[Symbol.toPrimitive](hint){return hint + slow()}}); return [sorted,m,s,a,r,re,o.n,j,v,t];"),
-        list.new(), cell_limits())
-    if check_slices(mut callbacks, 32).value_json != Some(clone(
-        b"[[1,2,3],2464,2453,[2450,1227],\"1225-1225\",\"1225112252\",1225,{\"o\":[2450]},1225,\"string1225\"]")) {
+    let mut callbacks = start_cell(
+        string.from(
+            "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; const sorted = [3,1,2].sort((a,b) => ({valueOf(){slow(); return a-b}})); let m = 0, s = 0; new Map([[1,2],[3,4]]).forEach((v,k) => { m += slow() + v*k; }); new Set([1,2]).forEach(v => { s += slow() + v; }); const a = Array.from({get length(){slow(); return 2}, get 0(){return slow()}, 1:2}, v => slow()+v); const r = 'a-a'.replaceAll('a', () => ({toString(){return slow()}})); const re = 'a1a2'.replace(/a(.)/g, (x,n) => slow()+n); const o = {get n(){return slow()}, toJSON(){return [this.n]}}; const j = JSON.parse({toString(){return JSON.stringify({o})}}, (k,v) => typeof v == 'number' ? v + slow() : v); const v = Number({valueOf(){return slow()}}); const t = String({[Symbol.toPrimitive](hint){return hint + slow()}}); return [sorted,m,s,a,r,re,o.n,j,v,t];",
+        ),
+        list.new(),
+        cell_limits(),
+    )
+    if check_slices(mut callbacks, 32).value_json
+        != Some(clone(
+            b"[[1,2,3],2464,2453,[2450,1227],\"1225-1225\",\"1225112252\",1225,{\"o\":[2450]},1225,\"string1225\"]",
+        )) {
         fail("native callback continuation lost its result")
     }
-    let mut bulk = start_cell(string.from(
-        "const a = []; a[1023] = 1; a.fill(7); const b = a.slice(1); b[0] = 2; b.reverse(); const c = new Array(64).fill(1); return [b.length,b[0],b[1022],b.lastIndexOf(7),[c,c].flat().join(',').length];"),
-        list.new(), cell_limits())
+    let mut bulk = start_cell(
+        string.from(
+            "const a = []; a[1023] = 1; a.fill(7); const b = a.slice(1); b[0] = 2; b.reverse(); const c = new Array(64).fill(1); return [b.length,b[0],b[1022],b.lastIndexOf(7),[c,c].flat().join(',').length];",
+        ),
+        list.new(),
+        cell_limits(),
+    )
     // Flattening two 64-element arrays produces 128 ones with 127 commas.
     if check_slices(mut bulk, 32).value_json != Some(clone(b"[1023,7,2,1021,255]")) {
         fail("bulk array work did not resume with its complete value")
@@ -645,13 +893,18 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // call's fixed charge, so the slack is that charge less its first step.
     let mut atomic = start_cell(
         string.from("return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"),
-        list.new(), cell_limits())
-    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(
-        clone(b"[42,true]")) {
+        list.new(),
+        cell_limits(),
+    )
+    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json
+        != Some(clone(b"[42,true]")) {
         fail("atomic JSON or regex leaf did not wait for a fresh poll")
     }
-    let mut oversized = start_cell(string.from("return JSON.parse(' '.repeat(31) + '42')"),
-        list.new(), cell_limits())
+    let mut oversized = start_cell(
+        string.from("return JSON.parse(' '.repeat(31) + '42')"),
+        list.new(),
+        cell_limits(),
+    )
     let stopped_parse = check_slices(mut oversized, 32)
     let Some(parse_error) = view stopped_parse.error else {
         fail("oversized atomic JSON parse did not stop")
@@ -663,8 +916,8 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // the input snapshot alone. The 4 KiB allowance covers base VM bookkeeping,
     // but cannot cover that 16 KiB snapshot.
     let source = "const a = []; a[2047] = 1; if (Date.now()) a.sort((a,b) => 0); return null;"
-    let control_program = result.unwrap(
-        js.codemode_compile(string.from(source), list.new(), cell_limits()))
+    let control_program = result
+        .unwrap(js.codemode_compile(string.from(source), list.new(), cell_limits()))
     let mut control = result.unwrap(js.codemode_start(take control_program, 42, 0))
     let control_result = finish_cell(mut control)
     if control_result.value_json != Some(clone(b"null")) {
@@ -683,34 +936,64 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     let mut builtin_cases: List[(String, Bytes)] = list.new()
     // The getter sums 0 through 49. Its returned object is shared by both
     // properties and the clone's self-reference must point to the clone.
-    list.push(mut builtin_cases, (string.from(
-        "const shared = { n: 7 }; const src = { get answer() { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }, shared, other:shared }; src.self = src; const c = structuredClone(src); return [c.answer, c.self === c, c.shared === c.other, c.shared !== shared];"),
-        clone(b"[1225,true,true,true]")))
+    list.push(
+        mut builtin_cases,
+        (
+            string.from(
+                "const shared = { n: 7 }; const src = { get answer() { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }, shared, other:shared }; src.self = src; const c = structuredClone(src); return [c.answer, c.self === c, c.shared === c.other, c.shared !== shared];",
+            ),
+            clone(b"[1225,true,true,true]"),
+        ),
+    )
     // Each user call below sums 0 through 49 inside a generator, Promise executor, groupBy
     // key function, entry getter, spread getter or generator-fed Map constructor; at a
     // quantum of 1 every one must run as a driver frame rather than a nested run loop.
-    list.push(mut builtin_cases, (string.from(
-        "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; function* g() { yield slow(); yield 2; } const p = await new Promise(r => r(slow())); const grp = Object.groupBy([1,2,3], x => (slow(), x % 2 ? 'odd' : 'even')); const fe = Object.fromEntries([{get 0() { return 'k'; }, get 1() { return slow(); }}]); const sp = {...{get a() { return slow(); }}}; function* pairs() { yield ['x', slow()]; } const m = new Map(pairs()); return [[...g()], Math.max(...g()), p, grp.odd, grp.even, fe.k, sp.a, m.get('x')];"),
-        clone(b"[[1225,2],1225,1225,[1,3],[2],1225,1225,1225]")))
+    list.push(
+        mut builtin_cases,
+        (
+            string.from(
+                "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; function* g() { yield slow(); yield 2; } const p = await new Promise(r => r(slow())); const grp = Object.groupBy([1,2,3], x => (slow(), x % 2 ? 'odd' : 'even')); const fe = Object.fromEntries([{get 0() { return 'k'; }, get 1() { return slow(); }}]); const sp = {...{get a() { return slow(); }}}; function* pairs() { yield ['x', slow()]; } const m = new Map(pairs()); return [[...g()], Math.max(...g()), p, grp.odd, grp.even, fe.k, sp.a, m.get('x')];",
+            ),
+            clone(b"[[1225,2],1225,1225,[1,3],[2],1225,1225,1225]"),
+        ),
+    )
     // Builtin arguments convert by ToPrimitive (ECMA-262 §7.1.1): padStart takes ToLength then
     // ToString of its fill (valueOf 5, toString '-'), a computed key takes ToPropertyKey, concat
     // passes the hint "string", and each of Math.max's two conversions calls the hook once.
-    list.push(mut builtin_cases, (string.from(
-        "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; let calls = 0; const two = {valueOf() { calls++; slow(); return 2; }}; const o = {}; o[{toString() { return 'k' + slow(); }}] = 1; return ['abc'.padStart({valueOf() { return slow() ? 5 : 0; }}, {toString() { return '-'; }}), Math.max({valueOf() { return slow(); }}, 3), Object.keys(o)[0], 'x'.concat({[Symbol.toPrimitive](h) { return h; }}), Math.max(two, two), calls];"),
-        clone(b"[\"--abc\",1225,\"k1225\",\"xstring\",2,2]")))
+    list.push(
+        mut builtin_cases,
+        (
+            string.from(
+                "const slow = () => { let n = 0; for (let i = 0; i < 50; i++) n += i; return n; }; let calls = 0; const two = {valueOf() { calls++; slow(); return 2; }}; const o = {}; o[{toString() { return 'k' + slow(); }}] = 1; return ['abc'.padStart({valueOf() { return slow() ? 5 : 0; }}, {toString() { return '-'; }}), Math.max({valueOf() { return slow(); }}, 3), Object.keys(o)[0], 'x'.concat({[Symbol.toPrimitive](h) { return h; }}), Math.max(two, two), calls];",
+            ),
+            clone(b"[\"--abc\",1225,\"k1225\",\"xstring\",2,2]"),
+        ),
+    )
     // No step of a conversion runs twice. Array.prototype.toString is `join`, which reads the
     // length once (ECMA-262 §23.1.3.18 step 2): the element `a` pushes during its own conversion
     // is past that length, so the string is "A,B", `a` converts once, and `b` follows it. A
     // typed array reads its source list before it converts any value (§23.2.5.1), so the 0 that
     // the first value's hook puts in front of the list is not in the result.
-    list.push(mut builtin_cases, (string.from(
-        "let calls = 0; const order = []; const list = []; const a = {toString() { calls++; order.push('a'); list.push('late'); return 'A'; }}; const b = {toString() { order.push('b'); return 'B'; }}; list.push(a, b); let n = 0; const src = []; const h = {valueOf() { n++; src.unshift(0); return 1; }}; src.push(h, 2); return [String(list), calls, order.join(''), list.length, Array.from(new Uint8Array(src)), n];"),
-        clone(b"[\"A,B\",1,\"ab\",3,[1,2],1]")))
+    list.push(
+        mut builtin_cases,
+        (
+            string.from(
+                "let calls = 0; const order = []; const list = []; const a = {toString() { calls++; order.push('a'); list.push('late'); return 'A'; }}; const b = {toString() { order.push('b'); return 'B'; }}; list.push(a, b); let n = 0; const src = []; const h = {valueOf() { n++; src.unshift(0); return 1; }}; src.push(h, 2); return [String(list), calls, order.join(''), list.length, Array.from(new Uint8Array(src)), n];",
+            ),
+            clone(b"[\"A,B\",1,\"ab\",3,[1,2],1]"),
+        ),
+    )
     // A computed key in an object pattern takes ToPropertyKey once (ECMA-262 §14.3.3.1): the
     // rest exclusion reuses the key the read used, so `k.toString` runs once and `a` leaves.
-    list.push(mut builtin_cases, (string.from(
-        "let calls = 0; const k = {toString() { calls++; return 'a'; }}; const {[k]: a, ...rest} = {a: 1, b: 2}; return [a, rest, calls];"),
-        clone(b"[1,{\"b\":2},1]")))
+    list.push(
+        mut builtin_cases,
+        (
+            string.from(
+                "let calls = 0; const k = {toString() { calls++; return 'a'; }}; const {[k]: a, ...rest} = {a: 1, b: 2}; return [a, rest, calls];",
+            ),
+            clone(b"[1,{\"b\":2},1]"),
+        ),
+    )
     for (snippet, expected) in builtin_cases {
         let mut sample = start_cell(clone(snippet), list.new(), cell_limits())
         if check_slices(mut sample, 1).value_json != Some(clone(expected)) {
@@ -727,9 +1010,13 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // insert would cost about 3072^2 / 2 entry reads per collection.
     limits = cell_limits()
     limits.steps = 2000000
-    let mut keyed = start_cell(string.from(
-        "const ks = []; for (let i = 0; i < 3072; i++) ks.push('k' + i); const m = new Map(); for (const k of ks) m.set(k, 1); const s = new Set(); for (const k of ks) s.add(k); return [m.size, s.size, m.get('k3071'), s.has('k0')];"),
-        list.new(), limits)
+    let mut keyed = start_cell(
+        string.from(
+            "const ks = []; for (let i = 0; i < 3072; i++) ks.push('k' + i); const m = new Map(); for (const k of ks) m.set(k, 1); const s = new Set(); for (const k of ks) s.add(k); return [m.size, s.size, m.get('k3071'), s.has('k0')];",
+        ),
+        list.new(),
+        limits,
+    )
     let built = check_slices(mut keyed, 4096)
     if built.value_json != Some(clone(b"[3072,3072,1,true]")) {
         fail("building a 3072-key Map and Set did not finish within its step limit")
@@ -745,16 +1032,24 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // iteration, so the extra steps are at least 50,000 * 3 * (1 + 12) = 1,950,000. 100,000 method
     // reads must also fit the 4 MiB heap limit.
     limits = cell_limits()
-    let mut bare = start_cell(string.from(
-        "const a = [1]; for (let i = 0; i < 50000; i++) { } return [a.at === [].at, Date.now === Date.now];"),
-        list.new(), limits)
-    let mut calls = start_cell(string.from(
-        "const a = [1]; for (let i = 0; i < 50000; i++) { Math.abs(i); a.at(0); Date.now(); } return [a.at === [].at, Date.now === Date.now];"),
-        list.new(), limits)
+    let mut bare = start_cell(
+        string.from(
+            "const a = [1]; for (let i = 0; i < 50000; i++) { } return [a.at === [].at, Date.now === Date.now];",
+        ),
+        list.new(),
+        limits,
+    )
+    let mut calls = start_cell(
+        string.from(
+            "const a = [1]; for (let i = 0; i < 50000; i++) { Math.abs(i); a.at(0); Date.now(); } return [a.at === [].at, Date.now === Date.now];",
+        ),
+        list.new(),
+        limits,
+    )
     let bare_out = check_slices(mut bare, 4096)
     let calls_out = check_slices(mut calls, 4096)
-    if calls_out.value_json != Some(clone(b"[true,true]")) || bare_out.value_json != Some(
-        clone(b"[true,true]")) {
+    if calls_out.value_json != Some(clone(b"[true,true]"))
+        || bare_out.value_json != Some(clone(b"[true,true]")) {
         fail("builtin method reads were not one intrinsic each or ran out of memory")
     }
     if calls_out.usage.steps < bare_out.usage.steps + 1950000 {
@@ -772,191 +1067,607 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
 @test
 fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     let mut table: List[(u32, String)] = list.new()
-    list.push(mut table, (1u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.keys(o)")))
-    list.push(mut table, (2u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.values(o)")))
-    list.push(mut table, (3u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.entries(o)")))
-    list.push(mut table, (4u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Object.fromEntries(a.map(x => [x, x]))")))
-    list.push(mut table, (5u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.assign({}, o)")))
-    list.push(mut table, (6u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.freeze(o)")))
-    list.push(mut table, (7u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.isFrozen(o)")))
-    list.push(mut table, (8u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.hasOwn(o, 'k5')")))
+    list.push(
+        mut table,
+        (
+            1u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.keys(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            2u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.values(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            3u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.entries(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            4u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Object.fromEntries(a.map(x => [x, x]))",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            5u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.assign({}, o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            6u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.freeze(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            7u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.isFrozen(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            8u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; Object.hasOwn(o, 'k5')",
+            ),
+        ),
+    )
     list.push(mut table, (9u32, string.from("Object.is(1, 1)")))
-    list.push(mut table, (10u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Object.groupBy(a, x => x % 2)")))
+    list.push(
+        mut table,
+        (
+            10u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Object.groupBy(a, x => x % 2)",
+            ),
+        ),
+    )
     list.push(mut table, (11u32, string.from("Object.create(null)")))
-    list.push(mut table, (12u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; function* g() { yield* a; } o.toString()")))
-    list.push(mut table, (13u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; o.hasOwnProperty('k1')")))
+    list.push(
+        mut table,
+        (
+            12u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; function* g() { yield* a; } o.toString()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            13u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; o.hasOwnProperty('k1')",
+            ),
+        ),
+    )
     list.push(mut table, (20u32, string.from("Array(1000)")))
-    list.push(mut table, (21u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.isArray(a)")))
-    list.push(mut table, (22u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.from(a)")))
-    list.push(mut table, (23u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.of(...a)")))
-    list.push(mut table,
-        (24u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.push(...a)")))
-    list.push(mut table,
-        (25u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.pop()")))
-    list.push(mut table,
-        (26u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.shift()")))
-    list.push(mut table, (27u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.unshift(...a)")))
-    list.push(mut table,
-        (28u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.slice()")))
-    list.push(mut table, (29u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.splice(0, 50, ...a)")))
-    list.push(mut table,
-        (30u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.concat(a)")))
-    list.push(mut table,
-        (31u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.join('-')")))
-    list.push(mut table, (32u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.indexOf(-1)")))
-    list.push(mut table, (33u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.lastIndexOf(-1)")))
-    list.push(mut table, (34u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.includes(-1)")))
-    list.push(mut table,
-        (35u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.at(-1)")))
-    list.push(mut table,
-        (36u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reverse()")))
-    list.push(mut table, (37u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toReversed()")))
-    list.push(mut table,
-        (38u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.sort()")))
-    list.push(mut table,
-        (39u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSorted()")))
-    list.push(mut table,
-        (40u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.fill(0)")))
-    list.push(mut table, (41u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); [a, [a]].flat(2)")))
-    list.push(mut table, (42u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.flatMap(x => [x, x])")))
-    list.push(mut table, (43u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.map(x => x)")))
-    list.push(mut table, (44u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.filter(x => x)")))
-    list.push(mut table, (45u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reduce((p, x) => p + x, 0)")))
-    list.push(mut table, (46u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reduceRight((p, x) => p + x, 0)")))
-    list.push(mut table, (47u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.forEach(x => x)")))
-    list.push(mut table, (48u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.find(x => x < 0)")))
-    list.push(mut table, (49u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findIndex(x => x < 0)")))
-    list.push(mut table, (50u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findLast(x => x < 0)")))
-    list.push(mut table, (51u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findLastIndex(x => x < 0)")))
-    list.push(mut table, (52u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.some(x => x < 0)")))
-    list.push(mut table, (53u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.every(x => x >= 0)")))
-    list.push(mut table, (54u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.entries()]")))
-    list.push(mut table, (55u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.keys()]")))
-    list.push(mut table, (56u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.values()]")))
-    list.push(mut table,
-        (57u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.with(0, 1)")))
-    list.push(mut table, (58u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSpliced(0, 50)")))
-    list.push(mut table,
-        (60u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); String(a)")))
-    list.push(mut table, (61u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCharCode(...a)")))
-    list.push(mut table, (62u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCodePoint(...a)")))
-    list.push(mut table,
-        (63u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charAt(5)")))
-    list.push(mut table,
-        (64u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charCodeAt(5)")))
-    list.push(mut table, (65u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.codePointAt(5)")))
-    list.push(mut table,
-        (66u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.at(-1)")))
-    list.push(mut table,
-        (67u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.slice(1)")))
-    list.push(mut table,
-        (68u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.substring(1)")))
-    list.push(mut table,
-        (69u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.indexOf('y')")))
-    list.push(mut table, (70u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.lastIndexOf('y')")))
-    list.push(mut table,
-        (71u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.includes('y')")))
-    list.push(mut table, (72u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.startsWith('xy')")))
-    list.push(mut table, (73u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.endsWith('xy')")))
-    list.push(mut table,
-        (74u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.split('')")))
-    list.push(mut table, (75u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replace('x', 'y')")))
-    list.push(mut table, (76u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replaceAll('x', 'yy')")))
-    list.push(mut table,
-        (77u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.match(/x/g)")))
-    list.push(mut table, (78u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; [...s.matchAll(/x/g)]")))
-    list.push(mut table,
-        (79u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.search(/y/)")))
-    list.push(mut table, (80u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (' ' + s + ' ').trim()")))
-    list.push(mut table, (81u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (' ' + s).trimStart()")))
-    list.push(mut table, (82u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (s + ' ').trimEnd()")))
-    list.push(mut table, (83u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padStart(1000, 'ab')")))
-    list.push(mut table, (84u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padEnd(1000, 'ab')")))
-    list.push(mut table,
-        (85u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.repeat(100)")))
-    list.push(mut table,
-        (86u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toUpperCase()")))
-    list.push(mut table,
-        (87u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toLowerCase()")))
-    list.push(mut table, (88u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.localeCompare(s + 'y')")))
-    list.push(mut table, (89u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.concat(...a)")))
-    list.push(mut table,
-        (100u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number(s)")))
+    list.push(
+        mut table,
+        (
+            21u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.isArray(a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            22u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.from(a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            23u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Array.of(...a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (24u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.push(...a)")),
+    )
+    list.push(
+        mut table,
+        (25u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.pop()")),
+    )
+    list.push(
+        mut table,
+        (26u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.shift()")),
+    )
+    list.push(
+        mut table,
+        (
+            27u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.unshift(...a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (28u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.slice()")),
+    )
+    list.push(
+        mut table,
+        (
+            29u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.splice(0, 50, ...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (30u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.concat(a)")),
+    )
+    list.push(
+        mut table,
+        (31u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.join('-')")),
+    )
+    list.push(
+        mut table,
+        (
+            32u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.indexOf(-1)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            33u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.lastIndexOf(-1)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            34u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.includes(-1)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (35u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.at(-1)")),
+    )
+    list.push(
+        mut table,
+        (36u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reverse()")),
+    )
+    list.push(
+        mut table,
+        (
+            37u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toReversed()"),
+        ),
+    )
+    list.push(
+        mut table,
+        (38u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.sort()")),
+    )
+    list.push(
+        mut table,
+        (39u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSorted()")),
+    )
+    list.push(
+        mut table,
+        (40u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.fill(0)")),
+    )
+    list.push(
+        mut table,
+        (
+            41u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); [a, [a]].flat(2)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            42u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.flatMap(x => [x, x])",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            43u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.map(x => x)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            44u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.filter(x => x)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            45u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reduce((p, x) => p + x, 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            46u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.reduceRight((p, x) => p + x, 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            47u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.forEach(x => x)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            48u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.find(x => x < 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            49u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findIndex(x => x < 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            50u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findLast(x => x < 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            51u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.findLastIndex(x => x < 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            52u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.some(x => x < 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            53u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.every(x => x >= 0)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            54u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.entries()]"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            55u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.keys()]"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            56u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); [...a.values()]"),
+        ),
+    )
+    list.push(
+        mut table,
+        (57u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.with(0, 1)")),
+    )
+    list.push(
+        mut table,
+        (
+            58u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toSpliced(0, 50)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (60u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); String(a)")),
+    )
+    list.push(
+        mut table,
+        (
+            61u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCharCode(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            62u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); String.fromCodePoint(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (63u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charAt(5)")),
+    )
+    list.push(
+        mut table,
+        (64u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.charCodeAt(5)")),
+    )
+    list.push(
+        mut table,
+        (
+            65u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.codePointAt(5)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (66u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.at(-1)")),
+    )
+    list.push(
+        mut table,
+        (67u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.slice(1)")),
+    )
+    list.push(
+        mut table,
+        (68u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.substring(1)")),
+    )
+    list.push(
+        mut table,
+        (69u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.indexOf('y')")),
+    )
+    list.push(
+        mut table,
+        (
+            70u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.lastIndexOf('y')"),
+        ),
+    )
+    list.push(
+        mut table,
+        (71u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.includes('y')")),
+    )
+    list.push(
+        mut table,
+        (
+            72u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.startsWith('xy')"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            73u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.endsWith('xy')"),
+        ),
+    )
+    list.push(
+        mut table,
+        (74u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.split('')")),
+    )
+    list.push(
+        mut table,
+        (
+            75u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replace('x', 'y')"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            76u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.replaceAll('x', 'yy')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (77u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.match(/x/g)")),
+    )
+    list.push(
+        mut table,
+        (
+            78u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; [...s.matchAll(/x/g)]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (79u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.search(/y/)")),
+    )
+    list.push(
+        mut table,
+        (
+            80u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (' ' + s + ' ').trim()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            81u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (' ' + s).trimStart()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            82u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; (s + ' ').trimEnd()"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            83u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padStart(1000, 'ab')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            84u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.padEnd(1000, 'ab')"),
+        ),
+    )
+    list.push(
+        mut table,
+        (85u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.repeat(100)")),
+    )
+    list.push(
+        mut table,
+        (86u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toUpperCase()")),
+    )
+    list.push(
+        mut table,
+        (87u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.toLowerCase()")),
+    )
+    list.push(
+        mut table,
+        (
+            88u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.localeCompare(s + 'y')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            89u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; s.concat(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (100u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number(s)")),
+    )
     list.push(mut table, (101u32, string.from("Number.isNaN(1)")))
     list.push(mut table, (102u32, string.from("Number.isFinite(1)")))
     list.push(mut table, (103u32, string.from("Number.isInteger(1)")))
     list.push(mut table, (104u32, string.from("Number.isSafeInteger(1)")))
-    list.push(mut table, (105u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number.parseInt(s)")))
-    list.push(mut table, (106u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number.parseFloat(s)")))
+    list.push(
+        mut table,
+        (
+            105u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number.parseInt(s)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            106u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Number.parseFloat(s)"),
+        ),
+    )
     list.push(mut table, (107u32, string.from("(1.5).toFixed(20)")))
     list.push(mut table, (108u32, string.from("(255).toString(2)")))
-    list.push(mut table, (109u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } (1234567.891).toLocaleString()")))
-    list.push(mut table,
-        (110u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isNaN(s)")))
-    list.push(mut table,
-        (111u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isFinite(s)")))
-    list.push(mut table,
-        (112u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Boolean(s)")))
-    list.push(mut table, (113u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; BigInt(s.length)")))
-    list.push(mut table, (114u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } (2n ** 200n).toString()")))
+    list.push(
+        mut table,
+        (
+            109u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } (1234567.891).toLocaleString()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (110u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isNaN(s)")),
+    )
+    list.push(
+        mut table,
+        (111u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; isFinite(s)")),
+    )
+    list.push(
+        mut table,
+        (112u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; Boolean(s)")),
+    )
+    list.push(
+        mut table,
+        (
+            113u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; BigInt(s.length)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            114u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } (2n ** 200n).toString()",
+            ),
+        ),
+    )
     list.push(mut table, (115u32, string.from("Symbol('x')")))
     list.push(mut table, (120u32, string.from("Math.abs(-1)")))
     list.push(mut table, (121u32, string.from("Math.floor(1.5)")))
@@ -966,10 +1677,20 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (125u32, string.from("Math.sqrt(2)")))
     list.push(mut table, (126u32, string.from("Math.cbrt(2)")))
     list.push(mut table, (127u32, string.from("Math.pow(2, 10)")))
-    list.push(mut table, (128u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.min(...a)")))
-    list.push(mut table, (129u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max(...a)")))
+    list.push(
+        mut table,
+        (
+            128u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.min(...a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            129u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max(...a)"),
+        ),
+    )
     list.push(mut table, (130u32, string.from("Math.sign(-2)")))
     list.push(mut table, (131u32, string.from("Math.exp(1)")))
     list.push(mut table, (132u32, string.from("Math.expm1(1)")))
@@ -987,173 +1708,648 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (144u32, string.from("Math.sinh(1)")))
     list.push(mut table, (145u32, string.from("Math.cosh(1)")))
     list.push(mut table, (146u32, string.from("Math.tanh(1)")))
-    list.push(mut table, (147u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.hypot(...a)")))
+    list.push(
+        mut table,
+        (
+            147u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.hypot(...a)"),
+        ),
+    )
     list.push(mut table, (148u32, string.from("Math.clz32(1)")))
     list.push(mut table, (149u32, string.from("Math.imul(3, 4)")))
     list.push(mut table, (150u32, string.from("Math.fround(1.1)")))
     list.push(mut table, (151u32, string.from("Math.random()")))
-    list.push(mut table, (160u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); JSON.parse(JSON.stringify(a))")))
-    list.push(mut table, (161u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; JSON.stringify(o)")))
-    list.push(mut table, (170u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); new Map(a.map(x => [x, x]))")))
-    list.push(mut table, (171u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.get(99)")))
-    list.push(mut table, (172u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.set(1000, 1)")))
-    list.push(mut table, (173u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.has(99)")))
-    list.push(mut table, (174u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.delete(99)")))
-    list.push(mut table, (175u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.clear()")))
-    list.push(mut table, (176u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.keys()]")))
-    list.push(mut table, (177u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.values()]")))
-    list.push(mut table, (178u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.entries()]")))
-    list.push(mut table, (179u32, string.from(
-        "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.forEach(v => v)")))
-    list.push(mut table, (180u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Map.groupBy(a, x => x % 7)")))
-    list.push(mut table,
-        (185u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); new Set(a)")))
-    list.push(mut table, (186u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.add(1000)")))
-    list.push(mut table, (187u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.has(99)")))
-    list.push(mut table, (188u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.delete(99)")))
-    list.push(mut table, (189u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.clear()")))
-    list.push(mut table, (190u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); [...t.values()]")))
-    list.push(mut table, (191u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); [...t.entries()]")))
-    list.push(mut table, (192u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.forEach(v => v)")))
-    list.push(mut table, (193u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.union(t)")))
-    list.push(mut table, (194u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.intersection(t)")))
-    list.push(mut table, (195u32, string.from(
-        "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.difference(t)")))
+    list.push(
+        mut table,
+        (
+            160u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); JSON.parse(JSON.stringify(a))",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            161u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; JSON.stringify(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            170u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); new Map(a.map(x => [x, x]))",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            171u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.get(99)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            172u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.set(1000, 1)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            173u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.has(99)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            174u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.delete(99)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            175u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.clear()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            176u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.keys()]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            177u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.values()]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            178u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); [...m.entries()]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            179u32,
+            string.from(
+                "const m = new Map(); for (let i = 0; i < 100; i++) m.set(i, i); m.forEach(v => v)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            180u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Map.groupBy(a, x => x % 7)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (185u32, string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); new Set(a)")),
+    )
+    list.push(
+        mut table,
+        (
+            186u32,
+            string.from("const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.add(1000)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            187u32,
+            string.from("const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.has(99)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            188u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.delete(99)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            189u32,
+            string.from("const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.clear()"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            190u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); [...t.values()]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            191u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); [...t.entries()]",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            192u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.forEach(v => v)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            193u32,
+            string.from("const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.union(t)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            194u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.intersection(t)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            195u32,
+            string.from(
+                "const t = new Set(); for (let i = 0; i < 100; i++) t.add(i); t.difference(t)",
+            ),
+        ),
+    )
     list.push(mut table, (200u32, string.from("await new Promise(r => r(1))")))
     list.push(mut table, (201u32, string.from("await Promise.resolve(1)")))
     list.push(mut table, (202u32, string.from("await Promise.reject(1).catch(e => e)")))
     list.push(mut table, (209u32, string.from("await Promise.reject(1).catch(e => e)")))
-    list.push(mut table, (203u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)")))
-    list.push(mut table, (290u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)")))
-    list.push(mut table, (291u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)")))
-    list.push(mut table, (204u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])")))
-    list.push(mut table, (292u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])")))
-    list.push(mut table, (293u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])")))
-    list.push(mut table, (205u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.race(a)")))
-    list.push(mut table, (206u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.any(a); await Promise.any([Promise.reject(1)]).catch(e => e)")))
-    list.push(mut table, (294u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.any(a); await Promise.any([Promise.reject(1)]).catch(e => e)")))
+    list.push(
+        mut table,
+        (
+            203u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            290u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            291u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.all(a); await Promise.all([Promise.reject(1)]).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            204u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            292u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            293u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.allSettled([...a, Promise.reject(1)])",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            205u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.race(a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            206u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.any(a); await Promise.any([Promise.reject(1)]).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            294u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); await Promise.any(a); await Promise.any([Promise.reject(1)]).catch(e => e)",
+            ),
+        ),
+    )
     list.push(mut table, (207u32, string.from("Promise.withResolvers()")))
     list.push(mut table, (208u32, string.from("await Promise.resolve(1).then(x => x)")))
-    list.push(mut table, (210u32, string.from(
-        "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)")))
-    list.push(mut table, (295u32, string.from(
-        "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)")))
-    list.push(mut table, (296u32, string.from(
-        "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)")))
+    list.push(
+        mut table,
+        (
+            210u32,
+            string.from(
+                "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            295u32,
+            string.from(
+                "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            296u32,
+            string.from(
+                "await Promise.resolve(1).finally(() => 0); await Promise.reject(1).finally(() => 0).catch(e => e)",
+            ),
+        ),
+    )
     list.push(mut table, (215u32, string.from("new RegExp('x+')")))
-    list.push(mut table,
-        (216u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")))
-    list.push(mut table,
-        (217u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.exec(s)")))
+    list.push(
+        mut table,
+        (216u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")),
+    )
+    list.push(
+        mut table,
+        (217u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.exec(s)")),
+    )
     list.push(mut table, (220u32, string.from("new Date(0)")))
     list.push(mut table, (221u32, string.from("Date.now()")))
     list.push(mut table, (222u32, string.from("Date.parse('2020-01-01')")))
     list.push(mut table, (223u32, string.from("new Date(0).getTime()")))
-    list.push(mut table, (224u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } new Date(0).toISOString()")))
-    list.push(mut table, (225u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } new Date(0).toLocaleString()")))
-    list.push(mut table, (230u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new URL('https://a.b/?' + s)")))
-    list.push(mut table, (231u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; new URLSearchParams(o)")))
-    list.push(mut table, (232u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.get('k99')")))
-    list.push(mut table, (233u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.getAll('k99')")))
-    list.push(mut table, (234u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.has('k99')")))
-    list.push(mut table, (235u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.set('k0', 'w')")))
-    list.push(mut table, (236u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.append('k', 'v')")))
-    list.push(mut table, (237u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.delete('k0')")))
-    list.push(mut table, (238u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); function* g() { yield* a; } u.toString()")))
-    list.push(mut table, (239u32, string.from(
-        "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); [...u.entries()]")))
+    list.push(
+        mut table,
+        (
+            224u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } new Date(0).toISOString()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            225u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } new Date(0).toLocaleString()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            230u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new URL('https://a.b/?' + s)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            231u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; new URLSearchParams(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            232u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.get('k99')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            233u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.getAll('k99')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            234u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.has('k99')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            235u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.set('k0', 'w')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            236u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.append('k', 'v')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            237u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.delete('k0')",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            238u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); function* g() { yield* a; } u.toString()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            239u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); [...u.entries()]",
+            ),
+        ),
+    )
     list.push(mut table, (240u32, string.from("new Uint8Array(1000)")))
-    list.push(mut table, (241u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Uint8Array.from(a)")))
-    list.push(mut table, (242u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); new Uint8Array(a).slice(1)")))
+    list.push(
+        mut table,
+        (
+            241u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Uint8Array.from(a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            242u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); new Uint8Array(a).slice(1)",
+            ),
+        ),
+    )
     list.push(mut table, (243u32, string.from("new TextEncoder()")))
-    list.push(mut table, (244u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new TextEncoder().encode(s)")))
+    list.push(
+        mut table,
+        (
+            244u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new TextEncoder().encode(s)",
+            ),
+        ),
+    )
     list.push(mut table, (245u32, string.from("new TextDecoder()")))
-    list.push(mut table, (246u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); new TextDecoder().decode(new Uint8Array(a))")))
+    list.push(
+        mut table,
+        (
+            246u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); new TextDecoder().decode(new Uint8Array(a))",
+            ),
+        ),
+    )
     list.push(mut table, (247u32, string.from("atob('eHh4')")))
-    list.push(mut table,
-        (248u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; btoa(s)")))
-    list.push(mut table,
-        (255u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new Error(s)")))
-    list.push(mut table, (256u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new TypeError(s)")))
-    list.push(mut table, (257u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new RangeError(s)")))
-    list.push(mut table, (258u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new SyntaxError(s)")))
-    list.push(mut table, (259u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new ReferenceError(s)")))
-    list.push(mut table, (265u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.log(...a)")))
-    list.push(mut table, (266u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.warn(...a)")))
-    list.push(mut table, (267u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.error(...a)")))
-    list.push(mut table, (268u32, string.from(
-        "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; structuredClone(o)")))
-    list.push(mut table, (269u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.info(...a)")))
-    list.push(mut table, (270u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; encodeURIComponent(s)")))
-    list.push(mut table, (271u32, string.from(
-        "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; decodeURIComponent(s)")))
-    list.push(mut table, (275u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.call(null, ...a)")))
-    list.push(mut table, (276u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.apply(null, a)")))
-    list.push(mut table, (277u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.bind(null, ...a)()")))
-    list.push(mut table, (280u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } g().next()")))
-    list.push(mut table, (281u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } g().return(1)")))
-    list.push(mut table, (282u32, string.from(
-        "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } try { const it = g(); it.next(); it.throw(1); } catch (e) {}")))
+    list.push(
+        mut table,
+        (248u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; btoa(s)")),
+    )
+    list.push(
+        mut table,
+        (255u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new Error(s)")),
+    )
+    list.push(
+        mut table,
+        (
+            256u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new TypeError(s)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            257u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new RangeError(s)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            258u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new SyntaxError(s)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            259u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new ReferenceError(s)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            265u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); console.log(...a)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            266u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.warn(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            267u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.error(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            268u32,
+            string.from(
+                "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; structuredClone(o)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            269u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); console.info(...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            270u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; encodeURIComponent(s)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            271u32,
+            string.from(
+                "let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; decodeURIComponent(s)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            275u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.call(null, ...a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            276u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.apply(null, a)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            277u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); Math.max.bind(null, ...a)()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            280u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } g().next()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            281u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } g().return(1)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            282u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } try { const it = g(); it.next(); it.throw(1); } catch (e) {}",
+            ),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -1162,11 +2358,14 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
                 entries += 1
             }
         }
-        if entries != (if vm.builtin_registered(id) {
-            1u64
-        } else {
-            0u64
-        }) {
+        if entries
+            != (
+                if vm.builtin_registered(id) {
+                    1u64
+                } else {
+                    0u64
+                }
+            ) {
             let mut detail = string.from("builtin id is unclassified in the metering registry: ")
             string.push_u64(mut detail, int.widen(id))
             fail(take detail)
@@ -1242,8 +2441,12 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
             let Some(site) = view e.error.site else {
                 fail("missing syntax site")
             }
-            if e.error.kind != Syntax || site.line != 3 || site.column != 8 || site.start_byte !=
-                26 || site.end_byte != 27 || list.len(e.error.stack) != 0 {
+            if e.error.kind != Syntax
+                || site.line != 3
+                || site.column != 8
+                || site.start_byte != 26
+                || site.end_byte != 27
+                || list.len(e.error.stack) != 0 {
                 fail("wrong syntax diagnostic site")
             }
         },
@@ -1251,9 +2454,13 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     }
     let mut bindings: List[String] = list.new()
     list.push(mut bindings, string.from("pause"))
-    let mut cell = start_cell(string.from(
-        "async function f() { await tools.pause(); const s = 'é'; throw new RangeError(s); }\r\nawait f();"),
-        bindings, limits)
+    let mut cell = start_cell(
+        string.from(
+            "async function f() { await tools.pause(); const s = 'é'; throw new RangeError(s); }\r\nawait f();",
+        ),
+        bindings,
+        limits,
+    )
     let intents = wait_for_issue(mut cell)
     result.unwrap(js.codemode_deliver(mut cell, intents[0].id, Json(clone(b"null")), 100))
     let raised = finish_cell(mut cell)
@@ -1263,13 +2470,23 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     let Some(site) = view e.site else {
         fail("missing throw site")
     }
-    if e.kind != Runtime || e.name != "RangeError" || e.message != "é" || site.line != 1 ||
-        site.column != 59 || site.start_byte != 58 || site.end_byte != 63 || list.len(e.stack) <
-        2 || e.stack[0].function != "f" || e.stack[1].site.line != 2 {
+    if e.kind != Runtime
+        || e.name != "RangeError"
+        || e.message != "é"
+        || site.line != 1
+        || site.column != 59
+        || site.start_byte != 58
+        || site.end_byte != 63
+        || list.len(e.stack) < 2
+        || e.stack[0].function != "f"
+        || e.stack[1].site.line != 2 {
         fail("wrong async throw diagnostic")
     }
-    let mut cycle_cell = start_cell(string.from("const a = {}; a.self = a; return a"), list.new(),
-        limits)
+    let mut cycle_cell = start_cell(
+        string.from("const a = {}; a.self = a; return a"),
+        list.new(),
+        limits,
+    )
     let circular = finish_cell(mut cycle_cell)
     let Some(cycle_error) = view circular.error else {
         fail("a cycle crossed the output boundary")
@@ -1277,23 +2494,33 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     if cycle_error.kind != Serialization || circular.value_json != None {
         fail("cycle did not produce a serialization error")
     }
-    let mut value_cell = start_cell(string.from("return {ok:true, value:null, usage:{steps:0}}"),
-        list.new(), limits)
+    let mut value_cell = start_cell(
+        string.from("return {ok:true, value:null, usage:{steps:0}}"),
+        list.new(),
+        limits,
+    )
     let forged = finish_cell(mut value_cell)
     if let Some(_) = view forged.error {
         fail("guest value was treated as an error")
     }
-    if forged.value_json != Some(clone(b"{\"ok\":true,\"value\":null,\"usage\":{\"steps\":0}}")) ||
-        forged.usage.steps == 0 {
+    if forged.value_json != Some(clone(b"{\"ok\":true,\"value\":null,\"usage\":{\"steps\":0}}"))
+        || forged.usage.steps == 0 {
         fail("guest value was confused with the cell outcome")
     }
     let mut child_bindings: List[String] = list.new()
     list.push(mut child_bindings, string.from("read note"))
-    let mut rejected = start_cell(string.from("await tools['read note']({}); return null"),
-        child_bindings, limits)
+    let mut rejected = start_cell(
+        string.from("await tools['read note']({}); return null"),
+        child_bindings,
+        limits,
+    )
     let asked = wait_for_issue(mut rejected)
-    let rejection = js.ChildError(id: asked[0].id, name: string.from("read note"), status: Denied,
-        message: string.from("access denied"))
+    let rejection = js.ChildError(
+        id: asked[0].id,
+        name: string.from("read note"),
+        status: Denied,
+        message: string.from("access denied"),
+    )
     result.unwrap(js.codemode_deliver(mut rejected, asked[0].id, Rejected(take rejection), 90))
     let denied = finish_cell(mut rejected)
     let Some(denial) = view denied.error else {
@@ -1305,13 +2532,18 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     let Some(child_site) = view denial.site else {
         fail("child call site disappeared")
     }
-    if denial.kind != Tool || child.status != Denied || child.id != 1 || child.name !=
-        "read note" || child_site.start_byte != asked[0].site.start_byte || denial.message !=
-        "access denied" {
+    if denial.kind != Tool
+        || child.status != Denied
+        || child.id != 1
+        || child.name != "read note"
+        || child_site.start_byte != asked[0].site.start_byte
+        || denial.message != "access denied" {
         fail("child denial lost its trusted identity or original call site")
     }
     let spoofed = js.evaluate(
-        string.from("const e = new Error('user text'); e.name = 'ToolError'; throw e"), limits)
+        string.from("const e = new Error('user text'); e.name = 'ToolError'; throw e"),
+        limits,
+    )
     let Some(spoof) = view spoofed.error else {
         fail("spoofed error unexpectedly succeeded")
     }
@@ -1342,20 +2574,24 @@ fn law_test262_profile() -> Result[(), ()] {
     // JSON/parse/text-negative-zero.js
     assert_js(
         "return ['-0', ' \\n-0', '-0  \\t', '\\n\\t -0\\n   '].map(s => Object.is(JSON.parse(s), -0)).concat(Object.is(JSON.parse(-0), 0))",
-        "[true,true,true,true,true]")
+        "[true,true,true,true,true]",
+    )
     // JSON/parse/reviver-call-order.js
     assert_js(
         "const calls = []; JSON.parse('{\"p1\":0,\"p2\":0,\"p1\":0,\"2\":0,\"1\":0}', (k, v) => { calls.push(k); return v; }); return calls",
-        "[\"1\",\"2\",\"p1\",\"p2\",\"\"]")
+        "[\"1\",\"2\",\"p1\",\"p2\",\"\"]",
+    )
     // RegExp/prototype/test/y-fail-lastindex.js
     assert_js("const r = /c/y; r.lastIndex = 1; return [r.test('abc'), r.lastIndex]", "[false,0]")
     // String/prototype/startsWith/coerced-values-of-position.js
     assert_js(
         "return [NaN, null, false, '', '0', undefined, 0.4, true, '1', 1.4].map(p => 'The future is cool!'.startsWith('The future', p))",
-        "[true,true,true,true,true,true,true,false,false,false]")
+        "[true,true,true,true,true,true,true,false,false,false]",
+    )
     assert_js(
         "const s = '😀z'; return [s.startsWith('\\ude00', 1), s.endsWith('\\ud83d', 1), s.endsWith('😀', { valueOf() { return 2; } }), s.startsWith('z', 4294967296), s.endsWith('', -Infinity)]",
-        "[true,true,true,false,true]")
+        "[true,true,true,false,true]",
+    )
     Ok(())
 }
 
@@ -1366,24 +2602,30 @@ fn law_quickjs_profile() -> Result[(), ()] {
     // test_closure2: a nested declaration calls its named function expression.
     assert_js(
         "const f = function self(n) { function again(n) { return self(n - 1); } return n === 0 ? 0 : again(n); }; return f(1)",
-        "0")
+        "0",
+    )
     // test_arrow_function: a nested arrow resolves the enclosing arguments.
     assert_js(
         "function f() { return (() => arguments)(); } const a = f(1, 2); return [a.length, a[0], a[1]]",
-        "[2,1,2]")
+        "[2,1,2]",
+    )
     // test_array: coercion may grow the array after the search has read its length.
     assert_js(
         "const a = [4, 2, null], b = [4, 2, null]; const i = a.indexOf(1.25, { valueOf() { a.push(1.25); return 0; } }); const has = b.includes(1.25, { valueOf() { b.push(1.25); return 0; } }); return [i, has, a[3], b[3]]",
-        "[-1,false,1.25,1.25]")
+        "[-1,false,1.25,1.25]",
+    )
     assert_js(
         "let f = function self(n) { return n ? self(n - 1) : self; }; const captured = f; f = null; const shadow = function name(name) { return name; }; return [captured(2) === captured, typeof self, shadow(7)]",
-        "[true,\"undefined\",7]")
+        "[true,\"undefined\",7]",
+    )
     assert_js(
         "function f(x) { const g = () => arguments; const a = g(); x = 9; return [g() === a, Array.isArray(a), a[0], a.length, Object.keys(a)]; } return f(1, 2)",
-        "[true,false,1,2,[\"0\",\"1\"]]")
+        "[true,false,1,2,[\"0\",\"1\"]]",
+    )
     assert_js(
         "const a = [0, 0, 0]; const i = a.lastIndexOf(1, { valueOf() { a.push(1); return 99; } }); const b = [0, 1]; let ran = false; const empty = [].includes(0, { valueOf() { ran = true; return 0; } }); const c = [0, 1]; const missing = c.indexOf(undefined, { valueOf() { c.length = 1; return 0; } }); return [i, a[3], b.lastIndexOf(1, undefined), ran, empty, missing]",
-        "[-1,1,-1,false,false,-1]")
+        "[-1,1,-1,false,false,-1]",
+    )
     // test_json: malformed escape and malformed value both throw SyntaxError.
     assert_js_fails("return JSON.parse('\\n\"  \\\\@x\"')", "SyntaxError")
     assert_js_fails("return JSON.parse('\\n{ \"a\": @x }')", "SyntaxError")
@@ -1396,7 +2638,8 @@ fn law_quickjs_profile() -> Result[(), ()] {
 fn law_oxc_parser_profile() -> Result[(), ()] {
     assert_js(
         "const arr = [10, 20, 30]; const [, ...tail] = arr; const [...all] = arr; return [tail, all]",
-        "[[20,30],[10,20,30]]")
+        "[[20,30],[10,20,30]]",
+    )
     assert_js_fails("let x; let x;", "SyntaxError")
     assert_js_fails("{ const x = 1; let [x] = [2]; }", "SyntaxError")
     assert_js_fails("function f(x) { let x; }", "SyntaxError")

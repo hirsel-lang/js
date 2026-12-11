@@ -1,3 +1,5 @@
+//! Bytecode virtual machine, ECMA-262 builtins, prototypes, and runtime evaluation.
+
 // A builtin converts its arguments in order before its own work (ECMA-262 §7.1). A conversion
 // that can run guest code runs here, one step at a time: the continuation keeps the argument
 // index and the primitives so far, and calls the builtin once every argument it converts is a
@@ -27,10 +29,16 @@ pkg type ArgsWork: send {
 
 /// The conversion `bid` applies to argument `index`, given the arguments before it as already
 /// converted. Each row is the builtin's own ToNumber, ToString or ToPrimitive step.
-fn arg_hint(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], index: u64) -> Result[ArgHint,
-    u64] {
-    if (bid >= B_MATH_ABS && bid <= B_MATH_FROUND) || bid == B_STR_FROM_CHAR_CODE || bid ==
-        B_STR_FROM_CODE_POINT {
+fn arg_hint(
+    mut vm: Vm,
+    bid: u32,
+    receiver: u64,
+    args: List[u64],
+    index: u64,
+) -> Result[ArgHint, u64] {
+    if (bid >= B_MATH_ABS && bid <= B_MATH_FROUND)
+        || bid == B_STR_FROM_CHAR_CODE
+        || bid == B_STR_FROM_CODE_POINT {
         return Ok(NumberArg)
     }
     if bid == B_STR_CONCAT {
@@ -42,32 +50,69 @@ fn arg_hint(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], index: u64) ->
         }
         // StringPad returns before ToString(fillString) when the string is already long enough.
         let wanted = val.to_uint32(to_number(mut vm, args[0])?)
-        return Ok(if index == 1 && val.is_str(receiver) && wanted > str_js.utf16_len(vm.h.strs,
-            val.unbox_str(receiver)) {
-            StringArg
-        } else {
-            NoConversion
-        })
+        return Ok(
+            if index == 1
+                && val.is_str(receiver)
+                && wanted > str_js.utf16_len(vm.h.strs, val.unbox_str(receiver)) {
+                StringArg
+            } else {
+                NoConversion
+            },
+        )
     }
     if index == 0 {
-        if bid == B_ARR_AT || bid == B_STR_CHAR_AT || bid == B_STR_AT || bid ==
-            B_STR_CHAR_CODE_AT || bid == B_STR_CODE_POINT_AT || bid == B_NUM_TO_FIXED || bid ==
-            B_NUM_TO_STR || bid == B_BIGINT_TO_STR || bid == B_GLOBAL_IS_NAN || bid ==
-            B_GLOBAL_IS_FINITE || bid == B_ARR_WITH || bid == B_STR_SLICE || bid ==
-            B_STR_SUBSTRING || bid == B_U8_SLICE || bid == B_ARR_SLICE || bid == B_ARR_SPLICE ||
-            bid == B_ARR_TO_SPLICED || bid == B_NUM_CTOR || bid == B_BIGINT_CTOR {
+        if bid == B_ARR_AT
+            || bid == B_STR_CHAR_AT
+            || bid == B_STR_AT
+            || bid == B_STR_CHAR_CODE_AT
+            || bid == B_STR_CODE_POINT_AT
+            || bid == B_NUM_TO_FIXED
+            || bid == B_NUM_TO_STR
+            || bid == B_BIGINT_TO_STR
+            || bid == B_GLOBAL_IS_NAN
+            || bid == B_GLOBAL_IS_FINITE
+            || bid == B_ARR_WITH
+            || bid == B_STR_SLICE
+            || bid == B_STR_SUBSTRING
+            || bid == B_U8_SLICE
+            || bid == B_ARR_SLICE
+            || bid == B_ARR_SPLICE
+            || bid == B_ARR_TO_SPLICED
+            || bid == B_NUM_CTOR
+            || bid == B_BIGINT_CTOR {
             return Ok(NumberArg)
         }
-        if bid == B_STR_INDEX_OF || bid == B_STR_INCLUDES || bid == B_STR_LAST_INDEX_OF || bid ==
-            B_NUM_PARSE_INT || bid == B_STR_STARTS_WITH || bid == B_STR_ENDS_WITH || bid ==
-            B_STR_SPLIT || bid == B_STR_LOCALE_CMP || bid == B_NUM_PARSE_FLOAT || bid ==
-            B_SYM_CTOR || bid == B_DATE_PARSE || bid == B_URLP_GET || bid == B_URLP_GET_ALL ||
-            bid == B_URLP_HAS || bid == B_URLP_DELETE || bid == B_URLP_APPEND || bid ==
-            B_URLP_SET || bid == B_TEXT_ENC_ENCODE || bid == B_BTOA || bid == B_ATOB || bid ==
-            B_ENCODE_URI_COMP || bid == B_DECODE_URI_COMP || bid == B_ERR_CTOR || bid ==
-            B_TYPE_ERR_CTOR || bid == B_RANGE_ERR_CTOR || bid == B_SYNTAX_ERR_CTOR || bid ==
-            B_REF_ERR_CTOR || bid == B_URL_CTOR || bid == B_RE_CTOR || bid == B_STR_CTOR || bid ==
-            B_OBJ_PROTO_HAS_OWN {
+        if bid == B_STR_INDEX_OF
+            || bid == B_STR_INCLUDES
+            || bid == B_STR_LAST_INDEX_OF
+            || bid == B_NUM_PARSE_INT
+            || bid == B_STR_STARTS_WITH
+            || bid == B_STR_ENDS_WITH
+            || bid == B_STR_SPLIT
+            || bid == B_STR_LOCALE_CMP
+            || bid == B_NUM_PARSE_FLOAT
+            || bid == B_SYM_CTOR
+            || bid == B_DATE_PARSE
+            || bid == B_URLP_GET
+            || bid == B_URLP_GET_ALL
+            || bid == B_URLP_HAS
+            || bid == B_URLP_DELETE
+            || bid == B_URLP_APPEND
+            || bid == B_URLP_SET
+            || bid == B_TEXT_ENC_ENCODE
+            || bid == B_BTOA
+            || bid == B_ATOB
+            || bid == B_ENCODE_URI_COMP
+            || bid == B_DECODE_URI_COMP
+            || bid == B_ERR_CTOR
+            || bid == B_TYPE_ERR_CTOR
+            || bid == B_RANGE_ERR_CTOR
+            || bid == B_SYNTAX_ERR_CTOR
+            || bid == B_REF_ERR_CTOR
+            || bid == B_URL_CTOR
+            || bid == B_RE_CTOR
+            || bid == B_STR_CTOR
+            || bid == B_OBJ_PROTO_HAS_OWN {
             return Ok(StringArg)
         }
         if bid == B_DATE_CTOR {
@@ -81,20 +126,35 @@ fn arg_hint(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], index: u64) ->
         }
     }
     if index == 1 {
-        if is_array_search(bid) && val.is_kind(receiver, val.KIND_ARR) && list.len(
-            vm.h.arrs[int.widen(val.unbox_handle(receiver))].elems) == 0 {
+        if is_array_search(bid)
+            && val.is_kind(receiver, val.KIND_ARR)
+            && list.len(vm.h.arrs[int.widen(val.unbox_handle(receiver))].elems) == 0 {
             return Ok(NoConversion)
         }
-        if bid == B_STR_SLICE || bid == B_STR_SUBSTRING || bid == B_U8_SLICE || bid ==
-            B_ARR_SLICE || bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED || bid == B_ARR_FILL ||
-            bid == B_ARR_INDEX_OF || bid == B_ARR_INCLUDES || bid == B_ARR_LAST_INDEX_OF || bid ==
-            B_STR_INDEX_OF || bid == B_STR_INCLUDES || bid == B_STR_LAST_INDEX_OF || bid ==
-            B_NUM_PARSE_INT || bid == B_STR_SPLIT || bid == B_STR_STARTS_WITH || bid ==
-            B_STR_ENDS_WITH {
+        if bid == B_STR_SLICE
+            || bid == B_STR_SUBSTRING
+            || bid == B_U8_SLICE
+            || bid == B_ARR_SLICE
+            || bid == B_ARR_SPLICE
+            || bid == B_ARR_TO_SPLICED
+            || bid == B_ARR_FILL
+            || bid == B_ARR_INDEX_OF
+            || bid == B_ARR_INCLUDES
+            || bid == B_ARR_LAST_INDEX_OF
+            || bid == B_STR_INDEX_OF
+            || bid == B_STR_INCLUDES
+            || bid == B_STR_LAST_INDEX_OF
+            || bid == B_NUM_PARSE_INT
+            || bid == B_STR_SPLIT
+            || bid == B_STR_STARTS_WITH
+            || bid == B_STR_ENDS_WITH {
             return Ok(NumberArg)
         }
-        if bid == B_URLP_APPEND || bid == B_URLP_SET || bid == B_URL_CTOR || bid == B_RE_CTOR ||
-            bid == B_OBJ_HAS_OWN {
+        if bid == B_URLP_APPEND
+            || bid == B_URLP_SET
+            || bid == B_URL_CTOR
+            || bid == B_RE_CTOR
+            || bid == B_OBJ_HAS_OWN {
             return Ok(StringArg)
         }
     }
@@ -105,8 +165,13 @@ fn arg_hint(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], index: u64) ->
 }
 
 /// The first argument at or after `from` whose conversion runs on the driver.
-fn next_conversion(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], from: u64) -> Result[
-    Option[(u64, ArgHint)], u64] {
+fn next_conversion(
+    mut vm: Vm,
+    bid: u32,
+    receiver: u64,
+    args: List[u64],
+    from: u64,
+) -> Result[Option[(u64, ArgHint)], u64] {
     let mut at = from
     while at < list.len(args) {
         let value = args[at]
@@ -130,8 +195,12 @@ fn next_conversion(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], from: u
                         let shape: u64 = int.widen(vm.h.objs[id].shape)
                         admit_bulk(mut vm, list.len(vm.h.shapes[shape].props))?
                         for prop in vm.h.shapes[shape].props {
-                            if prop.enumerable && !heap.key_is_sym(prop.key) && converts_on_driver(
-                                vm, vm.h.objs[id].slots[int.widen(prop.slot)]) {
+                            if prop.enumerable
+                                && !heap.key_is_sym(prop.key)
+                                && converts_on_driver(
+                                    vm,
+                                    vm.h.objs[id].slots[int.widen(prop.slot)],
+                                ) {
                                 return Ok(Some((at, StringValues)))
                             }
                         }
@@ -145,17 +214,38 @@ fn next_conversion(mut vm: Vm, bid: u32, receiver: u64, args: List[u64], from: u
     Ok(None)
 }
 
-fn start_args_work(vm: Vm, callee: u64, this_arg: u64, receiver: u64, bid: u32, constructs: bool,
-    take args: List[u64]) -> ArgsWork {
+fn start_args_work(
+    vm: Vm,
+    callee: u64,
+    this_arg: u64,
+    receiver: u64,
+    bid: u32,
+    constructs: bool,
+    take args: List[u64],
+) -> ArgsWork {
     let search_size = if is_array_search(bid) && val.is_kind(receiver, val.KIND_ARR) {
         Some(list.len(vm.h.arrs[int.widen(val.unbox_handle(receiver))].elems))
     } else {
         None
     }
-    ArgsWork(callee: callee, this_arg: this_arg, receiver: receiver, bid: bid,
-        constructs: constructs, args: take args, search_size, index: 0, source: list.new(),
-        record: None, elements: None, element: 0, converting: false,
-        convert: coerce_start(val.UNDEFINED, false), called: false, reserved: 0)
+    ArgsWork(
+        callee: callee,
+        this_arg: this_arg,
+        receiver: receiver,
+        bid: bid,
+        constructs: constructs,
+        args: take args,
+        search_size,
+        index: 0,
+        source: list.new(),
+        record: None,
+        elements: None,
+        element: 0,
+        converting: false,
+        convert: coerce_start(val.UNDEFINED, false),
+        called: false,
+        reserved: 0,
+    )
 }
 
 fn args_keep_element(mut vm: Vm, mut work: ArgsWork, value: u64) -> Result[(), u64] {
@@ -267,11 +357,13 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
             }
             work.called = true
             let args = replace(mut work.args, list.new())
-            Ok(if work.constructs {
-                Construct(work.callee, take args)
-            } else {
-                Invoke(work.callee, work.this_arg, take args)
-            })
+            Ok(
+                if work.constructs {
+                    Construct(work.callee, take args)
+                } else {
+                    Invoke(work.callee, work.this_arg, take args)
+                },
+            )
         },
     }
 }
@@ -313,8 +405,9 @@ fn record_step(mut vm: Vm, mut work: ArgsWork) -> Result[CallbackNext, u64] {
     let mut at: u64 = 0
     while at < list.len(keys) {
         if kept[at] != val.HOLE {
-            if let Error(take e) = heap.obj_set_data(mut vm.h, primitives, keys[at], kept[at],
-                true) {
+            if let Error(
+                take e,
+            ) = heap.obj_set_data(mut vm.h, primitives, keys[at], kept[at], true) {
                 return Err_range(mut vm, take e)
             }
         }

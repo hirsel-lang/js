@@ -29,15 +29,23 @@ pkg fn start_from_work(mut vm: Vm, args: List[u64]) -> Result[FromWork, u64] {
         return Err_type(mut vm, string.from("Array.from requires a source"))
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
-    let needs_length = val.is_kind(receiver, val.KIND_OBJ) && vm.h.objs[oid].sub_kind !=
-        heap.SUB_URL_PARAMS
-    Ok(FromWork(receiver: receiver, callback: callback, this_arg: arg_or(args, 2),
+    let needs_length = val.is_kind(receiver, val.KIND_OBJ)
+        && vm.h.objs[oid].sub_kind != heap.SUB_URL_PARAMS
+    Ok(FromWork(
+        receiver: receiver,
+        callback: callback,
+        this_arg: arg_or(args, 2),
         phase: if needs_length {
-        FromLength
-    } else {
-        FromRead
-    }, convert: coerce_start(val.UNDEFINED, false), length: 0, source_index: 0, out: list.new(),
-        reserved: 0))
+            FromLength
+        } else {
+            FromRead
+        },
+        convert: coerce_start(val.UNDEFINED, false),
+        length: 0,
+        source_index: 0,
+        out: list.new(),
+        reserved: 0,
+    ))
 }
 
 fn from_push(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext, u64] {

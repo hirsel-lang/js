@@ -17,8 +17,13 @@ pkg type ReviveWork: send {
     reserved: u64
 }
 
-fn push_revive(mut vm: Vm, mut work: ReviveWork, holder: u64, key: u64, value: u64) -> Result[(),
-    u64] {
+fn push_revive(
+    mut vm: Vm,
+    mut work: ReviveWork,
+    holder: u64,
+    key: u64,
+    value: u64,
+) -> Result[(), u64] {
     if list.len(work.stack) >= int.widen(vm.cell_limits.depth) {
         vm.stop = Some(js.limit_error(Depth))
         return Error(val.UNDEFINED)
@@ -40,14 +45,23 @@ fn push_revive(mut vm: Vm, mut work: ReviveWork, holder: u64, key: u64, value: u
     } else {
         0
     }
-    list.push(mut work.stack,
-        ReviveFrame(holder: holder, key: key, value: value, cursor: 0, width: width, shape: shape))
+    list.push(
+        mut work.stack,
+        ReviveFrame(holder: holder, key: key, value: value, cursor: 0, width: width, shape: shape),
+    )
     Ok(())
 }
 
 pkg fn start_revive_work(args: List[u64]) -> ReviveWork {
-    ReviveWork(callback: arg_or(args, 1), convert: Some(coerce_start(arg_or(args, 0), true)),
-        input: val.UNDEFINED, parsed: false, stack: list.new(), reading: None, reserved: 0)
+    ReviveWork(
+        callback: arg_or(args, 1),
+        convert: Some(coerce_start(arg_or(args, 0), true)),
+        input: val.UNDEFINED,
+        parsed: false,
+        stack: list.new(),
+        reading: None,
+        reserved: 0,
+    )
 }
 
 fn parse_step(mut vm: Vm, mut work: ReviveWork) -> Result[CallbackNext, u64] {
@@ -87,8 +101,11 @@ fn index_key(mut vm: Vm, index: u64) -> Result[u64, u64] {
     Ok(val.box_str(intern_or_throw(mut vm, take text)?))
 }
 
-pkg fn revive_step(mut vm: Vm, mut work: ReviveWork, reply: Option[u64]) -> Result[CallbackNext,
-    u64] {
+pkg fn revive_step(
+    mut vm: Vm,
+    mut work: ReviveWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     if let Some(take convert) = replace(mut work.convert, None) {
         let mut cursor = take convert
         match coerce_step(mut vm, mut cursor, reply)? {

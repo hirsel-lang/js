@@ -1,3 +1,5 @@
+//! WTF-8 JavaScript string arena with ASCII fast paths, UTF-16 lengths, and interning.
+
 // WTF-8 string arena with ASCII fast path, stored UTF-16 length, and interning.
 //
 // Invariant: `bytes` stores WTF-8 (UTF-8 plus 3-byte CESU-8 surrogates 0xED 0xA0..0xBF 0x80..0xBF).
@@ -29,8 +31,14 @@ pkg type StrArena: send {
 pkg const ENTRY_BYTES: u64 = 32
 
 pkg fn new_arena() -> StrArena {
-    let mut a = StrArena(entries: list.with_capacity(256u64), intern: map.new(), free: list.new(),
-        bytes_used: 0u64, new_mark: false, live_mark: false)
+    let mut a = StrArena(
+        entries: list.with_capacity(256u64),
+        intern: map.new(),
+        free: list.new(),
+        bytes_used: 0u64,
+        new_mark: false,
+        live_mark: false,
+    )
     let _ = intern_bytes(mut a, list.new())
     take a
 }
@@ -63,8 +71,17 @@ pkg fn release(mut a: StrArena, id: u32) -> u64 {
     if interned {
         let _ = map.remove(mut a.intern, a.entries[at].raw)
     }
-    a.entries[at] = StrEntry(raw: list.new(), ascii: true, utf16_len: 0u32, hash: 0u64,
-        alive: false, mark: a.new_mark, interned: false)
+    a.entries[
+        at
+    ] = StrEntry(
+        raw: list.new(),
+        ascii: true,
+        utf16_len: 0u32,
+        hash: 0u64,
+        alive: false,
+        mark: a.new_mark,
+        interned: false,
+    )
     list.push(mut a.free, id)
     a.bytes_used -= freed
     freed
@@ -122,8 +139,18 @@ pkg fn intern_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
     let h = std.check.xxh3(raw, 0u64, list.len(raw))
     let key: Bytes = clone(raw)
     let mark = a.new_mark
-    let id = place(mut a, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: h,
-        alive: true, mark: mark, interned: true))
+    let id = place(
+        mut a,
+        StrEntry(
+            raw: take raw,
+            ascii: ascii,
+            utf16_len: u16_len,
+            hash: h,
+            alive: true,
+            mark: mark,
+            interned: true,
+        ),
+    )
     map.insert(mut a.intern, take key, id)
     id
 }
@@ -142,11 +169,26 @@ pkg fn alloc_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
     alloc_measured(mut a, take raw, ascii, u16_len, hash)
 }
 
-pkg fn alloc_measured(mut a: StrArena, take raw: Bytes, ascii: bool, u16_len: u32, hash: u64) ->
-    u32 {
+pkg fn alloc_measured(
+    mut a: StrArena,
+    take raw: Bytes,
+    ascii: bool,
+    u16_len: u32,
+    hash: u64,
+) -> u32 {
     let mark = a.new_mark
-    place(mut a, StrEntry(raw: take raw, ascii: ascii, utf16_len: u16_len, hash: hash, alive: true,
-        mark: mark, interned: false))
+    place(
+        mut a,
+        StrEntry(
+            raw: take raw,
+            ascii: ascii,
+            utf16_len: u16_len,
+            hash: hash,
+            alive: true,
+            mark: mark,
+            interned: false,
+        ),
+    )
 }
 
 pkg fn alloc_str(mut a: StrArena, take s: String) -> u32 {

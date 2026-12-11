@@ -1,3 +1,5 @@
+//! Full JavaScript and TypeScript lexer with template literals and context-aware regexes.
+
 // Full JS/TS lexer with template-literal interpolation stack, context-aware regex literals,
 // #private identifiers, BigInt literals (123n), numeric separators, and byte spans.
 pkg type TokKind: key + send =
@@ -374,8 +376,13 @@ pkg fn line_col(src: Bytes, byte_pos: u32) -> (u32, u32) {
 fn lex_err(src: Bytes, pos: u64, take msg: String) -> val.Diagnostic {
     let sp: u32 = int.narrow(pos)
     let (line, col) = line_col(src, sp)
-    val.Diagnostic(kind: string.from("SyntaxError"), message: take msg,
-        span: val.Span(start: sp, end: sp), line: line, col: col)
+    val.Diagnostic(
+        kind: string.from("SyntaxError"),
+        message: take msg,
+        span: val.Span(start: sp, end: sp),
+        line: line,
+        col: col,
+    )
 }
 
 fn skip_ws_comments(mut lx: Lexer) -> Result[(), val.Diagnostic] {
@@ -470,15 +477,21 @@ fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
                     }
                     cp = (cp << 4u32) | h
                     if cp > 0x10ffffu32 {
-                        return Error(
-                            lex_err(lx.src, lx.pos, string.from("unicode code point out of range")))
+                        return Error(lex_err(
+                            lx.src,
+                            lx.pos,
+                            string.from("unicode code point out of range"),
+                        ))
                     }
                     any = true
                     lx.pos += 1u64
                 }
                 if !any || lx.pos >= n || lx.src[lx.pos] != b'}' {
-                    return Error(
-                        lex_err(lx.src, lx.pos, string.from("unterminated unicode escape")))
+                    return Error(lex_err(
+                        lx.src,
+                        lx.pos,
+                        string.from("unterminated unicode escape"),
+                    ))
                 }
                 lx.pos += 1u64
                 str_js.push_codepoint_wtf8(mut out, cp)
@@ -497,8 +510,11 @@ fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
                 }
                 lx.pos += 4u64
                 // Combine surrogate pair \uD800..\uDBFF followed by \uDC00..\uDFFF
-                if cp >= 0xd800u32 && cp <= 0xdbffu32 && lx.pos + 6u64 <= n && lx.src[lx.pos] ==
-                    b'\\' && lx.src[lx.pos + 1u64] == b'u' {
+                if cp >= 0xd800u32
+                    && cp <= 0xdbffu32
+                    && lx.pos + 6u64 <= n
+                    && lx.src[lx.pos] == b'\\'
+                    && lx.src[lx.pos + 1u64] == b'u' {
                     let mut lo: u32 = 0u32
                     let mut ok_lo = true
                     let mut j: u64 = 0u64
@@ -562,20 +578,24 @@ fn read_template(mut lx: Lexer, is_head: bool) -> Result[TokKind, val.Diagnostic
         let b = lx.src[lx.pos]
         if b == b'`' {
             lx.pos += 1u64
-            return Ok(if is_head {
-                TplNoSub(take out)
-            } else {
-                TplTail(take out)
-            })
+            return Ok(
+                if is_head {
+                    TplNoSub(take out)
+                } else {
+                    TplTail(take out)
+                },
+            )
         }
         if b == b'$' && lx.pos + 1u64 < n && lx.src[lx.pos + 1u64] == b'{' {
             lx.pos += 2u64
             list.push(mut lx.brace_depth, 0u32)
-            return Ok(if is_head {
-                TplHead(take out)
-            } else {
-                TplMid(take out)
-            })
+            return Ok(
+                if is_head {
+                    TplHead(take out)
+                } else {
+                    TplMid(take out)
+                },
+            )
         }
         if b == b'\\' {
             lx.pos += 1u64
@@ -660,8 +680,9 @@ fn read_number(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
                     lx.pos += 1u64;
                     continue
                 }
-                if (ch >= b'0' && ch <= b'9') || (ch >= b'a' && ch <= b'f') || (ch >= b'A' && ch <=
-                    b'F') {
+                if (ch >= b'0' && ch <= b'9')
+                    || (ch >= b'a' && ch <= b'f')
+                    || (ch >= b'A' && ch <= b'F') {
                     list.push(mut raw, ch)
                     lx.pos += 1u64
                 } else {
@@ -742,14 +763,21 @@ fn read_number(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
     Ok(Num(take s))
 }
 
-pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Token],
-    val.Diagnostic] {
+pkg fn tokenize(
+    source: String,
+    mut meter: val.CompileMeter,
+) -> Result[List[Token], val.Diagnostic] {
     let input_bytes = string.byte_len(source)
     // The lexer scans this input and retains a working copy during tokenization.
     val.compile_charge(mut meter, input_bytes, input_bytes)
     let raw: Bytes = clone(string.as_bytes(source))
-    let mut lx = Lexer(src: take raw, pos: 0u64, line_before: false, brace_depth: list.new(),
-        prev_allows_regex: true)
+    let mut lx = Lexer(
+        src: take raw,
+        pos: 0u64,
+        line_before: false,
+        brace_depth: list.new(),
+        prev_allows_regex: true,
+    )
     let mut out: List[Token] = list.new()
     let n = list.len(lx.src)
     loop {
@@ -759,8 +787,10 @@ pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Toke
         val.compile_charge(mut meter, 1, bytes[Token])
         if start >= n || val.compile_refused(meter) {
             let end_u: u32 = int.narrow(start)
-            list.push(mut out,
-                Token(kind: Eof, span: val.Span(start: end_u, end: end_u), line_before: lb))
+            list.push(
+                mut out,
+                Token(kind: Eof, span: val.Span(start: end_u, end: end_u), line_before: lb),
+            )
             break
         }
         let b = lx.src[start]
@@ -768,12 +798,18 @@ pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Toke
             Str(read_string(mut lx, b)?)
         } else if b == b'`' {
             read_template(mut lx, true)?
-        } else if b == b'}' && list.len(lx.brace_depth) > 0u64 && lx.brace_depth[list.len(
-            lx.brace_depth) - 1u64] == 0u32 {
+        } else if b == b'}'
+            && list.len(lx.brace_depth) > 0u64
+            && lx.brace_depth[list.len(lx.brace_depth) - 1u64] == 0u32 {
             let _ = list.pop(mut lx.brace_depth)
             read_template(mut lx, false)?
-        } else if (b >= b'0' && b <= b'9') || (b == b'.' && start + 1u64 < n && lx.src[start +
-            1u64] >= b'0' && lx.src[start + 1u64] <= b'9') {
+        } else if (b >= b'0' && b <= b'9')
+            || (
+                b == b'.'
+                    && start + 1u64 < n
+                    && lx.src[start + 1u64] >= b'0'
+                    && lx.src[start + 1u64] <= b'9'
+            ) {
             read_number(mut lx)?
         } else if b == b'#' {
             lx.pos += 1u64
@@ -1021,8 +1057,11 @@ pkg fn tokenize(source: String, mut meter: val.CompileMeter) -> Result[List[Toke
                     lx.pos += 1u64;
                     Caret
                 },
-                _ => return Error(
-                    lex_err(lx.src, start, string.from("unexpected character in source"))),
+                _ => return Error(lex_err(
+                    lx.src,
+                    start,
+                    string.from("unexpected character in source"),
+                )),
             }
         }
         lx.prev_allows_regex = allows_regex_after(kind)

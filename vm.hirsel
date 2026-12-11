@@ -2397,7 +2397,7 @@ fn exec_op(
             }
             for i in 0u64 .. count {
                 let mut name = string.new()
-                string.push_u64(mut name, i)
+                string.push(mut name, "\(i)")
                 let key = intern_or_throw(mut vm, take name)?
                 let value = vm.frames[fidx].args[i]
                 if let Error(

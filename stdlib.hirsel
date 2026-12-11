@@ -748,7 +748,7 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         let mut i: u64 = 0u64
         while i < n {
             let mut s = string.new()
-            string.push_u64(mut s, i)
+            string.push(mut s, "\(i)")
             list.push(mut out, alloc_str_val(mut vm, take s)?)
             i += 1u64
         }
@@ -2716,8 +2716,8 @@ fn make_url_obj(mut vm: Vm, raw_url: String, base_opt: Option[String]) -> Result
     }
     let port_s = match std.uri.port_number(full, parsed) {
         Some(pt) => {
-            let mut ps = string.new();
-            string.push_u64(mut ps, int.widen(pt));
+            let mut ps = string.new()
+            string.push(mut ps, "\(pt)")
             take ps
         },
         None => string.new(),

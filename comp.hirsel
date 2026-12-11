@@ -221,7 +221,7 @@ fn add_ic(mut c: Compiler, take prop_bytes: Bytes) -> Option[u32] {
 
 fn mangle_priv(c: Compiler, name: String) -> String {
     let mut out = string.from("\u{0}#")
-    string.push_u64(mut out, int.widen(c.stack[cur_idx(c)].class_id))
+    string.push(mut out, "\(c.stack[cur_idx(c)].class_id)")
     string.push(mut out, "_")
     string.push(mut out, name)
     take out

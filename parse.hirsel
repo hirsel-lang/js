@@ -804,7 +804,7 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
             (e, reverse)
         } else {
             let mut ns = string.new()
-            std.string.push_i64(mut ns, next_num)
+            string.push(mut ns, "\(next_num)")
             next_num += 1i64
             (add_expr(mut p, ENum(take ns), msp), true)
         }

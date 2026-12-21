@@ -14,7 +14,6 @@ pkg type GenStepWork: send {
 // Materializes an iterable whose items come from a generator, then finishes its consumer.
 pkg type CollectThen: send =
     CollectCall(u64, u64, List[u64], u64, bool)
-    | CollectAppend(u64)
     | CollectTaken
     | CollectSpread(u64, u64, bool)
 
@@ -216,17 +215,6 @@ pkg fn collect_step(
             }
             Ok(Invoke(fn_v, this_v, take items))
         },
-        CollectAppend(target) => {
-            let aid: u64 = int.widen(val.unbox_handle(target))
-            if let Error(take e) = heap.charge(mut vm.h, list.len(items) * bytes[u64]) {
-                return Err_range(mut vm, take e)
-            }
-            heap.gc_shade_all(mut vm.h, items)
-            for item in items {
-                list.push(mut vm.h.arrs[aid].elems, item)
-            }
-            Ok(Complete(target))
-        },
         CollectTaken => fail("iterable consumer already applied"),
     }
 }
@@ -237,9 +225,6 @@ fn collect_roots(work: CollectWork, mut roots: heap.RootWindow) {
     if let CollectSpread(fn_v, this_v, _) = view work.then {
         heap.root(mut roots, fn_v)
         heap.root(mut roots, this_v)
-    }
-    if let CollectAppend(target) = view work.then {
-        heap.root(mut roots, target)
     }
     if let CollectCall(fn_v, this_v, args, _, _) = view work.then {
         heap.root(mut roots, fn_v)

@@ -112,8 +112,6 @@ pkg const OP_NEW_ARR: u32 = 48u32 // ABC:  r[a] = array(r[b..b+c])
 
 pkg const OP_ARR_PUSH: u32 = 49u32 // ABC:  push r[b] into arr r[a]
 
-pkg const OP_ARR_SPREAD: u32 = 50u32 // ABC:  spread iterable r[b] into arr r[a]
-
 pkg const OP_OBJ_SPREAD: u32 = 51u32 // ABC:  copy own enumerable props r[b] -> r[a]
 
 pkg const OP_DEF_GETTER: u32 = 52u32 // ABC:  define getter on r[a] key=r[b] fn=r[c]

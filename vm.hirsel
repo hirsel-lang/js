@@ -2551,23 +2551,6 @@ fn exec_op(
             list.push(mut vm.h.arrs[aid].elems, elem)
             Ok(None)
         },
-        50u32 => {
-            let aid: u64 = int.widen(val.unbox_handle(vm.regs[base + a]))
-            let src = vm.regs[base + bc.dec_b(ins)]
-            if val.is_kind(src, val.KIND_GEN) {
-                let work = collect_start(val.unbox_handle(src), CollectAppend(vm.regs[base + a]))
-                queue_callback_op(mut vm, Collect(work), base + a)?
-                return Ok(None)
-            }
-            let items = collect_iterable(mut vm, src)?
-            admit_bulk(mut vm, list.len(items))?
-            if let Error(take e) = heap.charge(mut vm.h, list.len(items) * 8u64) {
-                return Err_range(mut vm, take e)
-            }
-            heap.gc_shade_all(mut vm.h, items)
-            list.append(mut vm.h.arrs[aid].elems, items)
-            Ok(None)
-        },
         51u32 => {
             let target = vm.regs[base + a]
             let src = vm.regs[base + bc.dec_b(ins)]

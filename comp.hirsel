@@ -2710,7 +2710,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     },
                     ElemSpread(e) => {
                         compile_expr_into(mut c, e, tr)?
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SPREAD, dst, tr, 0u32), sp)
+                        emit_spread(mut c, dst, tr, sp)?
                     },
                 }
             }
@@ -3145,6 +3145,22 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
     Ok(())
 }
 
+// Spread uses the same IteratorRecord as for-of. An abrupt step stops
+// evaluation before the next argument or array element can run.
+fn emit_spread(mut c: Compiler, dst: u32, src: u32, sp: val.Span) -> Result[(), val.Diagnostic] {
+    let pair = alloc_regs(mut c, 2u32, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, src, src, 0u32), sp)
+    let next = cur_pc(c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, src, 0u32), sp)
+    let done = emit_jmp(mut c, bc.OP_JMP_TRUE, pair + 1u32, sp)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, pair, 0u32), sp)
+    let back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    patch_jmp_to(mut c, back, next)
+    patch_jmp(mut c, done)
+    free_to(mut c, pair)
+    Ok(())
+}
+
 fn has_spread(args: List[ast.CallArg]) -> bool {
     for a in args {
         if let ArgSpread(_) = a {
@@ -3260,7 +3276,7 @@ fn compile_call(
                 },
                 ArgSpread(e) => {
                     compile_expr_into(mut c, e, tr)?
-                    let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SPREAD, arr_r, tr, 0u32), sp)
+                    emit_spread(mut c, arr_r, tr, sp)?
                 },
             }
         }

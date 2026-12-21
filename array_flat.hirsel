@@ -58,6 +58,7 @@ fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[Callb
             Complete(value) => {
                 let depth = search_start(mut vm, value, 9007199254740991)?
                 let array = work.recv
+                check_array_constructor(mut vm, array)?
                 let width = work.width
                 flat_push(mut vm, mut work, array, depth, width)?
                 return Ok(Continue)

@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 22,023
+859 source-limit cases and 66 execution-limit cases. The floor is 22,029
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -206,3 +206,6 @@ The full run had 3,226 semantic failures (1,421 depend on descriptor APIs), 859 
 
 Computed key conversion before value evaluation and class field separators before generators raised the floor from 22,020 to 22,023.
 The full run had 3,223 semantic failures (1,421 depend on descriptor APIs), 859 source limits and 38 execution limits.
+
+Rejecting primitive constructor overrides in array-producing methods raised the floor from 22,023 to 22,029.
+The full run had 3,217 semantic failures (1,421 depend on descriptor APIs), 859 source limits and 38 execution limits.

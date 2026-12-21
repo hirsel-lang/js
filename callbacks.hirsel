@@ -234,6 +234,9 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
     } else if !is_callable(work.callback) {
         return Err_type(mut vm, string.from("callback is not a function"))
     }
+    if work.bid == B_ARR_MAP || work.bid == B_ARR_FILTER || work.bid == B_ARR_FLAT_MAP {
+        check_array_constructor(mut vm, work.recv)?
+    }
     if work.bid == B_ARR_MAP && work.size > 4294967295 {
         return Err_range(mut vm, string.from("Invalid array length"))
     }
@@ -663,6 +666,20 @@ pkg fn start_callback_work(
     }
 }
 
+// ArraySpeciesCreate uses the default array for an absent constructor
+// or an object without a species hook. Other primitives are an error.
+fn check_array_constructor(mut vm: Vm, target: u64) -> Result[(), u64] {
+    if val.is_kind(target, val.KIND_ARR) {
+        let key = intern_or_throw(mut vm, "constructor")?
+        if let Some(value) = array_named(vm, target, key) {
+            if value != val.UNDEFINED && !iter_object(value) {
+                return Err_type(mut vm, "invalid array constructor")
+            }
+        }
+    }
+    Ok(())
+}
+
 fn prepare_callback_op(
     mut vm: Vm,
     bid: u32,
@@ -670,6 +687,9 @@ fn prepare_callback_op(
     args: List[u64],
     destination: u64,
 ) -> Result[CallbackOp, u64] {
+    if bid == B_ARR_SLICE || bid == B_ARR_SPLICE || bid == B_ARR_CONCAT {
+        check_array_constructor(mut vm, recv)?
+    }
     if bid == B_STRUCTURED_CLONE {
         return Ok(Clone(start_clone_work(args)))
     }

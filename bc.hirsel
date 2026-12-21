@@ -163,7 +163,7 @@ pkg const OP_THROW: u32 = 73u32 // ABC:  throw r[a]
 
 pkg const OP_ENTER_CATCH: u32 = 74u32 // ABC:  r[a] = pending_exception; clear pending
 
-pkg const OP_END_FINALLY: u32 = 75u32 // ABC:  rethrow if pending exception
+pkg const OP_INIT_PRIVATE: u32 = 75u32 // ABC: install instance methods from r[b] on r[a]
 
 pkg const OP_AWAIT: u32 = 76u32 // ABC:  r[a] = await r[b]
 
@@ -202,6 +202,10 @@ pkg const OP_SUPER_RESULT: u32 = 92u32 // Use a replacement object returned by t
 pkg const OP_NAMED_VALUE: u32 = 93u32 // Infer a name without making a value a method.
 
 pkg const OP_PRIVATE_METHOD: u32 = 94u32 // Private methods cannot be overwritten.
+
+pkg const OP_CLASS_PARENT: u32 = 95u32
+
+pkg const OP_BEGIN_DERIVED: u32 = 96u32
 
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)

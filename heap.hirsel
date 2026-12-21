@@ -93,6 +93,8 @@ pkg const SUB_BIGINT: u8 = 12u8
 
 pkg const SUB_SYMBOL: u8 = 13u8
 
+pkg const SUB_THIS_BINDING: u8 = 14u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`

@@ -21,11 +21,21 @@ type Local: send {
 
 type LoopCtx: send {
     label: Option[String],
+    iterator: Option[(u32, u32)],
     scope_depth: u32,
     continue_pc: Option[u32], // None for switch
     break_patches: List[u32],
     continue_patches: List[u32],
     is_switch: bool
+}
+
+type Transfer: send = ReturnValue | BreakTo(u64) | ContinueTo(u64)
+
+type FinallyCtx: send {
+    loop_depth: u64,
+    action: u32,
+    value: u32,
+    exits: List[(u32, Transfer)]
 }
 
 type FnCompiler: send {
@@ -49,8 +59,11 @@ type FnCompiler: send {
     next_reg: u32,
     max_regs: u32,
     loops: List[LoopCtx],
+    finalizers: List[FinallyCtx],
     field_initializer: bool,
-    derived_constructor: bool
+    derived_constructor: bool,
+    private_template: Option[u32],
+    derived_fields: List[(ast.PropKey, Option[u32])]
 }
 
 scoped type Compiler {
@@ -92,8 +105,11 @@ fn new_fn_comp(
         next_reg: 0u32,
         max_regs: 0u32,
         loops: list.new(),
+        finalizers: list.new(),
         field_initializer,
         derived_constructor,
+        private_template: None,
+        derived_fields: list.new(),
     )
 }
 
@@ -1161,14 +1177,12 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         },
         SBreak(lbl) => {
             let lidx = find_loop(c, lbl, false, sp)?
-            let j = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-            list.push(mut c.stack[cur_idx(c)].loops[lidx].break_patches, j)
+            emit_transfer(mut c, BreakTo(lidx), 0u32, sp)?
             Ok(())
         },
         SContinue(lbl) => {
             let lidx = find_loop(c, lbl, true, sp)?
-            let j = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-            list.push(mut c.stack[cur_idx(c)].loops[lidx].continue_patches, j)
+            emit_transfer(mut c, ContinueTo(lidx), 0u32, sp)?
             Ok(())
         },
         SReturn(maybe_e) => {
@@ -1178,7 +1192,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
             } else {
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
             }
-            let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), sp)
+            emit_transfer(mut c, ReturnValue, r, sp)?
             Ok(())
         },
         SThrow(eid) => {
@@ -1189,6 +1203,22 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         },
         STry(tbody, catch_opt, fin_opt) => {
             let exc_reg = alloc_reg(mut c, sp)?
+            let idx = cur_idx(c)
+            if fin_opt != None {
+                let action = alloc_reg(mut c, sp)?
+                let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, action, 0i32), sp)
+                let depth = list.len(c.stack[idx].loops)
+                val.compile_charge(mut c.meter, 1, bytes[FinallyCtx])
+                list.push(
+                    mut c.stack[idx].finalizers,
+                    FinallyCtx(
+                        loop_depth: depth,
+                        action: action,
+                        value: exc_reg,
+                        exits: list.new(),
+                    ),
+                )
+            }
             let try_start = cur_pc(c)
             begin_scope(mut c)
             prepare_nested_block(mut c, tbody, sp)?
@@ -1216,17 +1246,59 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                 },
                 None => 0xffffffffu32,
             }
+            let after_catch = cur_pc(c)
             patch_jmp(mut c, j_after_try)
             let fin_pc = match fin_opt {
                 Some(fbody) => {
+                    let ctx = option.unwrap(list.pop(mut c.stack[idx].finalizers))
+                    let normal = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                     let fpc = cur_pc(c)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, exc_reg, 0u32, 0u32), sp)
+                    let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, ctx.action, -1i32), sp)
+                    patch_jmp(mut c, normal)
+                    for (jump, _) in ctx.exits {
+                        patch_jmp(mut c, jump)
+                    }
                     begin_scope(mut c)
                     prepare_nested_block(mut c, fbody, sp)?
                     for s in fbody {
                         compile_stmt(mut c, s)?
                     }
                     end_scope(mut c, sp)
-                    let _ = emit(mut c, bc.enc_abc(bc.OP_END_FINALLY, 0u32, 0u32, 0u32), sp)
+                    let done = emit_jmp(mut c, bc.OP_JMP_FALSE, ctx.action, sp)
+                    let check = alloc_reg(mut c, sp)?
+                    let mut tag = 0i32
+                    for (_, transfer) in ctx.exits {
+                        tag += 1
+                        let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, check, tag), sp)
+                        let _ = emit(
+                            mut c,
+                            bc.enc_abc(bc.OP_STRICT_EQ, check, check, ctx.action),
+                            sp,
+                        )
+                        let next = emit_jmp(mut c, bc.OP_JMP_FALSE, check, sp)
+                        emit_transfer(mut c, transfer, exc_reg, sp)?
+                        patch_jmp(mut c, next)
+                    }
+                    free_to(mut c, check)
+                    val.compile_refund(
+                        mut c.meter,
+                        bytes[FinallyCtx] + list.len(ctx.exits) * bytes[(u32, Transfer)],
+                    )
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_THROW, exc_reg, 0u32, 0u32), sp)
+                    patch_jmp(mut c, done)
+                    if catch_pc != 0xffffffffu32 {
+                        list.push(
+                            mut c.stack[idx].handlers,
+                            bc.TryHandler(
+                                try_start: catch_pc,
+                                try_end: after_catch,
+                                catch_pc: 0xffffffffu32,
+                                finally_pc: fpc,
+                                exc_reg: exc_reg,
+                            ),
+                        )
+                    }
                     fpc
                 },
                 None => 0xffffffffu32,
@@ -1246,6 +1318,81 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
     }
 }
 
+fn emit_transfer(
+    mut c: Compiler,
+    transfer: Transfer,
+    value: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    let idx = cur_idx(c)
+    let target = match transfer {
+        BreakTo(i) => i + 1,
+        ContinueTo(i) => i + 1,
+        ReturnValue => 0,
+    }
+    let count = list.len(c.stack[idx].finalizers)
+    let mut depth = list.len(c.stack[idx].loops)
+    let mut stop = target
+    let mut through = false
+    if count > 0 {
+        let boundary = c.stack[idx].finalizers[count - 1].loop_depth
+        if target <= boundary {
+            through = true
+            stop = boundary
+        }
+    }
+    while depth > stop {
+        depth -= 1
+        if let Some((iter, scratch)) = c.stack[idx].loops[depth].iterator {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, scratch, iter, 0u32), sp)
+        }
+    }
+    if through {
+        let action = c.stack[idx].finalizers[count - 1].action
+        let dst = c.stack[idx].finalizers[count - 1].value
+        let tag = list.len(c.stack[idx].finalizers[count - 1].exits) + 1
+        if tag > 32767 {
+            return Error(comp_err(c, sp, "too many exits from try statement"))
+        }
+        if let ReturnValue = transfer {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, value, 0u32), sp)
+        }
+        let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, action, int.narrow(tag)), sp)
+        let jump = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+        val.compile_charge(mut c.meter, 1, bytes[(u32, Transfer)])
+        list.push(mut c.stack[idx].finalizers[count - 1].exits, (jump, transfer))
+    } else {
+        match transfer {
+            ReturnValue => {
+                let derived = c.stack[idx].derived_constructor && !c.stack[idx].is_arrow
+                let _ = emit(
+                    mut c,
+                    bc.enc_abc(
+                        bc.OP_RET,
+                        value,
+                        if derived {
+                            1u32
+                        } else {
+                            0u32
+                        },
+                        0u32,
+                    ),
+                    sp,
+                )
+            },
+            BreakTo(i) => {
+                let jump = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                list.push(mut c.stack[idx].loops[i].break_patches, jump)
+            },
+            ContinueTo(i) => {
+                let jump = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                list.push(mut c.stack[idx].loops[i].continue_patches, jump)
+            },
+        }
+    }
+    Ok(())
+}
+
 fn push_loop(mut c: Compiler, take label: Option[String], cont_pc: Option[u32], is_switch: bool) {
     let idx = cur_idx(c)
     let depth = c.stack[idx].scope_depth
@@ -1253,6 +1400,7 @@ fn push_loop(mut c: Compiler, take label: Option[String], cont_pc: Option[u32], 
         mut c.stack[idx].loops,
         LoopCtx(
             label: take label,
+            iterator: None,
             scope_depth: depth,
             continue_pc: cont_pc,
             break_patches: list.new(),
@@ -1473,6 +1621,8 @@ fn compile_for_of_labeled(
     )
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, Some(start_pc), false)
+    let loop_index = list.len(c.stack[cur_idx(c)].loops) - 1
+    c.stack[cur_idx(c)].loops[loop_index].iterator = Some((iter_r, val_r))
     let mode = if is_await {
         3u32
     } else {
@@ -1997,6 +2147,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     list.push(mut c.private_scopes, (cidx, my_cid))
     // Find constructor (or synthesize default constructor)
     let mut ctor_fn: Option[u32] = None
+    let mut template: Option[u32] = None
     let mut inst_fields: List[(ast.PropKey, Option[u32])] = list.new()
     let mut static_fields: List[(ast.PropKey, Option[u32])] = list.new()
     let base = c.stack[cur_idx(c)].next_reg
@@ -2008,6 +2159,11 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         match m {
             CMethod(false, PMethod, KIdent(n), fidx) if n == "constructor" => {
                 ctor_fn = Some(fidx)
+            },
+            CMethod(false, _, KPriv(_), _) if template == None => {
+                let reg = declare_local(mut c, private_slot(my_cid), true, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_OBJ, reg, 0u32, 0u32), sp)
+                template = Some(reg)
             },
             CField(false, k, init) => list.push(mut inst_fields, (clone(k), init)),
             CField(true, k, init) => list.push(mut static_fields, (clone(k), init)),
@@ -2023,6 +2179,11 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         cdef.name,
         ctor_fn,
         inst_fields,
+        if template != None {
+            Some(my_cid)
+        } else {
+            None
+        },
         cdef.super_expr != None,
         sp,
     )?
@@ -2036,8 +2197,11 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         let _ = list.pop(mut c.private_scopes)
         compile_expr_into(mut c, sup_e, sup_r)?
         list.push(mut c.private_scopes, (cidx, my_cid))
-        emit_get_prop_name(mut c, sup_proto_r, sup_r, string.from("prototype"), sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_PARENT, sup_proto_r, sup_r, 0u32), sp)
         let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, proto_r, sup_proto_r, 0u32), sp)
+        if let Some(reg) = template {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, reg, sup_proto_r, 0u32), sp)
+        }
         // Store super constructor on `__super__` of constructor for `super(...)` calls
         emit_set_prop_name(mut c, dst, string.from("__super__"), sup_r, sp)?
         free_to(mut c, sup_r)
@@ -2053,6 +2217,8 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
             CMethod(is_static, pkind, k, fidx) => {
                 let target = if is_static {
                     dst
+                } else if let KPriv(_) = k {
+                    option.unwrap(template)
                 } else {
                     proto_r
                 }
@@ -2106,6 +2272,26 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
 
 fn field_key_slot(eid: u32) -> String {
     "\u{0}field\(eid)"
+}
+
+fn private_slot(id: u32) -> String {
+    "\u{0}private\(id)"
+}
+
+fn emit_instance_init(
+    mut c: Compiler,
+    template: Option[u32],
+    fields: List[(ast.PropKey, Option[u32])],
+    receiver: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    if let Some(id) = template {
+        let reg = alloc_reg(mut c, sp)?
+        emit_load_name(mut c, private_slot(id), reg, sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_INIT_PRIVATE, receiver, reg, 0u32), sp)
+        free_to(mut c, reg)
+    }
+    emit_fields(mut c, fields, receiver, sp)
 }
 
 fn emit_fields(
@@ -2182,6 +2368,7 @@ fn compile_class_ctor(
     name: Option[String],
     ctor_fn: Option[u32],
     inst_fields: List[(ast.PropKey, Option[u32])],
+    template: Option[u32],
     has_super: bool,
     sp: val.Span,
 ) -> Result[u32, val.Diagnostic] {
@@ -2211,7 +2398,13 @@ fn compile_class_ctor(
     )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(mut c.stack, new_fn_comp(take cname, false, false, false, false, has_super))
-    // Emit instance field initializers on `this` before body (for non-derived classes; for derived, also safe because `new` creates `this` upfront!)
+    if has_super {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_BEGIN_DERIVED, 0u32, 0u32, 0u32), sp)
+        if ctor_fn != None {
+            c.stack[cur_idx(c)].private_template = template
+            c.stack[cur_idx(c)].derived_fields = clone(inst_fields)
+        }
+    }
     let this_r = alloc_reg(mut c, sp)?
     let mut param_regs: List[u32] = list.new()
     if let Some(fidx) = ctor_fn {
@@ -2236,7 +2429,7 @@ fn compile_class_ctor(
         prepare_arguments(mut c, sp)?
         prepare_parameters(mut c, fdef.params, sp)?
         let tr = alloc_reg(mut c, sp)?
-        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 0u32, 0u32), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 1u32, 0u32), sp)
         // Bind params + TS param properties
         let mut pi: u64 = 0u64
         while pi < list.len(fdef.params) {
@@ -2258,8 +2451,9 @@ fn compile_class_ctor(
             }
             pi += 1u64
         }
-        // Init instance fields
-        emit_fields(mut c, inst_fields, tr, sp)?
+        if !has_super {
+            emit_instance_init(mut c, template, inst_fields, tr, sp)?
+        }
         match fdef.body {
             BBlock(stmts) => {
                 hoist_block(mut c, stmts, sp)?
@@ -2272,9 +2466,25 @@ fn compile_class_ctor(
                 compile_expr_into(mut c, e, r)?
             },
         }
-        let _ = emit(mut c, bc.enc_abc(bc.OP_RET, tr, 0u32, 0u32), sp)
+        if has_super {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tr, 0u32), sp)
+        }
+        let _ = emit(
+            mut c,
+            bc.enc_abc(
+                bc.OP_RET,
+                tr,
+                if has_super {
+                    1u32
+                } else {
+                    0u32
+                },
+                0u32,
+            ),
+            sp,
+        )
     } else {
-        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 1u32, 0u32), sp)
         if has_super {
             // Default derived constructor forwards arguments to super
             let rest_r = alloc_reg(mut c, sp)?
@@ -2287,7 +2497,7 @@ fn compile_class_ctor(
             let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_RESULT, this_r, result, sup_r), sp)
             free_to(mut c, rest_r)
         }
-        emit_fields(mut c, inst_fields, this_r, sp)?
+        emit_instance_init(mut c, template, inst_fields, this_r, sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_RET, this_r, 0u32, 0u32), sp)
     }
     val.compile_refund(mut c.meter, bytes[FnCompiler])
@@ -2869,6 +3079,10 @@ fn compile_call(
     let callee_kind: ast.ExprKind = clone(c.tree.exprs[int.widen(callee)].kind)
     // Detect method call (`obj.m(...)`, `obj[k](...)`, `obj.#p(...)`, `super.m(...)`, `super(...)`)
     let mut is_method = false
+    let parent = match callee_kind {
+        ESuper if !is_new => Some(alloc_reg(mut c, sp)?),
+        _ => None,
+    }
     let fn_r = alloc_reg(mut c, sp)?
     let this_r = alloc_reg(mut c, sp)?
     let mut j_opt_obj: Option[u32] = None
@@ -2885,7 +3099,8 @@ fn compile_call(
                 }
                 is_method = true
                 let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, fn_r, 0u32, 0u32), sp)
-                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, option.unwrap(parent), fn_r, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 1u32, 0u32), sp)
             },
             EMember(obj_e, prop, opt_m) => {
                 is_method = true
@@ -2995,6 +3210,16 @@ fn compile_call(
             let _ = emit(mut c, bc.enc_abc(call_op, fn_r, argc, 0u32), sp)
             let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, fn_r, 0u32), sp)
         }
+    }
+    if let Some(sup) = parent {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_RESULT, dst, fn_r, sup), sp)
+        let mut owner = cur_idx(c)
+        while c.stack[owner].is_arrow {
+            owner -= 1
+        }
+        let fields = clone(c.stack[owner].derived_fields)
+        let template = c.stack[owner].private_template
+        emit_instance_init(mut c, template, fields, dst, sp)?
     }
     if j_opt_obj != None || j_opt_fn != None {
         let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)

@@ -2131,6 +2131,22 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
     }
 }
 
+fn this_binding(vm: Vm, receiver: u64) -> bool {
+    val.is_kind(receiver, val.KIND_OBJ)
+        && vm.h.objs[int.widen(val.unbox_handle(receiver))].sub_kind == heap.SUB_THIS_BINDING
+}
+
+fn read_this(mut vm: Vm, receiver: u64, initializing: bool) -> Result[u64, u64] {
+    if !this_binding(vm, receiver) {
+        return Ok(receiver)
+    }
+    let id: u64 = int.widen(val.unbox_handle(receiver))
+    if vm.h.objs[id].aux_i64 == 0 && !initializing {
+        return Err_ref(mut vm, "this is uninitialized before super()")
+    }
+    Ok(vm.h.objs[id].boxed)
+}
+
 fn exec_op(
     mut vm: Vm,
     fidx: u64,
@@ -2192,7 +2208,39 @@ fn exec_op(
             Ok(None)
         },
         5u32 => {
-            vm.regs[base + a] = vm.frames[fidx].this_val
+            let receiver = vm.frames[fidx].this_val
+            let value = read_this(mut vm, receiver, bc.dec_b(ins) == 1)?
+            vm.regs[base + a] = value
+            Ok(None)
+        },
+        95u32 => {
+            let parent = vm.regs[base + bc.dec_b(ins)]
+            if parent == val.NULL {
+                vm.regs[base + a] = val.NULL
+            } else {
+                if !is_callable(parent) {
+                    return Err_type(mut vm, "class parent is not a constructor")
+                }
+                let key = vm.key_prototype
+                let read = read_prop(mut vm, parent, key)?
+                property_result(mut vm, parent, read, base + a)?
+            }
+            Ok(None)
+        },
+        96u32 => {
+            // Arrows must capture the same uninitialized binding as the constructor.
+            let binding = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            let ctor = val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
+            let parent = get_prop_by_str(mut vm, ctor, "__super__")?
+            def_data_prop(mut vm, binding, "parent", parent)?
+            let receiver = vm.frames[fidx].this_val
+            heap.gc_shade(mut vm.h, receiver)
+            vm.h.objs[int.widen(binding)].sub_kind = heap.SUB_THIS_BINDING
+            vm.h.objs[int.widen(binding)].boxed = receiver
+            vm.frames[fidx].this_val = val.box_obj(val.KIND_OBJ, binding)
             Ok(None)
         },
         82u32 => {
@@ -2201,7 +2249,8 @@ fn exec_op(
         },
         89u32 => {
             let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
-            let receiver = vm.frames[fidx].this_val
+            let binding = vm.frames[fidx].this_val
+            let receiver = read_this(mut vm, binding, false)?
             let parent = if val.is_kind(home, val.KIND_CLOSURE) {
                 get_prop_by_str(mut vm, home, string.from("__super__"))?
             } else if val.is_kind(home, val.KIND_OBJ) {
@@ -2222,6 +2271,12 @@ fn exec_op(
             Ok(None)
         },
         79u32 => {
+            let binding = vm.frames[fidx].this_val
+            if this_binding(vm, binding) {
+                let parent = get_prop_by_str(mut vm, binding, "parent")?
+                vm.regs[base + a] = parent
+                return Ok(None)
+            }
             let cid: u64 = int.widen(vm.frames[fidx].closure)
             let st_obj = vm.h.closures[cid].static_obj
             let k_sup = intern_or_throw(mut vm, string.from("__super__"))?
@@ -2473,20 +2528,23 @@ fn exec_op(
         92u32 => {
             let result = vm.regs[base + bc.dec_b(ins)]
             let parent = vm.regs[base + bc.dec_c(ins)]
-            // With a derived new target, Object ignores its arguments and
-            // constructs an ordinary object with the derived prototype.
-            if val.is_kind(parent, val.KIND_NATIVE) {
-                if let NBuiltin(id) = vm.h.natives[int.widen(val.unbox_handle(parent))].id {
-                    if id == B_OBJ_CTOR {
-                        return Ok(None)
-                    }
-                }
+            let binding = vm.frames[fidx].this_val
+            let id: u64 = int.widen(val.unbox_handle(binding))
+            if !this_binding(vm, binding) || vm.h.objs[id].aux_i64 != 0 {
+                return Err_ref(mut vm, "super() has already initialized this")
             }
-            if iter_object(result) {
+            let receiver = vm.h.objs[id].boxed
+            if iter_object(result) && !native_is(vm, parent, B_OBJ_CTOR) {
                 // Native Error constructors allocate their own object. During
                 // super construction it takes the derived prototype. An
                 // object explicitly returned by guest code keeps its own.
-                let receiver = vm.frames[fidx].this_val
+                if native_is(vm, parent, B_PROM_CTOR)
+                    && val.is_kind(receiver, val.KIND_OBJ)
+                    && val.is_kind(result, val.KIND_PROMISE) {
+                    heap.gc_shade(mut vm.h, receiver)
+                    vm.h.promises[int.widen(val.unbox_handle(result))]
+                        .props = val.unbox_handle(receiver)
+                }
                 if val.is_kind(parent, val.KIND_NATIVE)
                     && val.is_kind(receiver, val.KIND_OBJ)
                     && val.is_kind(result, val.KIND_OBJ)
@@ -2494,10 +2552,11 @@ fn exec_op(
                     let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
                     vm.h.objs[int.widen(val.unbox_handle(result))].proto = proto
                 }
-                vm.frames[fidx].this_val = result
-                vm.frames[fidx].ctor_obj = result
+                heap.gc_shade(mut vm.h, result)
+                vm.h.objs[id].boxed = result
             }
-            vm.regs[base + a] = vm.frames[fidx].this_val
+            vm.h.objs[id].aux_i64 = 1
+            vm.regs[base + a] = vm.h.objs[id].boxed
             Ok(None)
         },
         91u32 => {
@@ -2518,6 +2577,9 @@ fn exec_op(
         90u32 => {
             let target = vm.regs[base + a]
             let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            if key == vm.key_prototype && val.is_kind(target, val.KIND_CLOSURE) {
+                return Err_type(mut vm, "cannot redefine class prototype")
+            }
             let value = vm.regs[base + bc.dec_c(ins)]
             let oid = member_object(mut vm, target)?
             match heap.obj_set_data(mut vm.h, oid, key, value, true) {
@@ -2675,7 +2737,11 @@ fn exec_op(
         59u32 => {
             let target = vm.regs[base + a]
             let proto = vm.regs[base + bc.dec_b(ins)]
-            if val.is_kind(target, val.KIND_OBJ) && val.is_kind(proto, val.KIND_OBJ) {
+            if proto == val.NULL {
+                vm.h.objs[int.widen(val.unbox_handle(target))].proto = heap.NO_HANDLE
+            } else if !iter_object(proto) {
+                return Err_type(mut vm, "class parent has an invalid prototype")
+            } else if val.is_kind(target, val.KIND_OBJ) && val.is_kind(proto, val.KIND_OBJ) {
                 heap.gc_shade(mut vm.h, proto)
                 vm.h.objs[int.widen(val.unbox_handle(target))].proto = val.unbox_handle(proto)
             }
@@ -2798,7 +2864,12 @@ fn exec_op(
             let rv = vm.regs[base + a]
             let f = option.unwrap(list.pop(mut vm.frames))
             close_upvals_from(mut vm, f.base)
-            let final_v = if f.is_ctor && !val.is_obj(rv) {
+            let final_v = if bc.dec_b(ins) == 1 && !iter_object(rv) {
+                if rv != val.UNDEFINED {
+                    return Err_type(mut vm, "derived constructor returned a primitive")
+                }
+                read_this(mut vm, f.this_val, false)?
+            } else if f.is_ctor && !iter_object(rv) {
                 f.ctor_obj
             } else {
                 rv
@@ -3122,10 +3193,9 @@ fn exec_op(
             Ok(None)
         },
         75u32 => {
-            if let Some(exc) = vm.pending_exc {
-                vm.pending_exc = None
-                return Error(exc)
-            }
+            let receiver = vm.regs[base + a]
+            let template = vm.regs[base + bc.dec_b(ins)]
+            install_private(mut vm, receiver, template)?
             Ok(None)
         },
         _ => Ok(None),
@@ -3440,10 +3510,17 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         }
         proto
     }
-    if !val.is_kind(lhs, val.KIND_OBJ) {
+    let object = if val.is_kind(lhs, val.KIND_PROMISE) {
+        promise_props(vm, lhs)
+    } else if val.is_kind(lhs, val.KIND_OBJ) {
+        val.unbox_handle(lhs)
+    } else {
+        heap.NO_HANDLE
+    }
+    if object == heap.NO_HANDLE {
         return Ok(target_proto == vm.h.proto_object)
     }
-    let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
+    let mut cur = vm.h.objs[int.widen(object)].proto
     while cur != heap.NO_HANDLE {
         take_work(mut vm, 1)?
         if cur == target_proto {
@@ -3960,6 +4037,48 @@ fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[O
     Ok(None)
 }
 
+// The template is captured by the constructor and shared by all instances.
+// Copy the closures, preserving their home and identity even if super()
+// returned an unrelated object. Never expose the template on the prototype.
+fn install_private(mut vm: Vm, receiver: u64, template: u64) -> Result[(), u64] {
+    let source: u64 = int.widen(val.unbox_handle(template))
+    let shape: u64 = int.widen(vm.h.objs[source].shape)
+    let count = list.len(vm.h.shapes[shape].props)
+    admit_bulk(mut vm, count)?
+    let target = member_object(mut vm, receiver)?
+    let mut i = 0u64
+    while i < count {
+        let prop = vm.h.shapes[shape].props[i]
+        let slot: u64 = int.widen(prop.slot)
+        let value = vm.h.objs[source].slots[slot]
+        let current = vm.h.objs[int.widen(target)].shape
+        if option.is_some(heap.shape_lookup(vm.h, current, prop.key)) {
+            return Err_type(mut vm, "private member already installed")
+        }
+        if prop.kind == heap.PROP_DATA {
+            match heap.obj_def_data(mut vm.h, target, prop.key, value, false, false, false) {
+                Ok(true) => (),
+                Ok(false) => return Err_type(mut vm, "cannot install private method"),
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+        } else {
+            let setter = vm.h.objs[source].slots[slot + 1]
+            if let Error(
+                take e,
+            ) = heap.obj_def_accessor(mut vm.h, target, prop.key, false, value, false, false) {
+                return Err_range(mut vm, take e)
+            }
+            if let Error(
+                take e,
+            ) = heap.obj_def_accessor(mut vm.h, target, prop.key, true, setter, false, false) {
+                return Err_range(mut vm, take e)
+            }
+        }
+        i += 1
+    }
+    Ok(())
+}
+
 fn exec_def_accessor(
     mut vm: Vm,
     is_setter: bool,
@@ -4048,6 +4167,9 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
 }
 
 fn define_method(mut vm: Vm, target: u64, key: u32, method: u64, op: u32) -> Result[(), u64] {
+    if key == vm.key_prototype && val.is_kind(target, val.KIND_CLOSURE) {
+        return Err_type(mut vm, "cannot redefine class prototype")
+    }
     let oid = member_object(mut vm, target)?
     let home = if op == bc.OP_NAMED_VALUE {
         val.UNDEFINED
@@ -4072,6 +4194,9 @@ fn define_accessor(
     is_setter: bool,
     fn_v: u64,
 ) -> Result[(), u64] {
+    if key == vm.key_prototype && val.is_kind(target, val.KIND_CLOSURE) {
+        return Err_type(mut vm, "cannot redefine class prototype")
+    }
     let oid = member_object(mut vm, target)?
     let prefix = if is_setter {
         "set "

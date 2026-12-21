@@ -12,16 +12,22 @@ Each eligible file runs once in the strict cell profile. Parse and early
 negatives compile without executing. Runtime negatives require the named
 error. Other cases must reach the completion sentinel after the assertions.
 For async tests the runner awaits a promise completed by $DONE. The runner
-reads upstream assert.js and requested includes. It expresses the sta.js error
-helper as a class because prototype mutation is unavailable. The 8,192-byte
-cell source cap includes the harness.
+loads the full upstream sta.js, assert.js and requested includes. It compiles
+each ordered include list and async mode once, checks that setup succeeds,
+and uses a fresh VM and private copy of that compiled prelude for every ID.
+A refused setup is a visible harness failure, including when a helper needs
+excluded reflection. No missing API is simulated. The 8,192-byte cell source
+cap covers the case and completion sentinel. The test-only harness compiler
+admits up to 128 KiB of harness source, 16 MiB of compiler storage and
+20 million compile steps. The VM's existing execution and retained program
+limits still apply. Code Mode and the compute export have no prelude input.
 
 ## First scoped Kiln run
 
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 24,485
+859 source-limit cases and 66 execution-limit cases. The floor is 24,649
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -235,3 +241,9 @@ redefinition and array length handling raised that to 1,164 and cleared
 defineProperties. The floor rose from 22,072 to 24,485 with no lost passes.
 The run had 2,149 semantic failures, 4,059 source limits and 44 execution
 limits. See the [ordinary property benchmark](../property_access/README.md).
+
+Compiling the full harness separately raised the floor to 24,649 with no
+lost passes. Of the 4,594 newly admitted cases, 1,208 passed, 3,380
+failed and six reached execution limits. Across the complete partition
+there were 5,514 semantic or setup failures, 118 source limits and 456
+execution limits. The earlier 1,421 descriptor failures retained 1,234 passes.

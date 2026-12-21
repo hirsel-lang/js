@@ -696,7 +696,15 @@ fn empty_completion(tree: ast.Ast, sid: u32) -> bool {
     }
 }
 
-fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
+// A prelude holds compiled declarations and their lexical environment,
+// never a live VM. Each case resumes compilation in a private copy.
+pkg opaque type Prelude: send {
+    stack: List[FnCompiler],
+    protos: List[bc.FnProto],
+    next_class_id: u32
+}
+
+fn begin_main(mut c: Compiler) {
     // Reserve proto 0 for top-level implicit async script
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
     list.push(
@@ -719,6 +727,9 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
     )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, false, false))
+}
+
+fn compile_body(mut c: Compiler) -> Result[u32, val.Diagnostic] {
     let top: List[u32] = clone(c.tree.body)
     let zero_sp = val.Span(start: 0u32, end: 0u32)
     hoist_block(mut c, top, zero_sp)?
@@ -743,6 +754,20 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
             },
         }
     }
+    Ok(res_reg)
+}
+
+fn compile_main(mut c: Compiler, prelude: Option[Prelude]) -> Result[(), val.Diagnostic] {
+    if let Some(p) = prelude {
+        c.stack = clone(p.stack)
+        c.protos = clone(p.protos)
+        c.next_class_id = p.next_class_id
+        val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
+    } else {
+        begin_main(mut c)
+    }
+    let res_reg = compile_body(mut c)?
+    let zero_sp = val.Span(start: 0u32, end: 0u32)
     let _ = emit(mut c, bc.enc_abc(bc.OP_RET, res_reg, 0u32, 0u32), zero_sp)
     val.compile_refund(mut c.meter, bytes[FnCompiler])
     let fc = option.unwrap(list.pop(mut c.stack))
@@ -765,11 +790,45 @@ fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
 }
 
 // ---- Entry Point ----
+pkg fn compile_prelude(
+    source: String,
+    mut meter: val.CompileMeter,
+    max_depth: u32,
+) -> Result[Prelude, val.Diagnostic] {
+    let tree = parse.parse(source, mut meter, max_depth)?
+    let mut c = Compiler(
+        meter: meter,
+        tree: take tree,
+        protos: list.new(),
+        stack: list.new(),
+        next_class_id: 1u32,
+        private_scopes: list.new(),
+        has_arguments_reference: true,
+    )
+    begin_main(mut c)
+    let built = compile_body(mut c)
+    meter = c.meter
+    let _ = built?
+    // The guest source map begins at the case, never at harness offsets.
+    let empty = val.Span(start: 0u32, end: 0u32)
+    for i in 0u64 .. list.len(c.stack[0].spans) {
+        c.stack[0].spans[i] = empty
+    }
+    for p in 0u64 .. list.len(c.protos) {
+        for i in 0u64 .. list.len(c.protos[p].spans) {
+            c.protos[p].spans[i] = empty
+        }
+    }
+    let Compiler(stack: take stack, protos: take protos, next_class_id: next, ..) = take c
+    Ok(Prelude(stack: take stack, protos: take protos, next_class_id: next))
+}
+
 pkg fn compile(
     source: String,
     tool_names: List[String],
     mut meter: val.CompileMeter,
     max_depth: u32,
+    prelude: Option[Prelude],
 ) -> Result[bc.CompiledProgram, val.Diagnostic] {
     let tree = parse.parse(source, mut meter, max_depth)?
     let mut has_arguments_reference = false
@@ -790,7 +849,7 @@ pkg fn compile(
         private_scopes: list.new(),
         has_arguments_reference,
     )
-    let built = compile_main(mut c)
+    let built = compile_main(mut c, prelude)
     meter = c.meter
     built?
     let Compiler(tree: take c_tree, protos: take c_protos, ..) = take c

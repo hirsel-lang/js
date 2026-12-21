@@ -68,10 +68,11 @@ fn retained_program_bytes(program: bc.CompiledProgram) -> u64 {
     total
 }
 
-fn compile_cell(
+pkg fn compile_cell(
     source: String,
     bindings: List[String],
     limits: CellLimits,
+    prelude: Option[comp.Prelude],
 ) -> Result[CellProgram, CellFailure] {
     if !valid_limits(limits) {
         return Error(invalid_limits())
@@ -121,7 +122,7 @@ fn compile_cell(
         peak: used.peak_bytes,
         failure: None,
     )
-    let compiled = comp.compile(source, bindings, mut meter, limits.depth)
+    let compiled = comp.compile(source, bindings, mut meter, limits.depth, prelude)
     let final_meter = meter
     used.steps = final_meter.steps
     used.peak_bytes = final_meter.peak
@@ -149,7 +150,7 @@ pub fn codemode_compile(
     bindings: List[String],
     limits: CellLimits,
 ) -> Result[CellProgram, CellFailure] {
-    match compile_cell(source, bindings, limits) {
+    match compile_cell(source, bindings, limits, None) {
         Ok(take program) => Ok(take program),
         Error(take refused) => {
             let mut failure = take refused
@@ -239,7 +240,11 @@ fn failed_outcome(take failure: CellFailure) -> CellOutcome {
 
 /// Closed compute export. Evaluates a pure snippet with seed and logical time zero.
 pub fn evaluate(source: String, limits: CellLimits) -> CellOutcome {
-    let program = match codemode_compile(source, list.new(), limits) {
+    evaluate_compiled(codemode_compile(source, list.new(), limits))
+}
+
+pkg fn evaluate_compiled(take compiled: Result[CellProgram, CellFailure]) -> CellOutcome {
+    let program = match take compiled {
         Ok(take p) => take p,
         Error(take error) => return failed_outcome(take error),
     }

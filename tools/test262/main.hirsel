@@ -121,7 +121,13 @@ fn has(items: List[String], key: String) -> bool {
     false
 }
 
-fn run_case(root: Dir, harness: String, path: String, profile: List[Rule]) -> String waits {
+fn run_case(
+    root: Dir,
+    harness: String,
+    path: String,
+    profile: List[Rule],
+    mut cache: Map[String, Option[js.test262.Harness]],
+) -> String waits {
     if string.contains(path, "_FIXTURE") {
         return "outside:modules"
     }
@@ -165,21 +171,48 @@ fn run_case(root: Dir, harness: String, path: String, profile: List[Rule]) -> St
             _ => "fail:parse",
         }
     }
-    let mut source = string.from(harness)
+    let mut key = string.from(
+        if asynchronous {
+            "async"
+        } else {
+            "sync"
+        },
+    )
     for name in required {
         if !std.path.is_valid(name) {
             return "fail:include"
         }
-        string.push(mut source, read(root, "harness/\(name)"))
-        string.push(mut source, "\n")
+        string.push(mut key, "\n")
+        string.push(mut key, name)
     }
-    if asynchronous {
-        string.push(
-            mut source,
-            "let $DONE; const __test262completion = new Promise((ok,bad)=>{$DONE=(e)=>{if(e)bad(e);else ok(true);};});\n",
-        )
+    if !map.contains(cache, key) {
+        let mut prefix = string.from(harness)
+        for name in required {
+            string.push(mut prefix, read(root, "harness/\(name)"))
+            string.push(mut prefix, "\n")
+        }
+        if asynchronous {
+            string.push(
+                mut prefix,
+                "let $DONE; const __test262completion = new Promise((ok,bad)=>{$DONE=(e)=>{if(e)bad(e);else ok(true);};});\n",
+            )
+        }
+        let mut ready = js.test262.prepare(prefix)
+        let mut valid = false
+        if let Some(compiled) = ready {
+            // A setup exception must never count as a runtime negative pass.
+            let probe = js.test262.evaluate(compiled, "return true;", cell_limits())
+            valid = probe.value_json == Some(clone(b"true"))
+        }
+        if !valid {
+            ready = None
+        }
+        map.insert(mut cache, clone(key), take ready)
     }
-    string.push(mut source, body)
+    let Some(Some(compiled)) = map.get(cache, key) else {
+        return "fail:harness"
+    }
+    let mut source = string.from(body)
     if asynchronous {
         string.push(mut source, "\n;return await __test262completion;")
     } else {
@@ -190,7 +223,7 @@ fn run_case(root: Dir, harness: String, path: String, profile: List[Rule]) -> St
     }
     let result = match isolate(
         fn() -> js.CellOutcome {
-            js.evaluate(source, cell_limits())
+            js.test262.evaluate(compiled, source, cell_limits())
         },
     ) {
         Ok(Ok(take v)) => take v,
@@ -221,19 +254,18 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     let profile = rules(read(scope, "scope.tsv"))
     let partition = read(scope, "partition.tsv")
     let mut cursor = 0u64
-    let mut harness = string.from(
-        "class Test262Error extends Error { static thrower(message) { throw new Test262Error(message); } } function $DONOTEVALUATE() { throw 'Test262: This statement should not be evaluated.'; }",
-    )
+    let mut harness = read(root, "harness/sta.js")
     string.push(mut harness, "\n")
     string.push(mut harness, read(root, "harness/assert.js"))
     string.push(mut harness, "\n")
+    let mut cache: Map[String, Option[js.test262.Harness]] = map.new()
     let mut failed = false
     let mut passed = 0u64
     let mut total = 0u64
     let mut at = 0u64
     while let Some((id, next)) = string.next_line(ids, at) {
         at = next
-        let verdict = run_case(root, harness, id, profile)
+        let verdict = run_case(root, harness, id, profile, mut cache)
         let Some((line, after)) = string.next_line(partition, cursor) else {
             fail("missing partition row")
         }
@@ -258,7 +290,7 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     }
     // A changed inventory or a loss of successful executions is a separate
     // regression from a known semantic failure. Only the specified syntax and runtime errors count as negative passes.
-    if cursor != string.byte_len(partition) || total != 54426 || passed < 24485 {
+    if cursor != string.byte_len(partition) || total != 54426 || passed < 24649 {
         return Error(Exit(status: 2))
     }
     if failed {

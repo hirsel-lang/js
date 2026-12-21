@@ -2473,27 +2473,48 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, dst, dst, 0u32), sp)
         },
         EYield(sub_opt, is_delegate) => {
-            let _ = is_delegate
             if let Some(sub) = sub_opt {
                 compile_expr_into(mut c, sub, dst)?
             } else {
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
             }
             if is_delegate {
-                // Desugar `yield* iter` into a loop yielding every element of `iter`!
+                // Keep the sent value, done flag and resume completion in adjacent
+                // registers. A return only leaves the generator when the delegate is done.
+                let asynchronous = c.stack[cur_idx(c)].is_async
                 let iter_r = alloc_reg(mut c, sp)?
-                let vr = alloc_regs(mut c, 2u32, sp)?
-                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, dst, 0u32), sp)
+                let vr = alloc_regs(mut c, 3u32, sp)?
+                let mode = if asynchronous {
+                    4u32
+                } else {
+                    3u32
+                }
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, dst, mode), sp)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, vr, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, vr + 2u32, 2u32), sp)
                 let loop_pc = cur_pc(c)
-                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, vr, iter_r, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, vr, iter_r, 2u32), sp)
+                if asynchronous {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, vr, vr, 1u32), sp)
+                }
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_RESULT, vr, iter_r, 2u32), sp)
+                if asynchronous {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, vr, vr, 0u32), sp)
+                }
                 let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, vr + 1u32, sp)
-                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, vr, vr, 0u32), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, vr, vr, 2u32), sp)
                 let jb = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                 patch_jmp_to(mut c, jb, loop_pc)
                 patch_jmp(mut c, j_done)
+                let normal = emit_jmp(mut c, bc.OP_JMP_FALSE, vr + 2u32, sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_RET, vr, 0u32, 0u32), sp)
+                patch_jmp(mut c, normal)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, vr, 0u32), sp)
                 free_to(mut c, base)
             } else {
+                if c.stack[cur_idx(c)].is_async {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, dst, dst, 0u32), sp)
+                }
                 let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, dst, dst, 0u32), sp)
             }
         },

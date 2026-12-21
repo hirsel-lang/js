@@ -6,6 +6,7 @@ pkg type GenStepWork: send {
     gid: u32,
     send: u64,
     is_throw: bool,
+    returning: bool,
     started: bool,
     reply: GenReply
 }
@@ -26,7 +27,30 @@ pkg type CollectWork: send {
 }
 
 pkg fn gen_step_start(gid: u32, send: u64, is_throw: bool, reply: GenReply) -> GenStepWork {
-    GenStepWork(gid: gid, send: send, is_throw: is_throw, started: false, reply: reply)
+    GenStepWork(
+        gid: gid,
+        send: send,
+        is_throw: is_throw,
+        returning: false,
+        started: false,
+        reply: reply,
+    )
+}
+
+fn delegating(vm: Vm, gid: u32) -> bool {
+    let gen = view vm.h.gens[int.widen(gid)]
+    if gen.state != heap.GEN_SUSPENDED_YIELD || gen.frame.pc == 0 {
+        return false
+    }
+    let last = vm.prog.protos[int.widen(gen.frame.proto_idx)].code[gen.frame.pc - 1]
+    bc.dec_op(last) == bc.OP_YIELD && bc.dec_c(last) == 2
+}
+
+fn return_request(op: CallbackOp) -> bool {
+    match op {
+        GenStep(w) => w.returning,
+        _ => false,
+    }
 }
 
 /// Reads the outcome of a resumed generator frame: a suspended generator yielded, any other
@@ -44,6 +68,20 @@ fn gen_is_completed(vm: Vm, gid: u32) -> bool {
     vm.h.gens[int.widen(gid)].state == heap.GEN_COMPLETED
 }
 
+fn async_gen_reply(reply: GenReply) -> bool {
+    match reply {
+        GenObject(a) => a,
+        GenIter(_) => false,
+    }
+}
+
+fn async_request(op: CallbackOp) -> bool {
+    match op {
+        GenStep(w) => async_gen_reply(w.reply),
+        _ => false,
+    }
+}
+
 pkg fn gen_step(
     mut vm: Vm,
     mut work: GenStepWork,
@@ -53,6 +91,17 @@ pkg fn gen_step(
         work.started = true
         // GeneratorResumeAbrupt completes a fresh generator without entering its frame.
         let index: u64 = int.widen(work.gid)
+        if work.returning && !delegating(vm, work.gid) {
+            if vm.h.gens[index].state == heap.GEN_EXECUTING {
+                return Err_type(mut vm, string.from("Generator is already running"))
+            }
+            vm.h.gens[index].state = heap.GEN_COMPLETED
+            if let GenIter(done_reg) = work.reply {
+                vm.regs[done_reg] = val.TRUE
+                return Ok(Complete(work.send))
+            }
+            return Ok(Complete(iter_result(mut vm, work.send, true, async_gen_reply(work.reply))?))
+        }
         if work.is_throw && vm.h.gens[index].state == heap.GEN_SUSPENDED_START {
             vm.h.gens[index].state = heap.GEN_COMPLETED
         }
@@ -60,10 +109,22 @@ pkg fn gen_step(
             return Ok(Resume(work.gid, work.send, work.is_throw))
         }
         if work.is_throw {
+            if let GenObject(true) = work.reply {
+                let pid = match heap.alloc_promise(mut vm.h) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                reject_promise(mut vm, pid, work.send)
+                return Ok(Complete(heap.promise_value(pid)))
+            }
             return Error(work.send)
         }
         (val.UNDEFINED, true)
     } else {
+        // The resumed async frame owns its request through yield, await or throw.
+        if let GenObject(true) = work.reply {
+            return Ok(Complete(option.unwrap(reply)))
+        }
         (option.unwrap(reply), gen_finished(mut vm, work.gid))
     }
     match work.reply {
@@ -199,10 +260,17 @@ fn collect_roots(work: CollectWork, mut roots: heap.RootWindow) {
 // Accessors and method calls run through the usual resumable driver.
 type IterPhase: send =
     GetFactory
+    | GetAsyncFactory
+    | ChooseFactory
     | CallFactory
     | GetNext
     | SaveNext
     | StepNext
+    | Forward
+    | ForwardMethod
+    | ForwardResult
+    | CloseThrow
+    | MissingThrow
     | ReadDone
     | CheckDone
     | ReadValue
@@ -216,7 +284,9 @@ type IterWork: send {
     receiver: u64,
     result: u64,
     done_reg: u64,
-    elision: bool
+    elision: bool,
+    delegate: bool,
+    asynchronous: bool
 }
 
 fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> CallbackOp {
@@ -227,6 +297,8 @@ fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> Cal
         result: val.UNDEFINED,
         done_reg: done_reg,
         elision: elision,
+        delegate: false,
+        asynchronous: false,
     ))
 }
 
@@ -234,6 +306,19 @@ fn iter_object(value: u64) -> bool {
     val.is_obj(value)
         && !val.is_kind(value, val.KIND_SYMBOL)
         && !val.is_kind(value, val.KIND_BIGINT)
+}
+
+fn unpack_iterator(record: u64, result: u64, done_reg: u64, delegate: bool) -> CallbackOp {
+    GuestIter(IterWork(
+        phase: ReadDone,
+        record: record,
+        receiver: record,
+        result: result,
+        done_reg: done_reg,
+        elision: false,
+        delegate: delegate,
+        asynchronous: false,
+    ))
 }
 
 fn iter_get(
@@ -261,6 +346,22 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
     }
     let receiver = w.receiver
     match w.phase {
+        GetAsyncFactory => iter_get(
+            mut vm,
+            mut w,
+            receiver,
+            heap.key_from_sym(heap.SYM_ASYNC_ITERATOR),
+            ChooseFactory,
+        ),
+        ChooseFactory => {
+            if nullish(value) {
+                w.phase = GetFactory
+                return Ok(Continue)
+            }
+            w.asynchronous = true
+            w.phase = GetNext
+            Ok(Invoke(value, receiver, list.new()))
+        },
         GetFactory => iter_get(
             mut vm,
             mut w,
@@ -286,13 +387,64 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
                 Error(take e) => return Err_range(mut vm, take e),
             }
             vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_GUEST_ITER
+            if w.asynchronous {
+                vm.h.objs[int.widen(oid)].aux_i64 = -1i64
+            }
             def_data_prop(mut vm, oid, string.from("iterator"), receiver)?
             def_data_prop(mut vm, oid, string.from("next"), value)?
             Ok(Complete(val.box_obj(val.KIND_OBJ, oid)))
         },
+        Forward => {
+            let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?
+            w.receiver = it
+            let mode = vm.regs[w.done_reg + 1]
+            if mode == val.FALSE {
+                let next = get_prop_by_str(mut vm, w.record, string.from("next"))?
+                w.phase = ForwardResult
+                return Ok(Invoke(next, it, [vm.regs[w.done_reg - 1]]))
+            }
+            let name = if mode == val.TRUE {
+                string.from("return")
+            } else {
+                string.from("throw")
+            }
+            let key = intern_or_throw(mut vm, take name)?
+            iter_get(mut vm, mut w, it, key, ForwardMethod)
+        },
+        ForwardMethod => {
+            let arg = vm.regs[w.done_reg - 1]
+            if nullish(value) {
+                if vm.regs[w.done_reg + 1] == val.TRUE {
+                    vm.regs[w.done_reg] = val.TRUE
+                    return Ok(Complete(arg))
+                }
+                let key = intern_or_throw(mut vm, string.from("return"))?
+                return iter_get(mut vm, mut w, receiver, key, CloseThrow)
+            }
+            w.phase = ForwardResult
+            Ok(Invoke(value, receiver, [arg]))
+        },
+        CloseThrow => {
+            if nullish(value) {
+                return Err_type(mut vm, string.from("Iterator has no throw method"))
+            }
+            w.phase = MissingThrow
+            Ok(Invoke(value, receiver, list.new()))
+        },
+        MissingThrow => Err_type(mut vm, string.from("Iterator has no throw method")),
+        ForwardResult => {
+            // A sentinel in the private done register requests result unpacking.
+            let index: u64 = int.widen(val.unbox_handle(w.record))
+            vm.regs[w.done_reg] = if vm.h.objs[index].aux_i64 < 0 {
+                val.HOLE
+            } else {
+                val.UNDEFINED
+            }
+            Ok(Complete(value))
+        },
         StepNext => {
             let index: u64 = int.widen(val.unbox_handle(w.record))
-            if vm.h.objs[index].aux_i64 != 0 {
+            if vm.h.objs[index].aux_i64 == 1 {
                 vm.regs[w.done_reg] = val.TRUE
                 return Ok(Complete(val.UNDEFINED))
             }
@@ -315,7 +467,7 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
             if done {
                 vm.h.objs[int.widen(val.unbox_handle(w.record))].aux_i64 = 1
             }
-            if done || w.elision {
+            if (done && !w.delegate) || w.elision {
                 return Ok(Complete(val.UNDEFINED))
             }
             let key = intern_or_throw(mut vm, string.from("value"))?
@@ -324,7 +476,7 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
         ReadValue => Ok(Complete(value)),
         ReadReturn => {
             let index: u64 = int.widen(val.unbox_handle(w.record))
-            if vm.h.objs[index].aux_i64 != 0 {
+            if vm.h.objs[index].aux_i64 == 1 {
                 return Ok(Complete(val.UNDEFINED))
             }
             let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?

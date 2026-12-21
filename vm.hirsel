@@ -986,9 +986,12 @@ pkg fn resume_generator(
     send_val: u64,
     is_throw: bool,
     destination: u64,
+    request: bool,
+    returning: bool,
 ) -> Result[(), u64] {
     let gidx: u64 = int.widen(gid)
     let st = vm.h.gens[gidx].state
+    let delegate = delegating(vm, gid)
     if st == heap.GEN_EXECUTING {
         return Err_type(mut vm, string.from("Generator is already running"))
     }
@@ -1009,8 +1012,16 @@ pkg fn resume_generator(
     }
     let need = new_base + list.len(sf.regs) + 8u64
     ensure_regs(mut vm, need)?
+    let pid = if request {
+        match heap.alloc_promise(mut vm.h) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    } else {
+        heap.NO_HANDLE
+    }
     vm.h.gens[gidx].state = heap.GEN_EXECUTING
-    vm.regs[destination] = val.UNDEFINED
+    vm.regs[destination] = heap.promise_value(pid)
     let mut i: u64 = 0u64
     while i < list.len(sf.regs) {
         vm.regs[new_base + i] = sf.regs[i]
@@ -1025,6 +1036,13 @@ pkg fn resume_generator(
     }
     if st == heap.GEN_SUSPENDED_YIELD {
         vm.regs[new_base + sf.await_reg] = send_val
+        if delegate {
+            vm.regs[new_base + sf.await_reg + 2] = if is_throw {
+                val.NULL
+            } else {
+                val.box_bool(returning)
+            }
+        }
     }
     list.push(
         mut vm.frames,
@@ -1037,13 +1055,13 @@ pkg fn resume_generator(
             this_val: sf.this_val,
             is_ctor: false,
             ctor_obj: val.UNDEFINED,
-            async_prom: heap.NO_HANDLE,
+            async_prom: pid,
             gen_handle: gid,
             args: list.new(),
             async_parents: list.new(),
         ),
     )
-    if is_throw {
+    if is_throw && !delegate {
         unwind_exception(mut vm, send_val, base_depth)?
     }
     Ok(())
@@ -1292,12 +1310,15 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
                 frame.this_val,
                 frame.ctor_obj,
                 frame.result_prom,
+                frame.gen_handle,
                 list.len(frame.regs),
                 list.len(frame.saved_upvals),
             )),
             None => None,
         }
-        let Some((closure, this_val, ctor_obj, result_prom, regs, upvals)) = header else {
+        let Some(
+            (closure, this_val, ctor_obj, result_prom, gen_handle, regs, upvals),
+        ) = header else {
             vm.gc_at = at + 1
             return 1
         }
@@ -1307,7 +1328,8 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
             heap.gc_shade(mut vm.h, this_val)
             heap.gc_shade(mut vm.h, ctor_obj)
             heap.gc_shade(mut vm.h, heap.promise_value(result_prom))
-            used = 4
+            heap.gc_shade_handle(mut vm.h, val.KIND_GEN, gen_handle)
+            used = 5
         }
         // The registers, then the upvalues the frame detached when it was suspended.
         let count = regs + upvals
@@ -2395,7 +2417,11 @@ fn exec_op(
             } else {
                 rv
             }
-            if f.async_prom != heap.NO_HANDLE {
+            if f.async_prom != heap.NO_HANDLE && f.gen_handle != heap.NO_HANDLE {
+                vm.h.gens[int.widen(f.gen_handle)].state = heap.GEN_COMPLETED
+                let obj = iter_result(mut vm, final_v, true, false)?
+                resolve_promise(mut vm, f.async_prom, obj)
+            } else if f.async_prom != heap.NO_HANDLE {
                 resolve_promise(mut vm, f.async_prom, final_v)
             }
             if list.len(vm.frames) == target_depth {
@@ -2407,6 +2433,10 @@ fn exec_op(
             Ok(None)
         },
         76u32 => {
+            // Only a result returned by an async iterator is awaited before unpacking.
+            if bc.dec_c(ins) == 1 && vm.regs[base + a + 1] != val.HOLE {
+                return Ok(None)
+            }
             let awaited = vm.regs[base + bc.dec_b(ins)]
             // Fast path: non-promise or already-fulfilled promise!
             if !val.is_kind(awaited, val.KIND_PROMISE) {
@@ -2462,6 +2492,7 @@ fn exec_op(
                     saved_upvals: take saved_uvs,
                     await_reg: a,
                     result_prom: f.async_prom,
+                    gen_handle: f.gen_handle,
                     is_ctor: f.is_ctor,
                     ctor_obj: f.ctor_obj,
                     async_parents: take parents,
@@ -2521,6 +2552,7 @@ fn exec_op(
                 saved_upvals: take saved_uvs,
                 await_reg: a,
                 result_prom: heap.NO_HANDLE,
+                gen_handle: heap.NO_HANDLE,
                 is_ctor: false,
                 ctor_obj: val.UNDEFINED,
                 async_parents: list.new(),
@@ -2540,7 +2572,12 @@ fn exec_op(
             vm.h.gens[int.widen(gid)].state = heap.GEN_SUSPENDED_YIELD
             heap.gc_shade_frame(mut vm.h, suspended)
             vm.h.gens[int.widen(gid)].frame = take suspended
-            vm.regs[f.ret_reg] = yielded
+            if f.async_prom != heap.NO_HANDLE {
+                let obj = iter_result(mut vm, yielded, false, false)?
+                resolve_promise(mut vm, f.async_prom, obj)
+            } else {
+                vm.regs[f.ret_reg] = yielded
+            }
             Ok(None)
         },
         84u32 => Err_type(mut vm, string.from("Assignment to constant variable")),
@@ -2554,36 +2591,67 @@ fn exec_op(
         },
         68u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
-            let is_async = bc.dec_c(ins) == 1u64
-            // Binding patterns use a cached IteratorRecord and IteratorClose.
-            // yield* needs a separate bidirectional delegation protocol.
-            if bc.dec_c(ins) == 2
+            let mode = bc.dec_c(ins)
+            let is_async = mode == 1 || mode == 4
+            if mode >= 2
                 && val.is_kind(src, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_URL_PARAMS {
-                queue_callback_op(mut vm, guest_iter(GetFactory, src, 0, false), base + a)?
+                let phase = if is_async {
+                    GetAsyncFactory
+                } else {
+                    GetFactory
+                }
+                queue_callback_op(mut vm, guest_iter(phase, src, 0, false), base + a)?
                 return Ok(None)
             }
             let iv = make_iterator(mut vm, src, is_async)?
             vm.regs[base + a] = iv
             Ok(None)
         },
+        86u32 => {
+            let done = vm.regs[base + a + 1]
+            if done == val.HOLE || done == val.UNDEFINED {
+                let it = vm.regs[base + bc.dec_b(ins)]
+                let work = unpack_iterator(it, vm.regs[base + a], base + a + 1, bc.dec_c(ins) == 2)
+                queue_callback_op(mut vm, take work, base + a)?
+            }
+            Ok(None)
+        },
         69u32 => {
             let it = vm.regs[base + bc.dec_b(ins)]
+            let delegate = bc.dec_c(ins) == 2
             if val.is_kind(it, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_GUEST_ITER {
-                let work = guest_iter(StepNext, it, base + a + 1, bc.dec_c(ins) == 1)
+                let phase = if delegate {
+                    Forward
+                } else {
+                    StepNext
+                }
+                let work = guest_iter(phase, it, base + a + 1, bc.dec_c(ins) == 1)
                 queue_callback_op(mut vm, take work, base + a)?
                 return Ok(None)
             }
             if val.is_kind(it, val.KIND_GEN) {
-                let work = gen_step_start(
+                let mut work = gen_step_start(
                     val.unbox_handle(it),
-                    val.UNDEFINED,
-                    false,
+                    if delegate {
+                        vm.regs[base + a]
+                    } else {
+                        val.UNDEFINED
+                    },
+                    delegate && vm.regs[base + a + 2] == val.NULL,
                     GenIter(base + a + 1u64),
                 )
+                work.returning = delegate && vm.regs[base + a + 2] == val.TRUE
                 queue_callback_op(mut vm, GenStep(work), base + a)?
                 return Ok(None)
+            }
+            if delegate && vm.regs[base + a + 2] == val.TRUE {
+                vm.regs[base + a + 1] = val.TRUE
+                return Ok(None)
+            }
+            if delegate && vm.regs[base + a + 2] == val.NULL {
+                return Err_type(mut vm, string.from("Iterator has no throw method"))
             }
             let (v, done) = step_iterator(mut vm, it)?
             vm.regs[base + a] = v
@@ -3069,7 +3137,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         is_ctor: sf.is_ctor,
                         ctor_obj: sf.ctor_obj,
                         async_prom: sf.result_prom,
-                        gen_handle: heap.NO_HANDLE,
+                        gen_handle: sf.gen_handle,
                         args: list.new(),
                         async_parents: clone(sf.async_parents),
                     ),

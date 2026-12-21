@@ -2540,16 +2540,10 @@ fn invoke_builtin(
                 Error(take e) => return Err_range(mut vm, take e)
             }
             Ok(val.box_obj(val.KIND_BOUND, bid_h))
-            // ---- Generator .next / .return / .throw ----
         }
     }
-    if bid == B_GEN_RETURN {
-        return {
-            let gid = val.unbox_handle(recv)
-            let is_async = vm.h.gens[int.widen(gid)].is_async
-            vm.h.gens[int.widen(gid)].state = heap.GEN_COMPLETED
-            iter_result(mut vm, arg_or(args, 0u64), true, is_async)
-        }
+    if bid == B_GEN_RETURN || bid == B_GEN_THROW || bid == B_GEN_NEXT {
+        return Err_type(mut vm, string.from("Generator method called on incompatible receiver"))
     }
     Ok(val.UNDEFINED)
 }

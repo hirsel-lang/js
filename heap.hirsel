@@ -250,6 +250,7 @@ pkg type SavedFrame: send {
     saved_upvals: List[(u64, u32)],
     await_reg: u64,
     result_prom: u32, // For async functions: promise resolved on return/throw
+    gen_handle: u32, // An async generator retained by a pending await
     is_ctor: bool,
     ctor_obj: u64,
     async_parents: List[FrameSite]
@@ -1344,6 +1345,7 @@ pkg fn gc_shade_frame(mut h: JsHeap, frame: SavedFrame) {
     gc_shade(mut h, frame.this_val)
     gc_shade(mut h, frame.ctor_obj)
     gc_shade(mut h, promise_value(frame.result_prom))
+    gc_shade_handle(mut h, val.KIND_GEN, frame.gen_handle)
     for v in frame.regs {
         gc_shade(mut h, v)
     }
@@ -1719,6 +1721,7 @@ fn vacant_frame() -> SavedFrame {
         saved_upvals: list.new(),
         await_reg: 0u64,
         result_prom: NO_HANDLE,
+        gen_handle: NO_HANDLE,
         is_ctor: false,
         ctor_obj: val.UNDEFINED,
         async_parents: list.new(),

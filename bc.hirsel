@@ -148,7 +148,7 @@ pkg const OP_NEW_SPREAD: u32 = 66u32 // ABC:  r[a] = new r[a](...args_arr=r[c])
 
 pkg const OP_RET: u32 = 67u32 // ABC:  return r[a]
 
-pkg const OP_ITER_INIT: u32 = 68u32 // ABC: r[a] = iter(r[b]), c=1 async, c=2 binding
+pkg const OP_ITER_INIT: u32 = 68u32 // c=1 async loop, 2 binding, 3/4 sync/async yield*
 
 pkg const OP_ITER_NEXT: u32 = 69u32 // ABC:  (r[a], r[a+1]) = next(r[b]) (val, done_bool)
 
@@ -184,6 +184,8 @@ pkg const OP_LOAD_ARGUMENTS: u32 = 83u32 // ABC: r[a] = the frame arguments obje
 pkg const OP_CONST_WRITE: u32 = 84u32 // Throws on a write to an immutable binding.
 
 pkg const OP_ITER_CLOSE: u32 = 85u32 // Close r[b] if still open, r[a] scratch.
+
+pkg const OP_ITER_RESULT: u32 = 86u32 // Split a guest iterator result after any await.
 
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)

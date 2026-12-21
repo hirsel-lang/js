@@ -177,6 +177,9 @@ pkg fn start_array_edit(
     recv: u64,
     args: List[u64],
 ) -> Result[ArrayEditWork, u64] {
+    if bid != B_ARR_CONCAT && bid != B_ARR_TO_SPLICED && is_frozen(vm, recv) {
+        return Err_type(mut vm, "cannot change the length of a frozen array")
+    }
     let mut first: u64 = 0
     let mut deleted: u64 = if bid == B_ARR_SHIFT {
         1

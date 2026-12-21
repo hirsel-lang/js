@@ -160,6 +160,7 @@ pkg type NativeId: send =
     | NPromiseReject(u32)
 
 pkg type JsNative: send {
+    frozen: bool,
     alive: bool,
     mark: bool,
     id: NativeId,
@@ -168,6 +169,7 @@ pkg type JsNative: send {
 }
 
 pkg type JsBound: send {
+    frozen: bool,
     alive: bool,
     mark: bool,
     target: u64,
@@ -274,6 +276,7 @@ pkg fn private_key(h: JsHeap, key: u32) -> bool {
 }
 
 pkg type JsBytes: send {
+    frozen: bool,
     alive: bool,
     mark: bool,
     data: Bytes
@@ -304,6 +307,7 @@ pkg type SavedFrame: send {
 }
 
 pkg type JsGen: send {
+    frozen: bool,
     alive: bool,
     mark: bool,
     charged: u64,
@@ -619,6 +623,7 @@ pkg fn alloc_native(
         _ => (),
     }
     let native = JsNative(
+        frozen: false,
         alive: true,
         mark: gc_new_mark(h),
         id: take id_kind,
@@ -673,6 +678,7 @@ pkg fn alloc_bound(
 ) -> Result[u32, String] {
     charge(mut h, BOUND_BYTES + list.len(args) * 8u64)?
     let entry = JsBound(
+        frozen: false,
         alive: true,
         mark: gc_new_mark(h),
         target: target,
@@ -785,7 +791,7 @@ pkg fn alloc_symbol(mut h: JsHeap, take desc: String) -> Result[u32, String] {
 }
 
 fn push_bytes(mut h: JsHeap, take data: Bytes) -> u32 {
-    let value = JsBytes(alive: true, mark: gc_new_mark(h), data: take data)
+    let value = JsBytes(frozen: false, alive: true, mark: gc_new_mark(h), data: take data)
     place(mut h.bytes_list, mut h.free_bytes, take value)
 }
 
@@ -804,6 +810,7 @@ pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Resul
     let charged = 128u64 + list.len(frame.regs) * 8u64
     charge(mut h, charged)?
     let gen = JsGen(
+        frozen: false,
         alive: true,
         mark: gc_new_mark(h),
         charged: charged,
@@ -1942,6 +1949,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.natives[
                 i
             ] = JsNative(
+                frozen: false,
                 alive: false,
                 mark: bit,
                 id: NBuiltin(0),
@@ -1999,6 +2007,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.bounds[
                 i
             ] = JsBound(
+                frozen: false,
                 alive: false,
                 mark: bit,
                 target: val.UNDEFINED,
@@ -2051,7 +2060,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
         },
         12u8 => {
             let freed = 32u64 + list.len(h.bytes_list[i].data)
-            h.bytes_list[i] = JsBytes(alive: false, mark: bit, data: list.new())
+            h.bytes_list[i] = JsBytes(frozen: false, alive: false, mark: bit, data: list.new())
             list.push(mut h.free_bytes, id)
             freed
         },
@@ -2060,6 +2069,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.gens[
                 i
             ] = JsGen(
+                frozen: false,
                 alive: false,
                 mark: bit,
                 charged: 0,

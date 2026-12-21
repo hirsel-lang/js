@@ -94,6 +94,9 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         }
         // A comparator may have resized the receiver. Transfer the sorted
         // buffer's reservation to the array and release its previous elements.
+        if work.size > 0 && is_frozen(vm, work.recv) {
+            return Err_type(mut vm, "cannot sort a frozen array")
+        }
         let previous = list.len(vm.h.arrs[aid].elems) * bytes[u64]
         vm.h.heap_bytes -= previous
         work.reserved -= work.size * bytes[u64]

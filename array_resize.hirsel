@@ -38,6 +38,9 @@ fn prepare_resize(
     value: u64,
 ) -> Result[ResizeWork, u64] {
     let aid: u64 = int.widen(val.unbox_handle(receiver))
+    if is_frozen(vm, receiver) {
+        return Err_type(mut vm, "cannot resize or write a frozen array")
+    }
     let before = list.len(vm.h.arrs[aid].elems)
     let unfilled = int.saturating_sub(size, before) * bytes[u64]
     if let Error(_) = heap.charge(mut vm.h, unfilled) {

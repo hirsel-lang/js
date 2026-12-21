@@ -177,6 +177,9 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
     let present = at < list.len(vm.h.arrs[aid].elems)
     let value = array_property(vm, aid, at)
     if bid == B_ARR_FILL {
+        if is_frozen(vm, work.recv) {
+            return Err_type(mut vm, "cannot fill a frozen array")
+        }
         heap.gc_shade(mut vm.h, work.value)
         if !present {
             let size = list.len(vm.h.arrs[aid].elems)
@@ -199,6 +202,9 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         // Both values cross the collector's scan cursor.
         heap.gc_shade(mut vm.h, value)
         let other = array_property(vm, aid, opposite)
+        if (value != val.HOLE || other != val.HOLE) && is_frozen(vm, work.recv) {
+            return Err_type(mut vm, "cannot reverse a frozen array")
+        }
         heap.gc_shade(mut vm.h, other)
         vm.h.arrs[aid].elems[at] = other
         vm.h.arrs[aid].elems[opposite] = value

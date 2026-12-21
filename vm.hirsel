@@ -727,6 +727,9 @@ fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
 }
 
 fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
+    if iter_object(target) && is_frozen(vm, target) && has_own_key(vm, target, key) {
+        return false
+    }
     if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
         return false
     }
@@ -999,6 +1002,9 @@ fn write_prop(
 ) -> Result[(), u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
+    }
+    if iter_object(target) && !val.is_kind(target, val.KIND_OBJ) && is_frozen(vm, target) {
+        return Err_type(mut vm, "cannot assign to a frozen object")
     }
     if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
         let nf = to_number(mut vm, value)?

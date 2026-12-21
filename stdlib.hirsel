@@ -1074,6 +1074,61 @@ fn unbox_primitive(vm: Vm, receiver: u64) -> u64 {
     }
 }
 
+fn is_frozen(vm: Vm, v: u64) -> bool {
+    if !iter_object(v) {
+        return true
+    }
+    let id: u64 = int.widen(val.unbox_handle(v))
+    if val.is_kind(v, val.KIND_NATIVE) {
+        return vm.h.natives[id].frozen
+    }
+    if val.is_kind(v, val.KIND_BOUND) {
+        return vm.h.bounds[id].frozen
+    }
+    if val.is_kind(v, val.KIND_GEN) {
+        return vm.h.gens[id].frozen
+    }
+    if val.is_kind(v, val.KIND_BYTES) {
+        return vm.h.bytes_list[id].frozen
+    }
+    let props = if val.is_kind(v, val.KIND_OBJ) {
+        val.unbox_handle(v)
+    } else if val.is_kind(v, val.KIND_ARR) {
+        vm.h.arrs[id].props
+    } else if val.is_kind(v, val.KIND_CLOSURE) {
+        vm.h.closures[id].static_obj
+    } else {
+        builtin_props(vm, v)
+    }
+    props != heap.NO_HANDLE && vm.h.objs[int.widen(props)].frozen
+}
+
+fn freeze_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
+    if !iter_object(v) {
+        return Ok(v)
+    }
+    let id: u64 = int.widen(val.unbox_handle(v))
+    if val.is_kind(v, val.KIND_NATIVE) {
+        vm.h.natives[id].frozen = true
+        if v == vm.h.function_value {
+            vm.h.objs[int.widen(vm.h.proto_function)].frozen = true
+        }
+    } else if val.is_kind(v, val.KIND_BOUND) {
+        vm.h.bounds[id].frozen = true
+    } else if val.is_kind(v, val.KIND_GEN) {
+        vm.h.gens[id].frozen = true
+    } else if val.is_kind(v, val.KIND_BYTES) {
+        if list.len(vm.h.bytes_list[id].data) != 0 {
+            return Err_type(mut vm, "cannot freeze a non-empty typed array")
+        }
+        vm.h.bytes_list[id].frozen = true
+    } else {
+        let props = member_object(mut vm, v)?
+        vm.h.objs[int.widen(props)].frozen = true
+    }
+    Ok(v)
+}
+
 fn invoke_builtin(
     mut vm: Vm,
     bid: u32,
@@ -1144,29 +1199,10 @@ fn invoke_builtin(
         }
     }
     if bid == B_OBJ_FREEZE {
-        return {
-            let t = arg_or(args, 0u64)
-            if val.is_kind(t, val.KIND_OBJ) {
-                vm.h.objs[int.widen(val.unbox_handle(t))].frozen = true
-            } else if t == vm.h.function_value {
-                vm.h.objs[int.widen(vm.h.proto_function)].frozen = true
-            }
-            Ok(t)
-        }
+        return freeze_value(mut vm, arg_or(args, 0))
     }
     if bid == B_OBJ_IS_FROZEN {
-        return {
-            let t = arg_or(args, 0u64)
-            Ok(val.box_bool(
-                if val.is_kind(t, val.KIND_OBJ) {
-                    vm.h.objs[int.widen(val.unbox_handle(t))].frozen
-                } else if t == vm.h.function_value {
-                    vm.h.objs[int.widen(vm.h.proto_function)].frozen
-                } else {
-                    true
-                },
-            ))
-        }
+        return Ok(val.box_bool(is_frozen(vm, arg_or(args, 0))))
     }
     if bid == B_OBJ_HAS_OWN {
         let t = arg_or(args, 0)

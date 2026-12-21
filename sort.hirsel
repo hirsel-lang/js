@@ -78,8 +78,6 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         let i = list.len(work.input)
         let item = if let Some(v) = reply {
             v
-        } else if val.is_kind(work.recv, val.KIND_ARR) {
-            array_property(vm, aid, i)
         } else {
             match sparse_read(mut vm, work.recv, i)? {
                 Value(v) => v,
@@ -97,7 +95,13 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         return Ok(Continue)
     }
     if work.width >= work.size {
-        if !val.is_kind(work.recv, val.KIND_ARR) {
+        if !work.to_sorted
+            && (
+                !val.is_kind(work.recv, val.KIND_ARR)
+                    || array_special(vm, aid)
+                    || list.len(vm.h.arrs[aid].elems) != work.size
+                    || work.write_index > 0
+            ) {
             if work.write_index == work.size {
                 return Ok(Complete(work.recv))
             }

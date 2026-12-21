@@ -2938,7 +2938,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             PSet => bc.OP_DEF_SETTER,
                             PMethod => bc.OP_OBJECT_METHOD,
                             PInit if infer => bc.OP_NAMED_VALUE,
-                            PInit => bc.OP_SET_ELEM,
+                            PInit => bc.OP_DEFINE_FIELD,
                         }
                         let _ = emit(mut c, bc.enc_abc(op, dst, kr, vr), sp)
                         free_to(mut c, kr)

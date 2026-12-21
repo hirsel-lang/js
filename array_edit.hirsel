@@ -46,6 +46,22 @@ fn start_generic_resize(mut vm: Vm, mut w: ArrayWork) -> Result[CallbackNext, u6
 }
 
 fn generic_set(mut vm: Vm, recv: u64, key: u32, value: u64) -> Result[CallbackNext, u64] {
+    if val.is_kind(recv, val.KIND_ARR) {
+        let id: u64 = int.widen(val.unbox_handle(recv))
+        if let Some(i) = key_index(vm, key) {
+            if i >= list.len(vm.h.arrs[id].elems) || vm.h.arrs[id].elems[i] == val.HOLE {
+                if let Some((owner, prop)) = array_descriptor(vm, recv, key) {
+                    if prop.kind == heap.PROP_ACCESSOR {
+                        let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
+                        if !is_callable(setter) {
+                            return Err_type(mut vm, "property has no setter")
+                        }
+                        return Ok(Invoke(setter, recv, [value]))
+                    }
+                }
+            }
+        }
+    }
     if val.is_kind(recv, val.KIND_OBJ) {
         let id = val.unbox_handle(recv)
         if let Some((owner, prop)) = heap.obj_find(vm.h, id, key) {
@@ -72,22 +88,14 @@ fn generic_resize_step(
     let added = list.len(w.out)
     match w.phase {
         MoveIndex => {
-            let key = intern_or_throw(mut vm, "\(i)")?
-            let missing = val.is_kind(recv, val.KIND_OBJ)
-                && option.is_none(heap.obj_find(vm.h, val.unbox_handle(recv), key))
-                && !has_own_key(vm, recv, key)
-            if missing {
-                w.current = val.HOLE
-            } else {
-                match read_prop(mut vm, recv, key)? {
-                    Getter(g) => {
-                        w.phase = MoveReply
-                        return Ok(Invoke(g, recv, list.new()))
-                    },
-                    Value(v) => {
-                        w.current = v
-                    },
-                }
+            match sparse_read(mut vm, recv, i)? {
+                Getter(g) => {
+                    w.phase = MoveReply
+                    return Ok(Invoke(g, recv, list.new()))
+                },
+                Value(v) => {
+                    w.current = v
+                },
             }
             w.phase = WriteIndex
         },
@@ -473,6 +481,12 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
 
 // HasProperty precedes Get. Missing elements remain distinct from undefined.
 fn sparse_read(mut vm: Vm, receiver: u64, index: u64) -> Result[PropertyRead, u64] {
+    if val.is_kind(receiver, val.KIND_ARR) {
+        return match array_read_index(mut vm, receiver, index)? {
+            Some(read) => Ok(read),
+            None => Ok(Value(val.HOLE)),
+        }
+    }
     let key = intern_or_throw(mut vm, "\(index)")?
     if val.is_kind(receiver, val.KIND_OBJ)
         && option.is_none(heap.obj_find(vm.h, val.unbox_handle(receiver), key))

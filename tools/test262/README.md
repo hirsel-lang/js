@@ -27,7 +27,7 @@ limits still apply. Code Mode and the compute export have no prelude input.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 24,649
+859 source-limit cases and 66 execution-limit cases. The floor is 24,723
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -247,3 +247,9 @@ lost passes. Of the 4,594 newly admitted cases, 1,208 passed, 3,380
 failed and six reached execution limits. Across the complete partition
 there were 5,514 semantic or setup failures, 118 source limits and 456
 execution limits. The earlier 1,421 descriptor failures retained 1,234 passes.
+
+Array searches, sorting and edits now observe indexed getters, setters
+and protected lengths. All 74 additional passes came from the original
+descriptor failures, bringing that group to 1,308 of 1,421. The floor rose
+to 24,723 without pass regressions. There were 5,440 semantic or setup
+failures, 118 source limits and 456 execution limits.

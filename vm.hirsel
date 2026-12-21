@@ -709,6 +709,19 @@ fn array_special(vm: Vm, id: u64) -> bool {
     vm.h.arrs[id].indexed_descriptors || vm.h.arrs[int.widen(vm.h.proto_array)].indexed_descriptors
 }
 
+// Dense bulk operations may skip [[Get]] and [[Set]] only on plain arrays.
+fn ordinary_array_walk(vm: Vm, target: u64, bid: u32) -> bool {
+    if !val.is_kind(target, val.KIND_ARR) {
+        return true
+    }
+    let id: u64 = int.widen(val.unbox_handle(target))
+    if bid == B_ARR_JOIN || bid == B_ARR_FLAT {
+        return false
+    }
+    array_special(vm, id)
+        || (vm.h.arrs[id].fixed_length && (generic_resize(bid) || bid == B_ARR_SPLICE))
+}
+
 fn array_read_index(mut vm: Vm, target: u64, i: u64) -> Result[Option[PropertyRead], u64] {
     let id: u64 = int.widen(val.unbox_handle(target))
     if array_special(vm, id)
@@ -3677,7 +3690,7 @@ fn dispatch_call(
                     || bid == B_ARR_SORT
                     || bid == B_ARR_FLAT
             )
-                && !val.is_kind(target, val.KIND_ARR) {
+                && ordinary_array_walk(vm, target, bid) {
                 let mut work = start_array_work(mut vm, bid, target, args)?
                 if bid == B_ARR_FILL {
                     work.acc = work.callback

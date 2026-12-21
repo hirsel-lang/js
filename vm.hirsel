@@ -522,18 +522,49 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
         return
     }
     if iter_object(value) {
-        match get_prop_by_str(mut vm, value, "then") {
-            Ok(method) if is_callable(method) => {
-                enqueue(mut vm, MThenable(pid, value, method))
+        let key = match intern_or_throw(mut vm, "then") {
+            Ok(x) => x,
+            Error(reason) => {
+                reject_promise(mut vm, pid, reason)
+                return
+            },
+        }
+        match read_prop(mut vm, value, key) {
+            Ok(Getter(getter)) => {
+                // Get("then") precedes returning to the caller. Run guest
+                // code on the shared driver using the spare frame register.
+                let dst = if let Some(frame) = list.last(vm.frames) {
+                    frame.base + int.widen(vm.prog.protos[int.widen(frame.proto_idx)].max_regs)
+                } else {
+                    0u64
+                }
+                let mut work = settle_start(getter, value, list.new(), pid, false, val.UNDEFINED)
+                work.then_getter = true
+                work.generation = vm.h.promises[idx].generation
+                if let Error(reason) = queue_callback_op(mut vm, Settle(take work), dst) {
+                    reject_promise(mut vm, pid, reason)
+                }
+                return
+            },
+            Ok(Value(method)) => {
+                resolve_then(mut vm, pid, value, method)
                 return
             },
             Error(reason) => {
                 reject_promise(mut vm, pid, reason)
                 return
             },
-            _ => (),
         }
     }
+    resolve_then(mut vm, pid, value, val.UNDEFINED)
+}
+
+fn resolve_then(mut vm: Vm, pid: u32, value: u64, method: u64) {
+    if is_callable(method) {
+        enqueue(mut vm, MThenable(pid, value, method))
+        return
+    }
+    let idx: u64 = int.widen(pid)
     vm.h.promises[idx].state = heap.PROM_FULFILLED
     heap.gc_shade(mut vm.h, value)
     vm.h.promises[idx].result = value
@@ -3091,7 +3122,6 @@ fn exec_op(
                     Ok(x) => x,
                     Error(take e) => return Err_range(mut vm, take e),
                 }
-                resolve_promise(mut vm, id, awaited)
                 id
             }
             let parents = capture_trace(vm, 1)
@@ -3136,6 +3166,11 @@ fn exec_op(
                     async_parents: take parents,
                 ),
             )
+            // Install any getter continuation at the caller's depth, after
+            // the awaiting frame has left the stack.
+            if !val.is_kind(awaited, val.KIND_PROMISE) {
+                resolve_promise(mut vm, pid, awaited)
+            }
             vm.h.promises[int.widen(pid)].handled = true
             let st = vm.h.promises[int.widen(pid)].state
             if st == heap.PROM_PENDING {
@@ -3988,7 +4023,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                 }
             },
         }
-        if root_settled(vm) {
+        if driver_busy(vm) || root_settled(vm) {
             return Ok(())
         }
     }

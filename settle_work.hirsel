@@ -7,6 +7,7 @@ pkg type SettleWork: send {
     args: List[u64],
     target: u32,
     generation: u32,
+    then_getter: bool,
     adopt: bool,
     result: u64,
     started: bool,
@@ -138,6 +139,7 @@ pkg fn settle_start(
         args: args,
         target: target,
         generation: 0,
+        then_getter: false,
         adopt: adopt,
         result: result,
         started: false,
@@ -160,6 +162,8 @@ pkg fn settle_step(
         if work.adopt || claim_resolution(mut vm, work.target, work.generation) {
             reject_promise(mut vm, work.target, value)
         }
+    } else if work.then_getter {
+        resolve_then(mut vm, work.target, work.this_arg, value)
     } else if work.adopt {
         resolve_promise(mut vm, work.target, value)
     }

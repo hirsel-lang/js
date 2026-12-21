@@ -5,7 +5,8 @@ The scheduled job uses tc39/test262 at 3bdf15a6e251c469fea90cc613486b84272785a7
 .github/workflows/laws.yml on a Kiln host with sibling checkouts. The host
 inventories every tracked path under test/. After checkout the consumer builds
 offline against the packed JS library. Each TSV line records the outcome and
-the original Test262 path. Any failure or resource limit returns exit 1.
+the original Test262 path. An incomplete inventory or fewer than 7,396 successful executions returns exit 2.
+Above that floor, any failure or resource limit still returns exit 1.
 
 Each eligible file runs once in the strict cell profile. Parse and early
 negatives compile without executing. Runtime negatives require the named

@@ -149,16 +149,27 @@ pub fn main(argv: Args, root: Dir, out: Stdout) -> Result[(), Exit] waits {
     string.push(mut harness, read(root, "harness/assert.js"))
     string.push(mut harness, "\n")
     let mut failed = false
+    let mut passed = 0u64
+    let mut total = 0u64
     let mut at = 0u64
     while let Some((id, next)) = string.next_line(ids, at) {
         at = next
         let verdict = run_case(root, harness, id)
+        total += 1
+        if verdict == "pass" {
+            passed += 1
+        }
         result.unwrap(stdout.write(out, "\(verdict)\t\(id)\n"))
         if string.starts_with(verdict, "fail:") || string.starts_with(verdict, "limit:") {
             failed = true
         }
     }
-    if failed || at == 0 {
+    // A changed inventory or a loss of successful executions is a separate
+    // regression from a known semantic failure. Refusals never count as passes.
+    if total != 54426 || passed < 7396 {
+        return Error(Exit(status: 2))
+    }
+    if failed {
         return Error(Exit(status: 1))
     }
     Ok(())

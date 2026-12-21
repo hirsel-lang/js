@@ -2252,6 +2252,38 @@ fn emit_super_index(
     Ok(())
 }
 
+fn compile_delete(
+    mut c: Compiler,
+    obj: u32,
+    take key: ast.PropKey,
+    optional: bool,
+    dst: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    let receiver = alloc_reg(mut c, sp)?
+    if let ESuper = c.tree.exprs[int.widen(obj)].kind {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0, 0), sp)
+        if let KComputed(eid) = key {
+            compile_expr_into(mut c, eid, receiver)?
+        }
+        let _ = emit(mut c, bc.enc_abc(bc.OP_DELETE_SUPER, 0, 0, 0), sp)
+        return Ok(())
+    }
+    compile_expr_into(mut c, obj, receiver)?
+    let skip = if optional {
+        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 3u32), sp)
+        Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, receiver, sp))
+    } else {
+        None
+    }
+    let kr = compile_prop_key_reg(mut c, take key, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, receiver, kr), sp)
+    if let Some(j) = skip {
+        patch_jmp(mut c, j)
+    }
+    Ok(())
+}
+
 fn store_ref(
     mut c: Compiler,
     reference: AssignmentRef,
@@ -2942,21 +2974,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             sp,
                             string.from("invalid strict delete target"),
                         )),
-                        EMember(oe, prop, _) => {
-                            let or = alloc_reg(mut c, sp)?
-                            let kr = alloc_reg(mut c, sp)?
-                            compile_expr_into(mut c, oe, or)?
-                            let cid = add_str_const_s(mut c, prop)
-                            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, kr, cid), sp)
-                            let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, or, kr), sp)
+                        EMember(oe, prop, optional) => {
+                            compile_delete(mut c, oe, KIdent(take prop), optional, dst, sp)?
                             free_to(mut c, base)
                         },
-                        EIndex(oe, ie, _) => {
-                            let or = alloc_reg(mut c, sp)?
-                            let kr = alloc_reg(mut c, sp)?
-                            compile_expr_into(mut c, oe, or)?
-                            compile_expr_into(mut c, ie, kr)?
-                            let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, or, kr), sp)
+                        EIndex(oe, ie, optional) => {
+                            compile_delete(mut c, oe, KComputed(ie), optional, dst, sp)?
                             free_to(mut c, base)
                         },
                         _ => {

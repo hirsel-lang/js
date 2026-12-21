@@ -2924,8 +2924,12 @@ fn exec_op(
             write_elem(mut vm, target, index, value, Some(scratch))?
             Ok(None)
         },
+        100u32 => Err_ref(mut vm, "cannot delete a super property"),
         58u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
+            if nullish(target) {
+                return Err_type(mut vm, "cannot delete a property of null or undefined")
+            }
             let kv = vm.regs[base + bc.dec_c(ins)]
             if converts_on_driver(vm, kv) {
                 queue_callback_op(

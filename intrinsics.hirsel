@@ -40,6 +40,10 @@ const CLS_URLP: u64 = 13
 
 const CLS_OBJECT: u64 = 14
 
+const CLS_ERROR: u64 = 15
+
+const CLS_BOOL: u64 = 16
+
 // A global constructor's statics live under this base plus its native id.
 const CLS_CTOR_BASE: u64 = 256
 
@@ -255,7 +259,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     ] {
         def_method(mut vm, CLS_URLP, string.from(name), bid)?
     }
-    for (name, bid) in [("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJ_PROTO_TO_STR)] {
+    def_method(mut vm, CLS_ERROR, string.from("toString"), B_OBJ_PROTO_TO_STR)?
+    for (name, bid) in [("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJECT_TAG)] {
         def_method(mut vm, CLS_OBJECT, string.from(name), bid)?
     }
     let statics1 = ctor_class(vm, string.from("Object"))?
@@ -297,6 +302,10 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let string_proto = heap.alloc_obj(mut vm.h, proto_object)?
     vm.h.proto_string = string_proto
     vm.h.objs[int.widen(string_proto)].sub_kind = heap.SUB_STRING_PROTO
+    let empty = heap.intern_str(mut vm.h, "")?
+    vm.h.objs[int.widen(string_proto)].boxed = val.box_str(empty)
+    def_method(mut vm, CLS_STR, string.from("valueOf"), B_STRING_VALUE)?
+    def_method(mut vm, CLS_STR, string.from("toString"), B_STRING_VALUE)?
     let string_name = heap.intern_str(mut vm.h, "String")?
     let string_ctor = option.unwrap(global_get(vm, string_name))
     let length = heap.intern_str(mut vm.h, "length")?
@@ -311,6 +320,28 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         def_method(mut vm, statics3, string.from(name), bid)?
     }
     let statics4 = ctor_class(vm, string.from("Number"))?
+    let num_proto = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_number = num_proto
+    vm.h.objs[int.widen(num_proto)].sub_kind = heap.SUB_NUMBER
+    vm.h.objs[int.widen(num_proto)].boxed = val.box_i32(0i32)
+    let number_name = heap.intern_str(mut vm.h, "Number")?
+    let number_ctor = option.unwrap(global_get(vm, number_name))
+    let _ = heap.obj_set_data(mut vm.h, num_proto, constructor, number_ctor, false)?
+    def_intrinsic(mut vm, statics4, "prototype", Fixed(val.box_obj(val.KIND_OBJ, num_proto)))?
+    def_method(mut vm, CLS_NUM, string.from("valueOf"), B_NUMBER_VALUE)?
+    def_intrinsic(mut vm, CLS_NUM, "constructor", Fixed(number_ctor))?
+    let bool_proto = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_boolean = bool_proto
+    vm.h.objs[int.widen(bool_proto)].sub_kind = heap.SUB_BOOLEAN
+    vm.h.objs[int.widen(bool_proto)].boxed = val.FALSE
+    let bool_name = heap.intern_str(mut vm.h, "Boolean")?
+    let bool_ctor = option.unwrap(global_get(vm, bool_name))
+    let _ = heap.obj_set_data(mut vm.h, bool_proto, constructor, bool_ctor, false)?
+    let booleans = ctor_class(vm, string.from("Boolean"))?
+    def_intrinsic(mut vm, booleans, "prototype", Fixed(val.box_obj(val.KIND_OBJ, bool_proto)))?
+    def_intrinsic(mut vm, CLS_BOOL, "constructor", Fixed(bool_ctor))?
+    def_method(mut vm, CLS_BOOL, string.from("valueOf"), B_BOOLEAN_VALUE)?
+    def_method(mut vm, CLS_BOOL, string.from("toString"), B_BOOLEAN_TEXT)?
     for (
         name,
         bid,
@@ -430,6 +461,8 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
         Some(CLS_STR)
     } else if val.is_number(target) {
         Some(CLS_NUM)
+    } else if val.is_bool(target) {
+        Some(CLS_BOOL)
     } else if val.is_kind(target, val.KIND_BIGINT) {
         Some(CLS_BIGINT)
     } else if val.is_kind(target, val.KIND_MAP) {
@@ -468,6 +501,12 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
         let sub = vm.h.objs[int.widen(val.unbox_handle(target))].sub_kind
         let class = if sub == heap.SUB_STRING_PROTO {
             CLS_STR
+        } else if sub == heap.SUB_NUMBER {
+            CLS_NUM
+        } else if sub == heap.SUB_BOOLEAN {
+            CLS_BOOL
+        } else if sub == heap.SUB_ERROR {
+            CLS_ERROR
         } else if sub == heap.SUB_DATE {
             CLS_DATE
         } else if sub == heap.SUB_URL_PARAMS {
@@ -479,10 +518,12 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
             return read_intrinsic(mut vm, target, entry)
         }
     }
-    let Some(class) = receiver_class(vm, target) else {
-        return Ok(val.UNDEFINED)
+    if let Some(class) = receiver_class(vm, target) {
+        if let Some(entry) = intrinsic(vm, class, key) {
+            return read_intrinsic(mut vm, target, entry)
+        }
     }
-    match intrinsic(vm, class, key) {
+    match intrinsic(vm, CLS_OBJECT, key) {
         Some(entry) => read_intrinsic(mut vm, target, entry),
         None => Ok(val.UNDEFINED),
     }

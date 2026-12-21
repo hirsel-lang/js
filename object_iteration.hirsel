@@ -330,3 +330,75 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
         },
     }
 }
+
+// Object.prototype.toString observes @@toStringTag exactly once. A getter
+// can suspend and runs with the original receiver.
+fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let custom = if let Some(tag) = reply {
+        tag
+    } else if nullish(target) {
+        val.UNDEFINED
+    } else {
+        match read_prop(mut vm, target, heap.key_from_sym(heap.SYM_TO_STRING_TAG))? {
+            Value(tag) => tag,
+            Getter(g) => return Ok(Invoke(g, target, list.new())),
+        }
+    }
+    let label = if val.is_str(custom) {
+        str_js.to_utf8_string(vm.h.strs, val.unbox_str(custom))
+    } else if target == val.UNDEFINED {
+        string.from("Undefined")
+    } else if target == val.NULL {
+        string.from("Null")
+    } else if val.is_str(target) {
+        string.from("String")
+    } else if val.is_number(target) {
+        string.from("Number")
+    } else if target == val.TRUE || target == val.FALSE {
+        string.from("Boolean")
+    } else if val.is_kind(target, val.KIND_ARR) {
+        string.from("Array")
+    } else if is_callable(target) {
+        string.from("Function")
+    } else if val.is_kind(target, val.KIND_OBJ) {
+        let kind = vm.h.objs[int.widen(val.unbox_handle(target))].sub_kind
+        if kind == heap.SUB_DATE {
+            string.from("Date")
+        } else if kind == heap.SUB_ERROR {
+            string.from("Error")
+        } else if kind == heap.SUB_ARGUMENTS {
+            string.from("Arguments")
+        } else if kind == heap.SUB_STRING_PROTO {
+            string.from("String")
+        } else if kind == heap.SUB_NUMBER {
+            string.from("Number")
+        } else if kind == heap.SUB_BOOLEAN {
+            string.from("Boolean")
+        } else {
+            string.from("Object")
+        }
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        string.from("RegExp")
+    } else if val.is_kind(target, val.KIND_MAP) {
+        string.from("Map")
+    } else if val.is_kind(target, val.KIND_SET) {
+        string.from("Set")
+    } else if val.is_kind(target, val.KIND_PROMISE) {
+        string.from("Promise")
+    } else if val.is_kind(target, val.KIND_BIGINT) {
+        string.from("BigInt")
+    } else if val.is_kind(target, val.KIND_SYMBOL) {
+        string.from("Symbol")
+    } else if val.is_kind(target, val.KIND_BYTES) {
+        string.from("Uint8Array")
+    } else if val.is_kind(target, val.KIND_GEN) {
+        if vm.h.gens[int.widen(val.unbox_handle(target))].is_async {
+            string.from("AsyncGenerator")
+        } else {
+            string.from("Generator")
+        }
+    } else {
+        string.from("Object")
+    }
+    Ok(Complete(alloc_str_val(mut vm, "[object \(label)]")?))
+}

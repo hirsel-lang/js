@@ -1151,7 +1151,7 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         (
             12u32,
             string.from(
-                "const a = []; for (let i = 0; i < 100; i++) a.push(i); const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; function* g() { yield* a; } o.toString()",
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; function* g() { yield* a; } o.toString(); Error('message').toString()",
             ),
         ),
     )
@@ -1165,6 +1165,11 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         ),
     )
     list.push(mut table, (14u32, string.from("Object()")))
+    list.push(mut table, (15u32, string.from("Object.prototype.toString.call([])")))
+    list.push(mut table, (16u32, string.from("new String('abc').valueOf()")))
+    list.push(mut table, (17u32, string.from("new Number(1).valueOf()")))
+    list.push(mut table, (18u32, string.from("new Boolean(false).valueOf()")))
+    list.push(mut table, (19u32, string.from("new Boolean(true).toString()")))
     list.push(mut table, (20u32, string.from("Array(1000)")))
     list.push(
         mut table,

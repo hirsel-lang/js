@@ -640,6 +640,14 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     }
     if val.is_kind(target, val.KIND_OBJ) {
         let oid = val.unbox_handle(target)
+        if vm.h.objs[int.widen(oid)].sub_kind == heap.SUB_STRING_PROTO {
+            let text = vm.h.objs[int.widen(oid)].boxed
+            if let Some(i) = key_index(vm, key) {
+                if i < (int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text))) : u64) {
+                    return read_prop(mut vm, text, key)
+                }
+            }
+        }
         if let Some((owner, sp)) = heap.obj_find(vm.h, oid, key) {
             if sp.kind == heap.PROP_ACCESSOR {
                 let getter = vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]
@@ -676,6 +684,10 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
         if key == vm.key_name {
             let cname: String = clone(vm.h.closures[int.widen(cid)].name)
             return Ok(Value(alloc_str_val(mut vm, take cname)?))
+        }
+        if key == vm.key_length {
+            let proto: u64 = int.widen(vm.h.closures[int.widen(cid)].proto_idx)
+            return Ok(Value(array_index(int.widen(vm.prog.protos[proto].arity))))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
@@ -1618,6 +1630,11 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
 
 fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Option[u64], u64] {
     match op {
+        32u32 | 33u32 => {
+            let equal = abstract_eq(mut vm, vb, vc)?
+            vm.regs[destination] = val.box_bool(equal == (op == bc.OP_EQ))
+            Ok(None)
+        },
         13u32 => {
             // Fast i32 + i32 path!
             if val.is_i32(vb) && val.is_i32(vc) {
@@ -2081,23 +2098,22 @@ fn exec_op(
             )
             Ok(None)
         },
-        32u32 => {
-            let eq = abstract_eq(
-                mut vm,
-                vm.regs[base + bc.dec_b(ins)],
-                vm.regs[base + bc.dec_c(ins)],
-            )?
-            vm.regs[base + a] = val.box_bool(eq)
-            Ok(None)
-        },
-        33u32 => {
-            let eq = abstract_eq(
-                mut vm,
-                vm.regs[base + bc.dec_b(ins)],
-                vm.regs[base + bc.dec_c(ins)],
-            )?
-            vm.regs[base + a] = val.box_bool(!eq)
-            Ok(None)
+        32u32 | 33u32 => {
+            let left = vm.regs[base + bc.dec_b(ins)]
+            let right = vm.regs[base + bc.dec_c(ins)]
+            // IsLooselyEqual only requests ToPrimitive when exactly one operand
+            // is an object and the other is a non-nullish primitive.
+            if coerce_primitive(left) != coerce_primitive(right)
+                && left != val.NULL
+                && left != val.UNDEFINED
+                && right != val.NULL
+                && right != val.UNDEFINED
+                && (converts_on_driver(vm, left) || converts_on_driver(vm, right)) {
+                let work = start_primitive_op(op, base + a, left, right)
+                queue_callback_op(mut vm, OpCoercion(work), base + a)?
+                return Ok(None)
+            }
+            prim_op(mut vm, op, base + a, left, right)
         },
         41u32 => {
             let lhs = vm.regs[base + bc.dec_b(ins)]
@@ -2430,6 +2446,7 @@ fn exec_op(
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e),
             }
+            vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ARGUMENTS
             let length = intern_or_throw(mut vm, string.from("length"))?
             if let Error(
                 take e,
@@ -2869,6 +2886,14 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            if bid >= B_NUM_TO_FIXED
+                && bid <= B_NUM_TO_LOCALE_STR
+                && !val.is_number(unbox_primitive(vm, target)) {
+                return Err_type(
+                    mut vm,
+                    string.from("Number method called on incompatible receiver"),
+                )
+            }
             if bid >= B_STR_CHAR_AT && bid <= B_STR_CONCAT && !val.is_str(target) {
                 if nullish(target) {
                     return Err_type(mut vm, string.from("string method requires a receiver"))
@@ -3028,6 +3053,15 @@ fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
         let n = view vm.h.natives[int.widen(val.unbox_handle(rhs))]
         if n.name == "Array" {
             return val.is_kind(lhs, val.KIND_ARR)
+        }
+        if n.name == "Number" || n.name == "String" || n.name == "Boolean" {
+            if !val.is_kind(lhs, val.KIND_OBJ) {
+                return false
+            }
+            let value = unbox_primitive(vm, lhs)
+            return (n.name == "Number" && val.is_number(value))
+                || (n.name == "String" && val.is_str(value))
+                || (n.name == "Boolean" && val.is_bool(value))
         }
         if n.name == "Map" {
             return val.is_kind(lhs, val.KIND_MAP)

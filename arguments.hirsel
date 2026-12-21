@@ -45,6 +45,15 @@ fn arg_hint(
     if bid == B_STR_CONCAT {
         return Ok(StringArg)
     }
+    if bid == B_JSON_STRINGIFY && index == 2 && val.is_kind(args[index], val.KIND_OBJ) {
+        let boxed = unbox_primitive(vm, args[index])
+        if val.is_number(boxed) {
+            return Ok(NumberArg)
+        }
+        if val.is_str(boxed) {
+            return Ok(StringArg)
+        }
+    }
     if bid == B_STR_PAD_START || bid == B_STR_PAD_END {
         if index == 0 {
             return Ok(NumberArg)

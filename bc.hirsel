@@ -258,6 +258,7 @@ pkg type IcDesc: send {
 pkg type FnProto: send {
     name: String,
     param_count: u32,
+    arity: u32,
     max_regs: u32,
     is_async: bool,
     is_generator: bool,

@@ -31,6 +31,7 @@ type LoopCtx: send {
 type FnCompiler: send {
     name: String,
     param_count: u32,
+    arity: u32,
     is_async: bool,
     is_generator: bool,
     is_arrow: bool,
@@ -73,6 +74,7 @@ fn new_fn_comp(
     FnCompiler(
         name: take name,
         param_count: 0u32,
+        arity: 0u32,
         is_async: is_async,
         is_generator: is_gen,
         is_arrow: is_arrow,
@@ -680,6 +682,7 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
         bc.FnProto(
             name: string.from("<main>"),
             param_count: 0u32,
+            arity: 0u32,
             max_regs: 0u32,
             is_async: true,
             is_generator: false,
@@ -781,6 +784,7 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
     let FnCompiler(
         name: take fn_name,
         param_count: pc,
+        arity: arity,
         max_regs: mr,
         is_async: ia,
         is_generator: ig,
@@ -796,6 +800,7 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
     bc.FnProto(
         name: take fn_name,
         param_count: pc,
+        arity: arity,
         max_regs: mr,
         is_async: ia,
         is_generator: ig,
@@ -866,6 +871,18 @@ fn validate_parameters(mut c: Compiler, f: ast.FnDef) -> Result[(), val.Diagnost
     Ok(())
 }
 
+// ExpectedArgumentCount stops at the first initializer or rest parameter.
+fn function_arity(params: List[ast.Param]) -> u32 {
+    let mut count = 0u32
+    for p in params {
+        if p.is_rest || option.is_some(p.default_val) {
+            break
+        }
+        count += 1u32
+    }
+    count
+}
+
 fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, val.Diagnostic] {
     let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
     validate_parameters(mut c, fdef)?
@@ -880,6 +897,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         bc.FnProto(
             name: clone(fname),
             param_count: 0u32,
+            arity: 0u32,
             max_regs: 0u32,
             is_async: fdef.is_async,
             is_generator: fdef.is_generator,
@@ -914,6 +932,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         }
     }
     c.stack[cur_idx(c)].param_count = fixed_params
+    c.stack[cur_idx(c)].arity = function_arity(fdef.params)
     // A named expression has its own immutable binding, outside the
     // parameter and body scope. Each invocation loads the current closure.
     if expression {
@@ -1966,6 +1985,7 @@ fn compile_class_ctor(
         bc.FnProto(
             name: clone(cname),
             param_count: 0u32,
+            arity: 0u32,
             max_regs: 0u32,
             is_async: false,
             is_generator: false,
@@ -2001,6 +2021,7 @@ fn compile_class_ctor(
             }
         }
         c.stack[cur_idx(c)].param_count = fixed
+        c.stack[cur_idx(c)].arity = function_arity(fdef.params)
         prepare_arguments(mut c, sp)?
         let tr = alloc_reg(mut c, sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 0u32, 0u32), sp)

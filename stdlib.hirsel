@@ -29,6 +29,16 @@ const B_OBJ_PROTO_HAS_OWN: u32 = 13u32
 
 const B_OBJ_CTOR: u32 = 14u32
 
+const B_OBJECT_TAG: u32 = 15u32
+
+const B_STRING_VALUE: u32 = 16u32
+
+const B_NUMBER_VALUE: u32 = 17u32
+
+const B_BOOLEAN_VALUE: u32 = 18u32
+
+const B_BOOLEAN_TEXT: u32 = 19u32
+
 const B_ARR_CTOR: u32 = 20u32
 
 const B_ARR_IS_ARRAY: u32 = 21u32
@@ -562,11 +572,16 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_obj_native(mut vm, math_id, string.from("imul"), B_MATH_IMUL)?
     def_obj_native(mut vm, math_id, string.from("fround"), B_MATH_FROUND)?
     def_obj_native(mut vm, math_id, string.from("random"), B_MATH_RANDOM)?
+    let tag = heap.key_from_sym(heap.SYM_TO_STRING_TAG)
+    let math_tag = val.box_str(heap.intern_str(mut vm.h, "Math")?)
+    let _ = heap.obj_def_data(mut vm.h, math_id, tag, math_tag, false, false, true)?
     def_global(mut vm, string.from("Math"), val.box_obj(val.KIND_OBJ, math_id))?
     // JSON namespace
     let json_id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
     def_obj_native(mut vm, json_id, string.from("parse"), B_JSON_PARSE)?
     def_obj_native(mut vm, json_id, string.from("stringify"), B_JSON_STRINGIFY)?
+    let json_tag = val.box_str(heap.intern_str(mut vm.h, "JSON")?)
+    let _ = heap.obj_def_data(mut vm.h, json_id, tag, json_tag, false, false, true)?
     def_global(mut vm, string.from("JSON"), val.box_obj(val.KIND_OBJ, json_id))?
     // console namespace
     let con_id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
@@ -860,6 +875,10 @@ fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]
 fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
     let id: u64 = int.widen(val.unbox_handle(receiver))
     if val.is_kind(receiver, val.KIND_OBJ) {
+        if vm.h.objs[id].sub_kind == heap.SUB_STRING_PROTO
+            && has_own_key(vm, vm.h.objs[id].boxed, key) {
+            return true
+        }
         return option.is_some(heap.shape_lookup(vm.h, vm.h.objs[id].shape, key))
     }
     if val.is_kind(receiver, val.KIND_CLOSURE) {
@@ -907,6 +926,40 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
     false
 }
 
+fn box_primitive(mut vm: Vm, v: u64) -> Result[u64, u64] {
+    let (kind, proto) = if val.is_str(v) {
+        (heap.SUB_STRING_PROTO, vm.h.proto_string)
+    } else if val.is_number(v) {
+        (heap.SUB_NUMBER, vm.h.proto_number)
+    } else {
+        (heap.SUB_BOOLEAN, vm.h.proto_boolean)
+    }
+    let oid = match heap.alloc_obj(mut vm.h, proto) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    heap.gc_shade(mut vm.h, v)
+    vm.h.objs[int.widen(oid)].sub_kind = kind
+    vm.h.objs[int.widen(oid)].boxed = v
+    if val.is_str(v) {
+        let length = array_index(int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(v))))
+        if let Error(
+            take e,
+        ) = heap.obj_def_data(mut vm.h, oid, vm.key_length, length, false, false, false) {
+            return Err_range(mut vm, take e)
+        }
+    }
+    Ok(val.box_obj(val.KIND_OBJ, oid))
+}
+
+fn unbox_primitive(vm: Vm, receiver: u64) -> u64 {
+    if val.is_kind(receiver, val.KIND_OBJ) {
+        vm.h.objs[int.widen(val.unbox_handle(receiver))].boxed
+    } else {
+        receiver
+    }
+}
+
 fn invoke_builtin(
     mut vm: Vm,
     bid: u32,
@@ -914,7 +967,22 @@ fn invoke_builtin(
     take args: List[u64],
     is_new: bool,
 ) -> Result[u64, u64] {
-    let _ = is_new
+    if is_new && (bid == B_BOOL_CTOR || bid == B_NUM_CTOR || bid == B_STR_CTOR) {
+        let value = invoke_builtin(mut vm, bid, recv, take args, false)?
+        return box_primitive(mut vm, value)
+    }
+    if bid >= B_STRING_VALUE && bid <= B_BOOLEAN_TEXT {
+        let v = unbox_primitive(vm, recv)
+        if (bid == B_NUMBER_VALUE && val.is_number(v))
+            || (bid == B_STRING_VALUE && val.is_str(v))
+            || (bid == B_BOOLEAN_VALUE && val.is_bool(v)) {
+            return Ok(v)
+        }
+        if bid == B_BOOLEAN_TEXT && val.is_bool(v) {
+            return to_str_val(mut vm, v)
+        }
+        return Err_type(mut vm, string.from("incompatible primitive receiver"))
+    }
     if bid == B_OBJ_ASSIGN {
         return {
             let dst = arg_or(args, 0u64)
@@ -996,6 +1064,9 @@ fn invoke_builtin(
     if bid == B_OBJ_CTOR {
         return {
             let value = arg_or(args, 0)
+            if val.is_bool(value) || val.is_str(value) || val.is_number(value) {
+                return box_primitive(mut vm, value)
+            }
             if iter_object(value) {
                 return Ok(value)
             }
@@ -1566,7 +1637,7 @@ fn invoke_builtin(
     }
     if bid == B_NUM_TO_FIXED {
         return {
-            let f = val.unbox_f64(recv)
+            let f = val.unbox_f64(unbox_primitive(vm, recv))
             let d = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 val.to_uint32(to_number(mut vm, args[0u64])?)
             } else {
@@ -1585,7 +1656,7 @@ fn invoke_builtin(
     }
     if bid == B_NUM_TO_STR {
         return {
-            let f = val.unbox_f64(recv)
+            let f = val.unbox_f64(unbox_primitive(vm, recv))
             let rad = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 val.to_uint32(to_number(mut vm, args[0u64])?)
             } else {
@@ -1615,7 +1686,7 @@ fn invoke_builtin(
     if bid == B_NUM_TO_LOCALE_STR {
         return {
             // Fixed en-US thousands separators!
-            let s = num_to_string(val.unbox_f64(recv))
+            let s = num_to_string(val.unbox_f64(unbox_primitive(vm, recv)))
             alloc_str_val(mut vm, format_en_us_number(s))
         }
     }
@@ -2776,7 +2847,7 @@ pkg const BUILTIN_END: u32 = 297u32
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a
 /// builtin added past the bound or on a free id cannot run without one.
 pkg fn builtin_registered(bid: u32) -> bool {
-    (bid >= 1u32 && bid <= B_OBJ_CTOR)
+    (bid >= 1u32 && bid <= B_BOOLEAN_TEXT)
         || (bid >= 20u32 && bid <= 58u32)
         || (bid >= 60u32 && bid <= 89u32)
         || (bid >= 100u32 && bid <= 115u32)

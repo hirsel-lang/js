@@ -2361,6 +2361,11 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    list.push(mut table, (278u32, string.from("Function.prototype()")))
+    list.push(mut table, (116u32, string.from("Object(1n).valueOf()")))
+    list.push(mut table, (117u32, string.from("Object(Symbol()).valueOf()")))
+    list.push(mut table, (118u32, string.from("Symbol().toString()")))
+    list.push(mut table, (119u32, string.from("Object(Symbol())[Symbol.toPrimitive]()")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0

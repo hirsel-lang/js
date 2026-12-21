@@ -46,7 +46,7 @@ fn array_arg_index(mut vm: Vm, arg: u64, default: i64) -> Result[i64, u64] {
     if arg == val.UNDEFINED {
         return Ok(default)
     }
-    Ok(val.widen_i64(val.to_int32(to_number(mut vm, arg)?)))
+    search_start(mut vm, arg, 9007199254740991)
 }
 
 fn array_clamp(index: i64, size: i64) -> i64 {

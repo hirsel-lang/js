@@ -111,6 +111,8 @@ fn converts_on_driver(vm: Vm, value: u64) -> bool {
         || kind == heap.SUB_ARGUMENTS
         || kind == heap.SUB_NUMBER
         || kind == heap.SUB_BOOLEAN
+        || kind == heap.SUB_BIGINT
+        || kind == heap.SUB_SYMBOL
         || kind == heap.SUB_STRING_PROTO
         || (
             kind == heap.SUB_ERROR

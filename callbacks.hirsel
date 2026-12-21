@@ -65,6 +65,7 @@ pkg type CallbackOp: send =
     | PromiseIter(PromiseIterWork)
     | Collect(CollectWork)
     | Settle(SettleWork)
+    | InvokeThen(ThenWork)
     | Finally(FinallyWork)
     | Entries(EntriesWork)
     | Spread(SpreadWork)
@@ -503,6 +504,8 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_JSON_PARSE
         || uses_entries_work(bid)
         || bid == B_PROM_CTOR
+        || bid == B_PROM_CATCH
+        || bid == B_PROM_FINALLY
         || bid == B_FINALLY_OK
         || bid == B_FINALLY_ERR
         || (
@@ -586,6 +589,9 @@ fn prepare_callback_op(
     }
     if bid == B_PROM_CTOR {
         return Ok(Settle(start_promise_executor(mut vm, args)?))
+    }
+    if bid == B_PROM_CATCH || bid == B_PROM_FINALLY {
+        return start_then(mut vm, bid, recv, arg_or(args, 0))
     }
     if bid == B_FINALLY_OK || bid == B_FINALLY_ERR {
         return Ok(Finally(FinallyWork(
@@ -692,6 +698,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
+        InvokeThen(mut work) => then_step(mut vm, mut work, reply),
         Finally(mut work) => finally_step(mut vm, mut work, reply),
         Entries(mut work) => entries_next(mut vm, mut work, reply),
         Spread(mut work) => spread_step(mut vm, mut work, reply),
@@ -730,6 +737,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         PromiseIter(w) => w.reserved,
         Collect(w) => w.reserved,
         Settle(_) => 0,
+        InvokeThen(_) => 0,
         Finally(_) => 0,
         Entries(w) => w.reserved,
         Spread(_) => 0,
@@ -961,6 +969,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),
+        InvokeThen(w) => {
+            heap.root(mut roots, w.receiver)
+            heap.root(mut roots, w.fulfilled)
+            heap.root(mut roots, w.rejected)
+        },
         Entries(w) => entries_roots(w, mut roots),
         Spread(w) => {
             heap.root(mut roots, w.target)

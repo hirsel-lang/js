@@ -392,6 +392,10 @@ fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNex
             string.from("Number")
         } else if kind == heap.SUB_BOOLEAN {
             string.from("Boolean")
+        } else if kind == heap.SUB_BIGINT {
+            string.from("BigInt")
+        } else if kind == heap.SUB_SYMBOL {
+            string.from("Symbol")
         } else {
             string.from("Object")
         }

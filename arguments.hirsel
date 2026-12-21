@@ -185,6 +185,16 @@ fn next_conversion(
     let mut at = from
     while at < list.len(args) {
         let value = args[at]
+        if at == 0
+            && (bid == B_STR_INCLUDES || bid == B_STR_STARTS_WITH || bid == B_STR_ENDS_WITH)
+            && val.is_kind(value, val.KIND_REGEX) {
+            return Err_type(mut vm, "search string cannot be a regular expression")
+        }
+        if val.is_kind(value, val.KIND_SYMBOL) && bid >= B_STR_CHAR_AT && bid <= B_STR_CONCAT {
+            if let StringArg = arg_hint(mut vm, bid, receiver, args, at)? {
+                return Err_type(mut vm, "Cannot convert a Symbol to a string")
+            }
+        }
         if converts_on_driver(vm, value) {
             match arg_hint(mut vm, bid, receiver, args, at)? {
                 NoConversion => (),

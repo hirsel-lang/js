@@ -12,6 +12,51 @@ pkg type SettleWork: send {
     threw: bool
 }
 
+type ThenPhase: send = ReadThen | CallThen | ReturnThen
+
+type ThenWork: send {
+    receiver: u64,
+    fulfilled: u64,
+    rejected: u64,
+    phase: ThenPhase
+}
+
+fn start_then(mut vm: Vm, bid: u32, receiver: u64, handler: u64) -> Result[CallbackOp, u64] {
+    let mut ok = val.UNDEFINED
+    let mut err = handler
+    if bid == B_PROM_FINALLY {
+        if !iter_object(receiver) {
+            return Err_type(mut vm, "finally requires an object")
+        }
+        if is_callable(handler) {
+            ok = mk_bound_native(mut vm, B_FINALLY_OK, "", handler)?
+            err = mk_bound_native(mut vm, B_FINALLY_ERR, "", handler)?
+        } else {
+            ok = handler
+        }
+    }
+    Ok(InvokeThen(ThenWork(receiver: receiver, fulfilled: ok, rejected: err, phase: ReadThen)))
+}
+
+fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let method = match w.phase {
+        ReadThen => {
+            let key = intern_or_throw(mut vm, "then")?
+            match read_prop(mut vm, w.receiver, key)? {
+                Getter(g) => {
+                    w.phase = CallThen
+                    return Ok(Invoke(g, w.receiver, list.new()))
+                },
+                Value(v) => v,
+            }
+        },
+        CallThen => option.unwrap(reply),
+        ReturnThen => return Ok(Complete(option.unwrap(reply))),
+    }
+    w.phase = ReturnThen
+    Ok(Invoke(method, w.receiver, [w.fulfilled, w.rejected]))
+}
+
 // Promise.prototype.finally's callback runs before the original outcome passes through.
 pkg type FinallyWork: send {
     callback: u64,
@@ -313,9 +358,29 @@ fn promise_iter_step(
         },
         CheckCapability => {
             w.result = option.unwrap(reply)
-            if !is_callable(get_prop_by_str(mut vm, w.holder, "resolve")?)
-                || !is_callable(get_prop_by_str(mut vm, w.holder, "reject")?) {
+            let resolve = get_prop_by_str(mut vm, w.holder, "resolve")?
+            let reject = get_prop_by_str(mut vm, w.holder, "reject")?
+            if !is_callable(resolve) || !is_callable(reject) {
                 return Err_type(mut vm, "invalid promise capability")
+            }
+            if w.bid == B_PROM_RESOLVE || w.bid == B_PROM_REJECT {
+                let method = if w.bid == B_PROM_RESOLVE {
+                    resolve
+                } else {
+                    reject
+                }
+                w.phase = ReturnCombination
+                return Ok(Invoke(method, val.UNDEFINED, [w.iter.receiver]))
+            }
+            if w.bid == B_PROM_WITH_RESOLVERS {
+                let obj = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                    Ok(id) => id,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                def_data_prop(mut vm, obj, "promise", w.result)?
+                def_data_prop(mut vm, obj, "resolve", resolve)?
+                def_data_prop(mut vm, obj, "reject", reject)?
+                return Ok(Complete(val.box_obj(val.KIND_OBJ, obj)))
             }
             w.phase = GetResolve
             return Ok(Continue)

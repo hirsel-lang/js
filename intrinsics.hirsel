@@ -18,8 +18,6 @@ const CLS_STR: u64 = 2
 
 const CLS_NUM: u64 = 3
 
-const CLS_BIGINT: u64 = 4
-
 const CLS_MAP: u64 = 5
 
 const CLS_SET: u64 = 6
@@ -29,8 +27,6 @@ const CLS_REGEX: u64 = 8
 const CLS_BYTES: u64 = 9
 
 const CLS_GEN: u64 = 10
-
-const CLS_CALLABLE: u64 = 11
 
 const CLS_URLP: u64 = 13
 
@@ -169,9 +165,25 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     ] {
         def_method(mut vm, CLS_NUM, string.from(name), bid)?
     }
-    for (name, bid) in [("toString", B_BIGINT_TO_STR), ("toLocaleString", B_BIGINT_TO_STR)] {
-        def_method(mut vm, CLS_BIGINT, string.from(name), bid)?
-    }
+    let big = builtin_prototype(mut vm, "BigInt")?
+    vm.h.proto_bigint = big
+    def_obj_native(mut vm, big, "toString", B_BIGINT_TO_STR)?
+    def_obj_native(mut vm, big, "toLocaleString", B_BIGINT_TO_STR)?
+    def_obj_native(mut vm, big, "valueOf", B_BIGINT_VALUE)?
+    let sym = builtin_prototype(mut vm, "Symbol")?
+    vm.h.proto_symbol = sym
+    def_obj_native(mut vm, sym, "toString", B_SYMBOL_TEXT)?
+    def_obj_native(mut vm, sym, "valueOf", B_SYMBOL_VALUE)?
+    let primitive = mk_native(mut vm, B_SYMBOL_PRIMITIVE, "[Symbol.toPrimitive]")?
+    let _ = heap.obj_def_data(
+        mut vm.h,
+        sym,
+        heap.key_from_sym(heap.SYM_TO_PRIMITIVE),
+        primitive,
+        false,
+        false,
+        true,
+    )?
     let map_proto = builtin_prototype(mut vm, "Map")?
     vm.h.proto_map = map_proto
     def_intrinsic(mut vm, CLS_MAP, string.from("size"), Size)?
@@ -254,12 +266,19 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     // itself is deliberately not callable: cells cannot compile source text.
     let functions = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
     let methods = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
-    def_global(mut vm, "Function", val.box_obj(val.KIND_OBJ, functions))?
-    def_obj_prop(mut vm, functions, "prototype", val.box_obj(val.KIND_OBJ, methods))?
+    vm.h.proto_function = methods
+    vm.h.objs[int.widen(functions)].sub_kind = heap.SUB_FUNCTION_NAMESPACE
+    let namespace = val.box_obj(val.KIND_OBJ, functions)
+    def_global(mut vm, "Function", namespace)?
+    def_obj_prop(mut vm, functions, "length", val.box_i32(1i32))?
+    let function_name = heap.intern_str(mut vm.h, "Function")?
+    def_obj_prop(mut vm, functions, "name", val.box_str(function_name))?
+    def_obj_prop(mut vm, methods, "constructor", namespace)?
+    let function_proto = mk_native(mut vm, B_FN_PROTO, "")?
+    vm.h.function_value = function_proto
+    def_obj_prop(mut vm, functions, "prototype", function_proto)?
     for (name, bid) in [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)] {
-        let method = mk_native(mut vm, bid, name)?
-        def_intrinsic(mut vm, CLS_CALLABLE, name, Fixed(method))?
-        def_obj_prop(mut vm, methods, name, method)?
+        def_obj_native(mut vm, methods, name, bid)?
     }
     let date_proto = builtin_prototype(mut vm, "Date")?
     vm.h.proto_date = date_proto
@@ -408,6 +427,13 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         Fixed(val.box_f64(-9007199254740991.0)),
     )?
     def_intrinsic(mut vm, number, string.from("EPSILON"), Fixed(val.box_f64(std.float.EPSILON)))?
+    def_intrinsic(mut vm, number, "MIN_VALUE", Fixed(val.box_f64(float.from_bits64(1u64))))?
+    def_intrinsic(
+        mut vm,
+        number,
+        "MAX_VALUE",
+        Fixed(val.box_f64(float.from_bits64(0x7fefffffffffffffu64))),
+    )?
     def_intrinsic(mut vm, number, string.from("POSITIVE_INFINITY"), Fixed(val.POS_INF_BITS))?
     def_intrinsic(mut vm, number, string.from("NEGATIVE_INFINITY"), Fixed(val.NEG_INF_BITS))?
     def_intrinsic(mut vm, number, string.from("NaN"), Fixed(val.NAN_CANON))?
@@ -493,6 +519,93 @@ fn intrinsic(vm: Vm, class: u64, key: u32) -> Option[Intrinsic] {
     option.copied(map.get(vm.intrinsics, intrinsic_slot(class, key)))
 }
 
+fn native_arity(native: heap.JsNative) -> u64 {
+    let NBuiltin(bid) = native.id else {
+        return 1
+    }
+    if bid == B_DATE_CTOR {
+        return 7
+    }
+    if bid == B_JSON_STRINGIFY || bid == B_U8_CTOR {
+        return 3
+    }
+    if bid == B_OBJ_ASSIGN
+        || bid == B_OBJ_HAS_OWN
+        || bid == B_OBJ_IS
+        || bid == B_OBJ_GROUP_BY
+        || bid == B_OBJ_CREATE
+        || bid == B_ARR_SLICE
+        || bid == B_ARR_SPLICE
+        || bid == B_ARR_WITH
+        || bid == B_ARR_TO_SPLICED
+        || bid == B_STR_SLICE
+        || bid == B_STR_SUBSTRING
+        || bid == B_STR_SPLIT
+        || bid == B_STR_REPLACE
+        || bid == B_STR_REPLACE_ALL
+        || bid == B_NUM_PARSE_INT
+        || bid == B_MATH_POW
+        || bid == B_MATH_MIN
+        || bid == B_MATH_MAX
+        || bid == B_MATH_ATAN2
+        || bid == B_MATH_HYPOT
+        || bid == B_MATH_IMUL
+        || bid == B_JSON_PARSE
+        || bid == B_MAP_SET
+        || bid == B_MAP_GROUP_BY
+        || bid == B_PROM_THEN
+        || bid == B_RE_CTOR
+        || bid == B_URLP_SET
+        || bid == B_URLP_APPEND
+        || bid == B_U8_SLICE
+        || bid == B_FN_APPLY
+        || bid == B_PROM_CAPABILITY {
+        return 2
+    }
+    if bid == B_FN_PROTO
+        || bid == B_SYMBOL_VALUE
+        || bid == B_SYMBOL_TEXT
+        || bid == B_BIGINT_VALUE
+        || bid == B_OBJ_PROTO_TO_STR
+        || bid == B_OBJECT_TAG
+        || bid == B_STRING_VALUE
+        || bid == B_NUMBER_VALUE
+        || bid == B_BOOLEAN_VALUE
+        || bid == B_BOOLEAN_TEXT
+        || bid == B_ARR_OF
+        || bid == B_ARR_POP
+        || bid == B_ARR_SHIFT
+        || bid == B_ARR_REVERSE
+        || bid == B_ARR_TO_REVERSED
+        || bid == B_ARR_FLAT
+        || (bid >= B_ARR_ENTRIES && bid <= B_ARR_VALUES)
+        || (bid >= B_STR_TRIM && bid <= B_STR_TRIM_END)
+        || bid == B_STR_TO_UPPER
+        || bid == B_STR_TO_LOWER
+        || bid == B_NUM_TO_LOCALE_STR
+        || bid == B_SYM_CTOR
+        || bid == B_MATH_RANDOM
+        || bid == B_MAP_CTOR
+        || bid == B_SET_CTOR
+        || (bid >= B_MAP_CLEAR && bid <= B_MAP_ENTRIES)
+        || (bid >= B_SET_CLEAR && bid <= B_SET_ENTRIES)
+        || bid == B_PROM_WITH_RESOLVERS
+        || bid == B_DATE_NOW
+        || bid == B_DATE_GET_TIME
+        || bid == B_DATE_TO_LOCALE
+        || bid == B_URLP_CTOR
+        || bid == B_URLP_TO_STR
+        || bid == B_URLP_ENTRIES
+        || (bid >= B_TEXT_ENC_CTOR && bid <= B_TEXT_DEC_DECODE)
+        || (bid >= B_CONSOLE_LOG && bid <= B_CONSOLE_INFO)
+        || native.name == "toString" && bid == B_ARR_JOIN
+        || native.name == "toISOString"
+        || native.name == "toLocaleString" {
+        return 0
+    }
+    1
+}
+
 fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
     if val.is_kind(target, val.KIND_ARR) {
         Some(CLS_ARR)
@@ -502,8 +615,6 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
         Some(CLS_NUM)
     } else if val.is_bool(target) {
         Some(CLS_BOOL)
-    } else if val.is_kind(target, val.KIND_BIGINT) {
-        Some(CLS_BIGINT)
     } else if val.is_kind(target, val.KIND_MAP) {
         Some(CLS_MAP)
     } else if val.is_kind(target, val.KIND_SET) {
@@ -514,8 +625,6 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
         Some(CLS_BYTES)
     } else if val.is_kind(target, val.KIND_GEN) {
         Some(CLS_GEN)
-    } else if is_callable(target) {
-        Some(CLS_CALLABLE)
     } else if val.is_kind(target, val.KIND_OBJ) {
         Some(CLS_OBJECT)
     } else {
@@ -525,6 +634,25 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
 
 /// The builtin property `key` of `target`, after its own and inherited properties.
 pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
+    let proto = if val.is_number(target) {
+        vm.h.proto_number
+    } else if val.is_bool(target) {
+        vm.h.proto_boolean
+    } else if val.is_str(target) {
+        vm.h.proto_string
+    } else if val.is_kind(target, val.KIND_BIGINT) {
+        vm.h.proto_bigint
+    } else if val.is_kind(target, val.KIND_SYMBOL) {
+        vm.h.proto_symbol
+    } else {
+        heap.NO_HANDLE
+    }
+    if proto != heap.NO_HANDLE {
+        let object = view vm.h.objs[int.widen(proto)]
+        if let Some(prop) = heap.shape_lookup(vm.h, object.shape, key) {
+            return Ok(object.slots[int.widen(prop.slot)])
+        }
+    }
     if heap.key_is_sym(key) {
         return Ok(val.UNDEFINED)
     }
@@ -532,6 +660,11 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
         let class = CLS_CTOR_BASE + int.widen(val.unbox_handle(target))
         if let Some(entry) = intrinsic(vm, class, key) {
             return read_intrinsic(mut vm, target, entry)
+        }
+    }
+    if is_callable(target) {
+        if let Some((owner, prop)) = heap.obj_find(vm.h, vm.h.proto_function, key) {
+            return Ok(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)])
         }
     }
     if val.is_kind(target, val.KIND_OBJ) {

@@ -760,6 +760,20 @@ fn promise_props(vm: Vm, target: u64) -> u32 {
     }
 }
 
+fn builtin_parent(vm: Vm, target: u64) -> u32 {
+    if val.is_kind(target, val.KIND_MAP) {
+        vm.h.proto_map
+    } else if val.is_kind(target, val.KIND_SET) {
+        vm.h.proto_set
+    } else if val.is_kind(target, val.KIND_PROMISE) {
+        vm.h.proto_promise
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        vm.h.proto_regex
+    } else {
+        heap.NO_HANDLE
+    }
+}
+
 fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot read properties of null or undefined"))
@@ -792,17 +806,7 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
     }
-    let prototype = if val.is_kind(target, val.KIND_MAP) {
-        vm.h.proto_map
-    } else if val.is_kind(target, val.KIND_SET) {
-        vm.h.proto_set
-    } else if val.is_kind(target, val.KIND_PROMISE) {
-        vm.h.proto_promise
-    } else if val.is_kind(target, val.KIND_REGEX) {
-        vm.h.proto_regex
-    } else {
-        heap.NO_HANDLE
-    }
+    let prototype = builtin_parent(vm, target)
     if prototype != heap.NO_HANDLE {
         if let Some(class) = receiver_class(vm, target) {
             if let Some(entry) = intrinsic(vm, class, key) {
@@ -823,10 +827,23 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Err_type(mut vm, string.from("restricted function property"))
         }
     }
+    if val.is_kind(target, val.KIND_NATIVE) {
+        let id: u64 = int.widen(val.unbox_handle(target))
+        if key == vm.key_length {
+            return Ok(Value(array_index(native_arity(vm.h.natives[id]))))
+        }
+        if key == vm.key_name {
+            let name = clone(vm.h.natives[id].name)
+            return Ok(Value(alloc_str_val(mut vm, take name)?))
+        }
+    }
     if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         if key == vm.key_prototype {
             let cp = ordinary_prototype(mut vm, target)?
+            if cp == vm.h.proto_function {
+                return Ok(Value(vm.h.function_value))
+            }
             if cp != heap.NO_HANDLE {
                 return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
             }
@@ -954,10 +971,17 @@ fn write_prop(
             ),
             Error(take e) => Err_range(mut vm, take e),
         }
+    } else if native_is(vm, target, B_FN_PROTO) {
+        let methods = val.box_obj(val.KIND_OBJ, vm.h.proto_function)
+        write_prop(mut vm, methods, key, value, destination)
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         if key == vm.key_length || key == vm.key_name {
             return Err_type(mut vm, "Cannot assign to read-only function property")
+        }
+        if key == vm.key_prototype && value == vm.h.function_value {
+            vm.h.closures[int.widen(cid)].class_proto = vm.h.proto_function
+            return Ok(())
         }
         if key == vm.key_prototype && val.is_kind(value, val.KIND_OBJ) {
             heap.gc_shade(mut vm.h, value)
@@ -2067,14 +2091,16 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
         40u32 => {
             let kb = vb
             let target = vc
-            if !val.is_obj(target) {
+            if !iter_object(target) {
                 return Err_type(
                     mut vm,
                     string.from("Cannot use 'in' operator to search non-object"),
                 )
             }
             let key = to_prop_key(mut vm, kb)?
-            let found = if val.is_kind(target, val.KIND_OBJ) {
+            let found = if has_own_key(vm, target, key) {
+                true
+            } else if val.is_kind(target, val.KIND_OBJ) {
                 match heap.obj_find(vm.h, val.unbox_handle(target), key) {
                     Some(_) => true,
                     None => false
@@ -2088,8 +2114,15 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                     option.is_some(array_named(vm, target, key))
                         || option.is_some(intrinsic(vm, CLS_ARR, key))
                 }
+            } else if is_callable(target) {
+                option.is_some(heap.obj_find(vm.h, vm.h.proto_function, key))
             } else {
-                false
+                let proto = builtin_parent(vm, target)
+                option.is_some(heap.obj_find(vm.h, proto, key))
+                    || match receiver_class(vm, target) {
+                        Some(class) => option.is_some(intrinsic(vm, class, key)),
+                        None => false,
+                    }
             }
             vm.regs[destination] = val.box_bool(found)
             Ok(None)
@@ -2118,7 +2151,7 @@ fn exec_op(
         } else {
             vm.regs[base + bc.dec_c(ins)]
         }
-        if op == bc.OP_IN && !val.is_obj(right) {
+        if op == bc.OP_IN && !iter_object(right) {
             return Err_type(mut vm, string.from("Cannot use 'in' operator to search non-object"))
         }
         if converts_on_driver(vm, left)
@@ -2329,7 +2362,17 @@ fn exec_op(
                 take_work(mut vm, 1)?
                 rhs = vm.h.bounds[int.widen(val.unbox_handle(rhs))].target
             }
-            vm.regs[base + a] = val.box_bool(check_instanceof(vm, lhs, rhs))
+            if val.is_kind(rhs, val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(rhs))].sub_kind
+                    == heap.SUB_FUNCTION_NAMESPACE {
+                vm.regs[base + a] = val.box_bool(is_callable(lhs))
+                return Ok(None)
+            }
+            if !is_callable(rhs) {
+                return Err_type(mut vm, "instanceof requires a callable right operand")
+            }
+            let matches = check_instanceof(mut vm, lhs, rhs)?
+            vm.regs[base + a] = val.box_bool(matches)
             Ok(None)
         },
         42u32 => {
@@ -3140,6 +3183,9 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            if is_new && (bid == B_BIGINT_CTOR || bid == B_SYM_CTOR) {
+                return Err_type(mut vm, "value is not a constructor")
+            }
             if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))
                 || (bid >= B_SET_ADD && bid <= B_SET_DIFF && !val.is_kind(target, val.KIND_SET))
                 || ((bid == B_RE_EXEC || bid == B_RE_TEST) && !val.is_kind(target, val.KIND_REGEX))
@@ -3171,6 +3217,11 @@ fn dispatch_call(
             }
             if bid >= B_PROM_RESOLVE && bid <= B_PROM_WITH_RESOLVERS && !is_callable(target) {
                 return Err_type(mut vm, "expected a promise constructor")
+            }
+            if (bid == B_PROM_RESOLVE || bid == B_PROM_REJECT || bid == B_PROM_WITH_RESOLVERS)
+                && !native_is(vm, target, B_PROM_CTOR) {
+                let op = promise_iter(vm, bid, target, arg_or(args, 0), ret_reg)
+                return queue_callback_op(mut vm, take op, ret_reg)
             }
             if bid >= B_PROM_ALL && bid <= B_PROM_ANY {
                 let src = arg_or(args, 0)
@@ -3356,29 +3407,54 @@ fn dispatch_call(
     Ok(())
 }
 
-fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
-    if !val.is_obj(lhs) {
-        return false
+fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
+    if !iter_object(lhs) {
+        return Ok(false)
     }
-    if val.is_kind(rhs, val.KIND_CLOSURE) {
-        let target_proto = vm.h.closures[int.widen(val.unbox_handle(rhs))].class_proto
-        if target_proto == heap.NO_HANDLE {
-            return false
+    let target_proto = if native_is(vm, rhs, B_FN_PROTO) {
+        let key = vm.key_prototype
+        let proto = get_data_prop_by_key(mut vm, rhs, key)?
+        if !iter_object(proto) {
+            return Err_type(mut vm, "instanceof requires an object prototype")
         }
-        if !val.is_kind(lhs, val.KIND_OBJ) {
-            return false
+        if !val.is_kind(proto, val.KIND_OBJ) {
+            return Ok(false)
         }
-        let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
-        let mut hops: u32 = 0u32
-        while cur != heap.NO_HANDLE && hops < 64u32 {
-            if cur == target_proto {
-                return true
+        val.unbox_handle(proto)
+    } else if val.is_kind(rhs, val.KIND_CLOSURE) {
+        let proto = ordinary_prototype(mut vm, rhs)?
+        if proto == heap.NO_HANDLE {
+            let pid = vm.h.closures[int.widen(val.unbox_handle(rhs))].proto_idx
+            if vm.prog.protos[int.widen(pid)].is_generator {
+                return Ok(false)
             }
-            cur = vm.h.objs[int.widen(cur)].proto
-            hops += 1u32
+            return Err_type(mut vm, "instanceof requires an object prototype")
         }
-        return false
+        proto
+    } else if native_is(vm, rhs, B_OBJ_CTOR) {
+        vm.h.proto_object
+    } else {
+        let name = clone(vm.h.natives[int.widen(val.unbox_handle(rhs))].name)
+        let Some(proto) = map.get(vm.h.error_prototypes, name) else {
+            return Ok(native_instance(vm, lhs, rhs))
+        }
+        proto
     }
+    if !val.is_kind(lhs, val.KIND_OBJ) {
+        return Ok(target_proto == vm.h.proto_object)
+    }
+    let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
+    while cur != heap.NO_HANDLE {
+        take_work(mut vm, 1)?
+        if cur == target_proto {
+            return Ok(true)
+        }
+        cur = vm.h.objs[int.widen(cur)].proto
+    }
+    Ok(false)
+}
+
+fn native_instance(vm: Vm, lhs: u64, rhs: u64) -> bool {
     if val.is_kind(rhs, val.KIND_NATIVE) {
         let n = view vm.h.natives[int.widen(val.unbox_handle(rhs))]
         if n.name == "Array" {
@@ -3395,6 +3471,14 @@ fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
         }
         if n.name == "Map" {
             return val.is_kind(lhs, val.KIND_MAP)
+        }
+        if n.name == "BigInt" || n.name == "Symbol" {
+            if !val.is_kind(lhs, val.KIND_OBJ) {
+                return false
+            }
+            let v = unbox_primitive(vm, lhs)
+            return (n.name == "BigInt" && val.is_kind(v, val.KIND_BIGINT))
+                || (n.name == "Symbol" && val.is_kind(v, val.KIND_SYMBOL))
         }
         if n.name == "Set" {
             return val.is_kind(lhs, val.KIND_SET)
@@ -3419,20 +3503,6 @@ fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
         if n.name == "URLSearchParams" {
             return val.is_kind(lhs, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(lhs))].sub_kind == heap.SUB_URL_PARAMS
-        }
-        if let Some(target_proto) = map.get(vm.h.error_prototypes, n.name) {
-            if !val.is_kind(lhs, val.KIND_OBJ) {
-                return false
-            }
-            let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
-            let mut hops = 0u32
-            while cur != heap.NO_HANDLE && hops < 64u32 {
-                if cur == target_proto {
-                    return true
-                }
-                cur = vm.h.objs[int.widen(cur)].proto
-                hops += 1u32
-            }
         }
     }
     false

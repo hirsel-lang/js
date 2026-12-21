@@ -87,6 +87,12 @@ pkg const SUB_NUMBER: u8 = 9u8
 
 pkg const SUB_BOOLEAN: u8 = 10u8
 
+pkg const SUB_FUNCTION_NAMESPACE: u8 = 11u8
+
+pkg const SUB_BIGINT: u8 = 12u8
+
+pkg const SUB_SYMBOL: u8 = 13u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`
@@ -338,6 +344,10 @@ pkg type JsHeap: send {
     proto_promise: u32,
     proto_regex: u32,
     proto_date: u32,
+    proto_function: u32,
+    function_value: u64,
+    proto_bigint: u32,
+    proto_symbol: u32,
     proto_error: u32,
     error_prototypes: Map[String, u32],
     // Logical heap byte accounting
@@ -431,6 +441,10 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_promise: NO_HANDLE,
         proto_regex: NO_HANDLE,
         proto_date: NO_HANDLE,
+        proto_function: NO_HANDLE,
+        function_value: val.UNDEFINED,
+        proto_bigint: NO_HANDLE,
+        proto_symbol: NO_HANDLE,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         heap_bytes: 0u64,
@@ -1508,6 +1522,9 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_promise)
     gc_shade_obj(mut h, h.proto_regex)
     gc_shade_obj(mut h, h.proto_date)
+    gc_shade_obj(mut h, h.proto_function)
+    gc_shade_obj(mut h, h.proto_bigint)
+    gc_shade_obj(mut h, h.proto_symbol)
     if h.proto_string != NO_HANDLE {
         gc_shade_obj(mut h, h.proto_string)
     }

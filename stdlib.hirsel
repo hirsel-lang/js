@@ -209,6 +209,14 @@ const B_BIGINT_TO_STR: u32 = 114u32
 
 const B_SYM_CTOR: u32 = 115u32
 
+const B_BIGINT_VALUE: u32 = 116u32
+
+const B_SYMBOL_VALUE: u32 = 117u32
+
+const B_SYMBOL_TEXT: u32 = 118u32
+
+const B_SYMBOL_PRIMITIVE: u32 = 119u32
+
 const B_MATH_ABS: u32 = 120u32
 
 const B_MATH_FLOOR: u32 = 121u32
@@ -428,6 +436,8 @@ const B_FN_CALL: u32 = 275u32
 const B_FN_APPLY: u32 = 276u32
 
 const B_FN_BIND: u32 = 277u32
+
+const B_FN_PROTO: u32 = 278u32
 
 const B_GEN_NEXT: u32 = 280u32
 
@@ -920,6 +930,15 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
     if val.is_kind(receiver, val.KIND_NATIVE) {
         return key == vm.key_name
             || key == vm.key_length
+            || (
+                native_is(vm, receiver, B_FN_PROTO)
+                    && option
+                        .is_some(heap.shape_lookup(
+                        vm.h,
+                        vm.h.objs[int.widen(vm.h.proto_function)].shape,
+                        key,
+                    ))
+            )
             || option.is_some(intrinsic(vm, CLS_CTOR_BASE + id, key))
     }
     if val.is_kind(receiver, val.KIND_REGEX) {
@@ -954,6 +973,10 @@ fn box_primitive(mut vm: Vm, v: u64) -> Result[u64, u64] {
         (heap.SUB_STRING_PROTO, vm.h.proto_string)
     } else if val.is_number(v) {
         (heap.SUB_NUMBER, vm.h.proto_number)
+    } else if val.is_kind(v, val.KIND_BIGINT) {
+        (heap.SUB_BIGINT, vm.h.proto_bigint)
+    } else if val.is_kind(v, val.KIND_SYMBOL) {
+        (heap.SUB_SYMBOL, vm.h.proto_symbol)
     } else {
         (heap.SUB_BOOLEAN, vm.h.proto_boolean)
     }
@@ -990,6 +1013,12 @@ fn invoke_builtin(
     take args: List[u64],
     is_new: bool,
 ) -> Result[u64, u64] {
+    if bid == B_FN_PROTO {
+        if is_new {
+            return Err_type(mut vm, "Function.prototype is not a constructor")
+        }
+        return Ok(val.UNDEFINED)
+    }
     if is_new && (bid == B_BOOL_CTOR || bid == B_NUM_CTOR || bid == B_STR_CTOR) {
         let value = invoke_builtin(mut vm, bid, recv, take args, false)?
         return box_primitive(mut vm, value)
@@ -1048,6 +1077,8 @@ fn invoke_builtin(
             let t = arg_or(args, 0u64)
             if val.is_kind(t, val.KIND_OBJ) {
                 vm.h.objs[int.widen(val.unbox_handle(t))].frozen = true
+            } else if t == vm.h.function_value {
+                vm.h.objs[int.widen(vm.h.proto_function)].frozen = true
             }
             Ok(t)
         }
@@ -1058,6 +1089,8 @@ fn invoke_builtin(
             Ok(val.box_bool(
                 if val.is_kind(t, val.KIND_OBJ) {
                     vm.h.objs[int.widen(val.unbox_handle(t))].frozen
+                } else if t == vm.h.function_value {
+                    vm.h.objs[int.widen(vm.h.proto_function)].frozen
                 } else {
                     true
                 },
@@ -1087,7 +1120,7 @@ fn invoke_builtin(
     if bid == B_OBJ_CTOR {
         return {
             let value = arg_or(args, 0)
-            if val.is_bool(value) || val.is_str(value) || val.is_number(value) {
+            if !nullish(value) && !iter_object(value) {
                 return box_primitive(mut vm, value)
             }
             if iter_object(value) {
@@ -1133,7 +1166,7 @@ fn invoke_builtin(
         return {
             let aid: u64 = int.widen(val.unbox_handle(recv))
             let len: i64 = int.narrow(list.len(vm.h.arrs[aid].elems))
-            let mut i: i64 = val.widen_i64(val.to_int32(to_number(mut vm, arg_or(args, 0u64))?))
+            let mut i = search_start(mut vm, arg_or(args, 0), len)?
             if i < 0i64 {
                 i = len + i
             }
@@ -1187,7 +1220,7 @@ fn invoke_builtin(
         return {
             let sid = val.unbox_str(recv)
             let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
-            let mut i: i64 = val.widen_i64(val.to_int32(to_number(mut vm, arg_or(args, 0u64))?))
+            let mut i = search_start(mut vm, arg_or(args, 0), len)?
             if bid == B_STR_AT && i < 0i64 {
                 i = len + i
             }
@@ -1207,8 +1240,9 @@ fn invoke_builtin(
     if bid == B_STR_CHAR_CODE_AT {
         return {
             let sid = val.unbox_str(recv)
-            let i = val.to_int32(to_number(mut vm, arg_or(args, 0u64))?)
-            if i < 0i32 {
+            let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+            let i = search_start(mut vm, arg_or(args, 0), len)?
+            if i < 0 || i >= len {
                 return Ok(val.NAN_CANON)
             }
             match str_js.char_code_at(vm.h.strs, sid, int.truncate(i)) {
@@ -1220,8 +1254,9 @@ fn invoke_builtin(
     if bid == B_STR_CODE_POINT_AT {
         return {
             let sid = val.unbox_str(recv)
-            let i = val.to_int32(to_number(mut vm, arg_or(args, 0u64))?)
-            if i < 0i32 {
+            let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+            let i = search_start(mut vm, arg_or(args, 0), len)?
+            if i < 0 || i >= len {
                 return Ok(val.UNDEFINED)
             }
             match str_js.code_point_at(vm.h.strs, sid, int.truncate(i)) {
@@ -1234,27 +1269,11 @@ fn invoke_builtin(
         return {
             let sid = val.unbox_str(recv)
             let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
-            let mut s: i64 = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[0u64])?))
-            } else {
-                0i64
-            }
-            let mut e: i64 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
-                val.widen_i64(val.to_int32(to_number(mut vm, args[1u64])?))
-            } else {
-                len
-            }
+            let mut s = array_arg_index(mut vm, arg_or(args, 0), 0)?
+            let mut e = array_arg_index(mut vm, arg_or(args, 1), len)?
             if bid == B_STR_SLICE {
-                if s < 0i64 {
-                    s = order.max(len + s, 0i64)
-                } else {
-                    s = order.min(s, len)
-                }
-                if e < 0i64 {
-                    e = order.max(len + e, 0i64)
-                } else {
-                    e = order.min(e, len)
-                }
+                s = array_clamp(s, len)
+                e = array_clamp(e, len)
             } else {
                 s = order.max(0i64, order.min(s, len))
                 e = order.max(0i64, order.min(e, len))
@@ -1274,16 +1293,8 @@ fn invoke_builtin(
         return {
             let hay = val.unbox_str(recv)
             let needle = val.unbox_str(to_str_val(mut vm, arg_or(args, 0u64))?)
-            let from: u32 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
-                let f = val.to_int32(to_number(mut vm, args[1u64])?)
-                if f < 0i32 {
-                    0u32
-                } else {
-                    int.truncate(f)
-                }
-            } else {
-                0u32
-            }
+            let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, hay))
+            let from: u32 = int.narrow(order.max(0, search_start(mut vm, arg_or(args, 1), len)?))
             let idx = str_js.index_of(vm.h.strs, hay, needle, from)
             Ok(
                 if bid == B_STR_INCLUDES {
@@ -1301,15 +1312,12 @@ fn invoke_builtin(
             let len = str_js.utf16_len(vm.h.strs, hay)
             let from: u32 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
                 let f = to_number(mut vm, args[1u64])?
-                if std.float.is_nan(f) {
+                if std.float.is_nan(f) || float.ge(f, float.from_int(len)) {
                     len
+                } else if float.le(f, 0.0) {
+                    0u32
                 } else {
-                    let i = val.to_int32(f)
-                    if i < 0i32 {
-                        0u32
-                    } else {
-                        int.truncate(i)
-                    }
+                    result.unwrap(float.to_int(float.trunc(f)))
                 }
             } else {
                 len
@@ -1720,11 +1728,36 @@ fn invoke_builtin(
             alloc_str_val(mut vm, format_en_us_number(s))
         }
     }
+    if bid >= B_BIGINT_VALUE && bid <= B_SYMBOL_PRIMITIVE {
+        let value = unbox_primitive(vm, recv)
+        if bid == B_BIGINT_VALUE {
+            if !val.is_kind(value, val.KIND_BIGINT) {
+                return Err_type(mut vm, "BigInt method requires a BigInt")
+            }
+        } else if !val.is_kind(value, val.KIND_SYMBOL) {
+            return Err_type(mut vm, "Symbol method requires a Symbol")
+        }
+        if bid == B_SYMBOL_TEXT {
+            return to_str_val(mut vm, value)
+        }
+        return Ok(value)
+    }
     if bid == B_BIGINT_CTOR {
         return {
             let a = arg_or(args, 0u64)
+            if nullish(a) || val.is_kind(a, val.KIND_SYMBOL) {
+                return Err_type(mut vm, "Cannot convert value to BigInt")
+            }
             let bi: bigint_js.BigInt = if val.is_kind(a, val.KIND_BIGINT) {
                 clone(vm.h.bigints[int.widen(val.unbox_handle(a))].value)
+            } else if val.is_bool(a) {
+                bigint_js.from_i64(
+                    if a == val.TRUE {
+                        1
+                    } else {
+                        0
+                    },
+                )
             } else if val.is_i32(a) {
                 bigint_js.from_i64(val.widen_i64(val.unbox_i32(a)))
             } else if val.is_f64(a) {
@@ -1758,6 +1791,10 @@ fn invoke_builtin(
     }
     if bid == B_BIGINT_TO_STR {
         return {
+            let value = unbox_primitive(vm, recv)
+            if !val.is_kind(value, val.KIND_BIGINT) {
+                return Err_type(mut vm, "BigInt method requires a BigInt")
+            }
             let rad = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 val.to_uint32(to_number(mut vm, args[0u64])?)
             } else {
@@ -1766,12 +1803,15 @@ fn invoke_builtin(
             if rad < 2u32 || rad > 36u32 {
                 return Err_range(mut vm, string.from("radix must be between 2 and 36"))
             }
-            let s = bigint_js.to_string(vm.h.bigints[int.widen(val.unbox_handle(recv))].value, rad)
+            let s = bigint_js.to_string(vm.h.bigints[int.widen(val.unbox_handle(value))].value, rad)
             alloc_str_val(mut vm, take s)
         }
     }
     if bid == B_SYM_CTOR {
         return {
+            if val.is_kind(arg_or(args, 0), val.KIND_SYMBOL) {
+                return Err_type(mut vm, "Cannot convert a Symbol to a string")
+            }
             let desc = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 to_string_native(mut vm, args[0u64])?
             } else {
@@ -2095,31 +2135,13 @@ fn invoke_builtin(
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
     }
-    if (bid == B_PROM_THEN || bid == B_PROM_CATCH || bid == B_PROM_FINALLY)
-        && !val.is_kind(recv, val.KIND_PROMISE) {
-        return Err_type(mut vm, string.from("incompatible promise receiver"))
-    }
     if bid == B_PROM_THEN {
+        if !val.is_kind(recv, val.KIND_PROMISE) {
+            return Err_type(mut vm, string.from("incompatible promise receiver"))
+        }
         return {
             let pid = val.unbox_handle(recv)
             let t = attach_promise_then(mut vm, pid, arg_or(args, 0u64), arg_or(args, 1u64))?
-            Ok(val.box_obj(val.KIND_PROMISE, t))
-        }
-    }
-    if bid == B_PROM_CATCH {
-        return {
-            let pid = val.unbox_handle(recv)
-            let t = attach_promise_then(mut vm, pid, val.UNDEFINED, arg_or(args, 0u64))?
-            Ok(val.box_obj(val.KIND_PROMISE, t))
-        }
-    }
-    if bid == B_PROM_FINALLY {
-        return {
-            let pid = val.unbox_handle(recv)
-            let f = arg_or(args, 0u64)
-            let on_ok = mk_bound_native(mut vm, B_FINALLY_OK, string.from("finally_ok"), f)?
-            let on_err = mk_bound_native(mut vm, B_FINALLY_ERR, string.from("finally_err"), f)?
-            let t = attach_promise_then(mut vm, pid, on_ok, on_err)?
             Ok(val.box_obj(val.KIND_PROMISE, t))
         }
     }
@@ -2658,7 +2680,7 @@ fn invoke_builtin(
                 let proto = vm.h.closures[id].proto_idx
                 (int.widen(vm.prog.protos[int.widen(proto)].arity), clone(vm.h.closures[id].name))
             } else {
-                (0u64, clone(vm.h.natives[id].name))
+                (native_arity(vm.h.natives[id]), clone(vm.h.natives[id].name))
             }
             let remaining = arity - order.min(arity, list.len(rest))
             let name = alloc_str_val(mut vm, "bound \(target_name)")?
@@ -2910,7 +2932,7 @@ pkg fn builtin_registered(bid: u32) -> bool {
     (bid >= 1u32 && bid <= B_BOOLEAN_TEXT)
         || (bid >= 20u32 && bid <= 58u32)
         || (bid >= 60u32 && bid <= 89u32)
-        || (bid >= 100u32 && bid <= 115u32)
+        || (bid >= 100u32 && bid <= B_SYMBOL_PRIMITIVE)
         || (bid >= 120u32 && bid <= 151u32)
         || (bid >= 160u32 && bid <= 161u32)
         || (bid >= 170u32 && bid <= 180u32)
@@ -2921,7 +2943,7 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 230u32 && bid <= 248u32)
         || (bid >= 255u32 && bid <= 259u32)
         || (bid >= 265u32 && bid <= 271u32)
-        || (bid >= 275u32 && bid <= 277u32)
+        || (bid >= 275u32 && bid <= B_FN_PROTO)
         || (bid >= 280u32 && bid <= 282u32)
         || (bid >= 290u32 && bid < BUILTIN_END)
 }

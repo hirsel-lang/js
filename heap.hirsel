@@ -97,6 +97,18 @@ pkg const SUB_THIS_BINDING: u8 = 14u8
 
 pkg const SUB_ARRAY_PROPS: u8 = 15u8
 
+pkg const SUB_ITER_VALUES: u8 = 16u8
+
+pkg const SUB_ITER_KEYS: u8 = 17u8
+
+pkg const SUB_ITER_ENTRIES: u8 = 18u8
+
+pkg const SUB_GENERIC_KEYS: u8 = 19u8
+
+pkg const SUB_GENERIC_VALUES: u8 = 20u8
+
+pkg const SUB_GENERIC_ENTRIES: u8 = 21u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`

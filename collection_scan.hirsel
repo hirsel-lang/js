@@ -1,82 +1,146 @@
-pkg type CollectionScan: send {
-    bid: u32,
-    recv: u64,
-    index: u64,
-    out: List[u64],
-    reserved: u64
-}
-
-fn uses_collection_scan(bid: u32) -> bool {
-    bid == B_MAP_KEYS
-        || bid == B_MAP_VALUES
-        || bid == B_MAP_ENTRIES
+// Public iterator objects keep their source and absolute cursor, never a
+// snapshot. Map and Set require a branded receiver. Array iteration is generic.
+fn iterator_factory(bid: u32) -> bool {
+    (bid >= B_ARR_ENTRIES && bid <= B_ARR_VALUES)
+        || (bid >= B_MAP_KEYS && bid <= B_MAP_ENTRIES)
         || bid == B_SET_VALUES
         || bid == B_SET_ENTRIES
 }
 
-fn start_collection_scan(mut vm: Vm, bid: u32, recv: u64) -> Result[CollectionScan, u64] {
-    if !val.is_kind(recv, val.KIND_MAP) && !val.is_kind(recv, val.KIND_SET) {
-        return Err_type(mut vm, string.from("collection method called on incompatible receiver"))
+fn public_iterator(vm: Vm, v: u64) -> bool {
+    if !val.is_kind(v, val.KIND_OBJ) {
+        return false
     }
-    Ok(CollectionScan(bid: bid, recv: recv, index: 0, out: list.new(), reserved: 0))
+    let kind = vm.h.objs[int.widen(val.unbox_handle(v))].sub_kind
+    kind == heap.SUB_ITER_VALUES
+        || kind == heap.SUB_ITER_KEYS
+        || kind == heap.SUB_ITER_ENTRIES
+        || generic_cursor(kind)
 }
 
-fn collection_scan_end(mut vm: Vm, mut work: CollectionScan) -> Result[CallbackNext, u64] {
-    let out = replace(mut work.out, list.new())
-    vm.h.heap_bytes -= work.reserved
-    work.reserved = 0
-    match heap.alloc_arr(mut vm.h, take out) {
-        Ok(aid) => Ok(Complete(val.box_obj(val.KIND_ARR, aid))),
-        Error(take e) => Err_range(mut vm, take e),
-    }
+fn generic_cursor(kind: u8) -> bool {
+    kind == heap.SUB_GENERIC_KEYS
+        || kind == heap.SUB_GENERIC_VALUES
+        || kind == heap.SUB_GENERIC_ENTRIES
 }
 
-fn collection_scan_step(mut vm: Vm, mut work: CollectionScan) -> Result[CallbackNext, u64] {
-    let id: u64 = int.widen(val.unbox_handle(work.recv))
-    let is_map = val.is_kind(work.recv, val.KIND_MAP)
-    let bid = work.bid
-    let at = work.index
-    let entry = {
-        let entries = if is_map {
-            vm.h.maps[id].entries
-        } else {
-            vm.h.sets[id].entries
-        }
-        if at < list.len(entries) {
-            Some(entries[at])
-        } else {
-            None
-        }
+fn iteration_method(mut vm: Vm, bid: u32, recv: u64) -> Result[u64, u64] {
+    if bid == B_ITER_SELF {
+        return Ok(recv)
     }
-    let Some(item) = entry else {
-        return collection_scan_end(mut vm, mut work)
+    let map_method = bid >= B_MAP_KEYS && bid <= B_MAP_ENTRIES
+    let set_method = bid == B_SET_VALUES || bid == B_SET_ENTRIES
+    if nullish(recv)
+        || (map_method && !val.is_kind(recv, val.KIND_MAP))
+        || (set_method && !val.is_kind(recv, val.KIND_SET)) {
+        return Err_type(mut vm, "incompatible iterator receiver")
     }
-    work.index += 1
-    if !item.present {
-        return Ok(Continue)
-    }
-    let value = if bid == B_MAP_VALUES {
-        item.value
+    let source = if iter_object(recv) {
+        recv
     } else {
-        item.key
+        box_primitive(mut vm, recv)?
     }
-    let out = if bid == B_MAP_ENTRIES || bid == B_SET_ENTRIES {
-        from_pair(
-            mut vm,
-            item.key,
-            if is_map {
-                item.value
-            } else {
-                item.key
-            },
-        )?
+    let kind = if !map_method && !set_method && !val.is_kind(source, val.KIND_ARR) {
+        if bid == B_ARR_KEYS {
+            heap.SUB_GENERIC_KEYS
+        } else if bid == B_ARR_ENTRIES {
+            heap.SUB_GENERIC_ENTRIES
+        } else {
+            heap.SUB_GENERIC_VALUES
+        }
+    } else if bid == B_ARR_KEYS || bid == B_MAP_KEYS {
+        heap.SUB_ITER_KEYS
+    } else if bid == B_ARR_ENTRIES || bid == B_MAP_ENTRIES || bid == B_SET_ENTRIES {
+        heap.SUB_ITER_ENTRIES
+    } else {
+        heap.SUB_ITER_VALUES
+    }
+    new_cursor(mut vm, source, kind)
+}
+
+fn new_cursor(mut vm: Vm, source: u64, kind: u8) -> Result[u64, u64] {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    heap.gc_shade(mut vm.h, source)
+    vm.h.objs[int.widen(oid)].sub_kind = kind
+    vm.h.objs[int.widen(oid)].boxed = source
+    Ok(val.box_obj(val.KIND_OBJ, oid))
+}
+
+type CursorPhase: send = CursorStart | CursorLength | CursorConvert | CursorValue
+
+type CursorWork: send {
+    cursor: u64,
+    index: u64,
+    phase: CursorPhase,
+    convert: CoerceWork
+}
+
+fn cursor_value(mut vm: Vm, mode: u8, index: u64, value: u64) -> Result[CallbackNext, u64] {
+    let item = if mode == heap.SUB_GENERIC_ENTRIES {
+        from_pair(mut vm, array_index(index), value)?
     } else {
         value
     }
-    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-        return Error(val.UNDEFINED)
+    Ok(Complete(iter_result(mut vm, item, false, false)?))
+}
+
+// Length and index reads of a generic array iterator may run guest code.
+fn cursor_step(mut vm: Vm, mut w: CursorWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let id: u64 = int.widen(val.unbox_handle(w.cursor))
+    let mode = vm.h.objs[id].sub_kind
+    let src = vm.h.objs[id].boxed
+    if !generic_cursor(mode) {
+        let (value, done) = step_iterator(mut vm, w.cursor)?
+        return Ok(Complete(iter_result(mut vm, value, done, false)?))
     }
-    work.reserved += bytes[u64]
-    list.push(mut work.out, out)
-    Ok(Continue)
+    match w.phase {
+        CursorStart => {
+            if src == val.UNDEFINED {
+                return Ok(Complete(iter_result(mut vm, val.UNDEFINED, true, false)?))
+            }
+            w.index = int.narrow(vm.h.objs[id].aux_i64)
+            let key = vm.key_length
+            let length = match read_prop(mut vm, src, key)? {
+                Getter(g) => {
+                    w.phase = CursorLength
+                    return Ok(Invoke(g, src, list.new()))
+                },
+                Value(v) => v,
+            }
+            w.convert = coerce_start(length, false)
+            w.phase = CursorConvert
+            Ok(Continue)
+        },
+        CursorLength => {
+            w.convert = coerce_start(option.unwrap(reply), false)
+            w.phase = CursorConvert
+            Ok(Continue)
+        },
+        CursorConvert => {
+            let length = match coerce_step(mut vm, mut w.convert, reply)? {
+                Complete(v) => to_number(mut vm, v)?,
+                take next => return Ok(take next),
+            }
+            if !float.gt(float.trunc(length), float.from_int(w.index))
+                || w.index >= 9007199254740991 {
+                vm.h.objs[id].boxed = val.UNDEFINED
+                return Ok(Complete(iter_result(mut vm, val.UNDEFINED, true, false)?))
+            }
+            vm.h.objs[id].aux_i64 = int.narrow(w.index + 1)
+            if mode == heap.SUB_GENERIC_KEYS {
+                return cursor_value(mut vm, mode, w.index, array_index(w.index))
+            }
+            match read_elem(mut vm, src, array_index(w.index))? {
+                Value(v) => cursor_value(mut vm, mode, w.index, v),
+                Getter(g) => {
+                    w.phase = CursorValue
+                    Ok(Invoke(g, src, list.new()))
+                },
+            }
+        },
+        CursorValue => cursor_value(mut vm, mode, w.index, option.unwrap(reply)),
+    }
 }

@@ -36,6 +36,8 @@ const CLS_ERROR: u64 = 15
 
 const CLS_BOOL: u64 = 16
 
+const CLS_ITER: u64 = 17
+
 // A global constructor's statics live under this base plus its native id.
 const CLS_CTOR_BASE: u64 = 256
 
@@ -209,6 +211,10 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     }
     let entries = vm.h.objs[int.widen(map_proto)].slots[int.widen(entry.slot)]
     let iterator = heap.key_from_sym(heap.SYM_ITERATOR)
+    def_method(mut vm, CLS_ITER, "next", B_ITER_NEXT)?
+    let identity = mk_native(mut vm, B_ITER_SELF, "[Symbol.iterator]")?
+    heap.charge(mut vm.h, 16)?
+    map.insert(mut vm.intrinsics, intrinsic_slot(CLS_ITER, iterator), Fixed(identity))
     let _ = heap.obj_set_data(mut vm.h, map_proto, iterator, entries, false)?
     let set_proto = builtin_prototype(mut vm, "Set")?
     vm.h.proto_set = set_proto
@@ -573,6 +579,8 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_BOOLEAN_VALUE
         || bid == B_BOOLEAN_TEXT
         || bid == B_ARR_OF
+        || bid == B_ITER_NEXT
+        || bid == B_ITER_SELF
         || bid == B_ARR_POP
         || bid == B_ARR_SHIFT
         || bid == B_ARR_REVERSE
@@ -634,6 +642,11 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
 
 /// The builtin property `key` of `target`, after its own and inherited properties.
 pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
+    if public_iterator(vm, target) {
+        if let Some(Fixed(method)) = intrinsic(vm, CLS_ITER, key) {
+            return Ok(method)
+        }
+    }
     let proto = if val.is_number(target) {
         vm.h.proto_number
     } else if val.is_bool(target) {

@@ -6,6 +6,7 @@ pkg type FromPhase: send =
     | FromValue
     | FromMapped
     | FromGenerated
+    | FromIterator
 
 pkg type FromWork: send {
     receiver: u64,
@@ -30,6 +31,7 @@ pkg fn start_from_work(mut vm: Vm, args: List[u64]) -> Result[FromWork, u64] {
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
     let needs_length = val.is_kind(receiver, val.KIND_OBJ)
+        && !public_iterator(vm, receiver)
         && vm.h.objs[oid].sub_kind != heap.SUB_URL_PARAMS
     Ok(FromWork(
         receiver: receiver,
@@ -158,6 +160,18 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         },
         FromValue => return from_map(mut vm, mut work, option.unwrap(reply)),
         FromMapped => return from_push(mut vm, mut work, option.unwrap(reply)),
+        FromIterator => {
+            let result = option.unwrap(reply)
+            if !iter_object(result) {
+                return Err_type(mut vm, "invalid iterator result")
+            }
+            let done = get_prop_by_str(mut vm, result, "done")?
+            if to_bool(vm, done) {
+                return from_finish(mut vm, mut work)
+            }
+            let value = get_prop_by_str(mut vm, result, "value")?
+            return from_map(mut vm, mut work, value)
+        },
         FromGenerated => {
             work.phase = FromRead
             if gen_finished(mut vm, val.unbox_handle(receiver)) {
@@ -223,6 +237,11 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         return Ok(Resume(gid, val.UNDEFINED, false))
     }
     if val.is_kind(receiver, val.KIND_OBJ) {
+        if public_iterator(vm, receiver) {
+            let method = get_prop_by_str(mut vm, receiver, "next")?
+            work.phase = FromIterator
+            return Ok(Invoke(method, receiver, list.new()))
+        }
         if vm.h.objs[oid].sub_kind == heap.SUB_URL_PARAMS {
             if at >= list.len(vm.h.objs[oid].aux_pairs) {
                 return from_finish(mut vm, mut work)

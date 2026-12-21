@@ -445,6 +445,10 @@ const B_GEN_RETURN: u32 = 281u32
 
 const B_GEN_THROW: u32 = 282u32
 
+const B_ITER_NEXT: u32 = 283u32
+
+const B_ITER_SELF: u32 = 284u32
+
 // ---- Helpers for installing globals & static methods ----
 fn mk_native(mut vm: Vm, bid: u32, name: String) -> Result[u64, String] {
     if !builtin_registered(bid) {
@@ -629,27 +633,31 @@ pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
             Error(take e) => return Err_range(mut vm, take e),
         }
     }
-    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    heap.gc_shade(mut vm.h, source)
-    vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ITER
-    vm.h.objs[int.widen(oid)].boxed = source
-    Ok(val.box_obj(val.KIND_OBJ, oid))
+    new_cursor(mut vm, source, heap.SUB_ITER)
 }
 
 pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
     if val.is_kind(it, val.KIND_OBJ)
-        && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_ITER {
+        && (
+            vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_ITER
+                || public_iterator(vm, it)
+        ) {
         let oid: u64 = int.widen(val.unbox_handle(it))
+        let mode = vm.h.objs[oid].sub_kind
         let pos = vm.h.objs[oid].aux_i64
         let src = vm.h.objs[oid].boxed
         let mut i: u64 = int.narrow(pos)
         let size = iterable_extent(vm, src)
         if i < size && val.is_kind(src, val.KIND_ARR) {
             vm.h.objs[oid].aux_i64 = pos + 1
-            return Ok((array_slot(vm, src, i), false))
+            let value = array_slot(vm, src, i)
+            if mode == heap.SUB_ITER_KEYS {
+                return Ok((array_index(i), false))
+            }
+            if mode == heap.SUB_ITER_ENTRIES {
+                return Ok((from_pair(mut vm, array_index(i), value)?, false))
+            }
+            return Ok((value, false))
         }
         if i < size && val.is_str(src) {
             let sid = val.unbox_str(src)
@@ -681,11 +689,18 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
                 admit_bulk(mut vm, 1)?
                 continue
             }
-            let value = if is_map {
-                match heap.alloc_arr(mut vm.h, [item.key, item.value]) {
-                    Ok(aid) => val.box_obj(val.KIND_ARR, aid),
-                    Error(take e) => return Err_range(mut vm, take e),
-                }
+            let value = if mode == heap.SUB_ITER_ENTRIES || (is_map && mode == heap.SUB_ITER) {
+                from_pair(
+                    mut vm,
+                    item.key,
+                    if is_map {
+                        item.value
+                    } else {
+                        item.key
+                    },
+                )?
+            } else if is_map && mode == heap.SUB_ITER_VALUES {
+                item.value
             } else {
                 item.key
             }
@@ -1062,6 +1077,9 @@ fn invoke_builtin(
             return Err_type(mut vm, "Function.prototype is not a constructor")
         }
         return Ok(val.UNDEFINED)
+    }
+    if iterator_factory(bid) || bid == B_ITER_SELF {
+        return iteration_method(mut vm, bid, recv)
     }
     if is_new && (bid == B_BOOL_CTOR || bid == B_NUM_CTOR || bid == B_STR_CTOR) {
         let value = invoke_builtin(mut vm, bid, recv, take args, false)?
@@ -2988,7 +3006,7 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 255u32 && bid <= 259u32)
         || (bid >= 265u32 && bid <= 271u32)
         || (bid >= 275u32 && bid <= B_FN_PROTO)
-        || (bid >= 280u32 && bid <= 282u32)
+        || (bid >= 280u32 && bid <= B_ITER_SELF)
         || (bid >= 290u32 && bid < BUILTIN_END)
 }
 

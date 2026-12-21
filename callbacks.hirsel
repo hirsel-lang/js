@@ -56,12 +56,12 @@ pkg type CallbackOp: send =
     | OpCoercion(OpCoercionWork)
     | Join(JoinWork)
     | Flat(FlatWork)
-    | Scan(CollectionScan)
     | Repeat(RepeatWork)
     | StringFinish(StringFinishWork)
     | Clone(CloneWork)
     | GenStep(GenStepWork)
     | GuestIter(IterWork)
+    | Cursor(CursorWork)
     | PromiseIter(PromiseIterWork)
     | Collect(CollectWork)
     | Settle(SettleWork)
@@ -492,12 +492,12 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
     )
         || is_array_callback(bid)
         || bid == B_ARR_FROM
+        || bid == B_ITER_NEXT
         || bid == B_MAP_FOR_EACH
         || bid == B_SET_FOR_EACH
         || (bid == B_ARR_CTOR && list.len(args) == 1 && val.is_number(args[0]))
         || (bid == B_STR_REPEAT && val.is_str(recv))
         || uses_regex_work(bid, args)
-        || uses_collection_scan(bid)
         || uses_object_work(bid)
         || bid == B_OBJ_CREATE
         || bid == B_OBJECT_TAG
@@ -585,6 +585,17 @@ fn prepare_callback_op(
     if bid == B_STRUCTURED_CLONE {
         return Ok(Clone(start_clone_work(args)))
     }
+    if bid == B_ITER_NEXT {
+        if !public_iterator(vm, recv) {
+            return Err_type(mut vm, "invalid iterator receiver")
+        }
+        return Ok(Cursor(CursorWork(
+            cursor: recv,
+            index: 0,
+            phase: CursorStart,
+            convert: coerce_start(val.UNDEFINED, false),
+        )))
+    }
     if uses_entries_work(bid) {
         return Ok(Entries(start_entries_work(mut vm, bid, recv, args)?))
     }
@@ -617,9 +628,6 @@ fn prepare_callback_op(
     }
     if bid == B_ARR_FLAT {
         return Ok(Flat(start_flat_work(recv, args)))
-    }
-    if uses_collection_scan(bid) {
-        return Ok(Scan(start_collection_scan(mut vm, bid, recv)?))
     }
     if bid == B_ARR_CTOR {
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
@@ -690,12 +698,12 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         OpCoercion(mut work) => primitive_op_step(mut vm, mut work, reply),
         Join(mut work) => join_step(mut vm, mut work, reply),
         Flat(mut work) => flat_step(mut vm, mut work, reply),
-        Scan(mut work) => collection_scan_step(mut vm, mut work),
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
         GenStep(mut work) => gen_step(mut vm, mut work, reply),
         GuestIter(mut work) => guest_iter_step(mut vm, mut work, reply),
+        Cursor(mut work) => cursor_step(mut vm, mut work, reply),
         PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
@@ -729,12 +737,12 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         OpCoercion(_) => 0,
         Join(w) => w.reserved,
         Flat(w) => w.reserved,
-        Scan(w) => w.reserved,
         Repeat(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
         GenStep(_) => 0,
         GuestIter(_) => 0,
+        Cursor(_) => 0,
         PromiseIter(w) => w.reserved,
         Collect(w) => w.reserved,
         Settle(_) => 0,
@@ -948,6 +956,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.result)
             heap.root(mut roots, w.sent)
         },
+        Cursor(w) => {
+            heap.root(mut roots, w.cursor)
+            heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
+        },
         PromiseIter(w) => {
             heap.root(mut roots, w.ctor)
             heap.root(mut roots, w.resolver)
@@ -987,10 +1000,6 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         Finally(w) => {
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.outcome)
-        },
-        Scan(w) => {
-            heap.root(mut roots, w.recv)
-            heap.root_list(mut roots, w.out)
         },
     }
 }

@@ -18,9 +18,6 @@ fn uses_bulk_array(bid: u32) -> bool {
         || bid == B_ARR_INDEX_OF
         || bid == B_ARR_LAST_INDEX_OF
         || bid == B_ARR_INCLUDES
-        || bid == B_ARR_KEYS
-        || bid == B_ARR_VALUES
-        || bid == B_ARR_ENTRIES
 }
 
 fn is_array_search(bid: u32) -> bool {
@@ -229,10 +226,6 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         array_slot(vm, work.recv, work.size - 1 - at)
     } else if bid == B_ARR_WITH && at == work.size {
         work.value
-    } else if bid == B_ARR_KEYS {
-        array_index(at)
-    } else if bid == B_ARR_ENTRIES {
-        from_pair(mut vm, array_index(at), element_value(value))?
     } else if bid == B_ARR_SLICE {
         value
     } else {

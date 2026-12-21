@@ -2708,6 +2708,17 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            // Generic search reads and coerces length before fromIndex.
+            if is_array_search(bid) && !val.is_kind(target, val.KIND_ARR) {
+                let work = start_array_work(mut vm, bid, target, args)?
+                return queue_callback_op(mut vm, Array(take work), ret_reg)
+            }
+            if bid >= B_ARR_PUSH
+                && bid <= B_ARR_TO_SPLICED
+                && !val.is_kind(target, val.KIND_ARR)
+                && !is_array_callback(bid) {
+                return Err_type(mut vm, string.from("incompatible array receiver"))
+            }
             if bid == B_OBJ_PROTO_TO_STR && is_error(vm, target) && converts_on_driver(vm, target) {
                 let work = start_error_text(mut vm, target)?
                 return queue_callback_op(mut vm, ErrorText(work), ret_reg)

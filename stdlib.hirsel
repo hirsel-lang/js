@@ -855,6 +855,56 @@ fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]
     Ok((receiver, take rest))
 }
 
+fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
+    let id: u64 = int.widen(val.unbox_handle(receiver))
+    if val.is_kind(receiver, val.KIND_OBJ) {
+        return option.is_some(heap.shape_lookup(vm.h, vm.h.objs[id].shape, key))
+    }
+    if val.is_kind(receiver, val.KIND_CLOSURE) {
+        let closure = view vm.h.closures[id]
+        if key == vm.key_name
+            || key == vm.key_length
+            || (key == vm.key_prototype && closure.class_proto != heap.NO_HANDLE) {
+            return true
+        }
+        return closure.static_obj != heap.NO_HANDLE
+            && option
+                .is_some(heap.shape_lookup(
+                vm.h,
+                vm.h.objs[int.widen(closure.static_obj)].shape,
+                key,
+            ))
+    }
+    if val.is_kind(receiver, val.KIND_NATIVE) {
+        return key == vm.key_name
+            || key == vm.key_length
+            || option.is_some(intrinsic(vm, CLS_CTOR_BASE + id, key))
+    }
+    if val.is_kind(receiver, val.KIND_REGEX) {
+        return key == vm.key_last_index
+    }
+    if val.is_kind(receiver, val.KIND_ARR) {
+        if key == vm.key_length {
+            return true
+        }
+        let Some(i) = key_index(vm, key) else {
+            return false
+        }
+        return i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
+    }
+    if val.is_str(receiver) {
+        if key == vm.key_length {
+            return true
+        }
+        let Some(i) = key_index(vm, key) else {
+            return false
+        }
+        let length: u64 = int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(receiver)))
+        return i < length
+    }
+    false
+}
+
 fn invoke_builtin(
     mut vm: Vm,
     bid: u32,
@@ -922,37 +972,19 @@ fn invoke_builtin(
         }
     }
     if bid == B_OBJ_HAS_OWN {
-        return {
-            let t = arg_or(args, 0u64)
-            let k = to_prop_key(mut vm, arg_or(args, 1u64))?
-            let has = if val.is_kind(t, val.KIND_OBJ) {
-                match heap.shape_lookup(vm.h, vm.h.objs[int.widen(val.unbox_handle(t))].shape, k) {
-                    Some(_) => true,
-                    None => false
-                }
-            } else {
-                false
-            }
-            Ok(val.box_bool(has))
+        let t = arg_or(args, 0)
+        if nullish(t) {
+            return Err_type(mut vm, string.from("Object.hasOwn requires an object"))
         }
+        let k = to_prop_key(mut vm, arg_or(args, 1))?
+        return Ok(val.box_bool(has_own_key(vm, t, k)))
     }
     if bid == B_OBJ_PROTO_HAS_OWN {
-        return {
-            let k = to_prop_key(mut vm, arg_or(args, 0u64))?
-            let has = if val.is_kind(recv, val.KIND_OBJ) {
-                match heap.shape_lookup(
-                    vm.h,
-                    vm.h.objs[int.widen(val.unbox_handle(recv))].shape,
-                    k,
-                ) {
-                    Some(_) => true,
-                    None => false
-                }
-            } else {
-                false
-            }
-            Ok(val.box_bool(has))
+        let k = to_prop_key(mut vm, arg_or(args, 0))?
+        if nullish(recv) {
+            return Err_type(mut vm, string.from("hasOwnProperty requires a receiver"))
         }
+        return Ok(val.box_bool(has_own_key(vm, recv, k)))
     }
     if bid == B_OBJ_IS {
         return {

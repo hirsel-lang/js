@@ -259,6 +259,12 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         def_method(mut vm, CLS_OBJECT, string.from(name), bid)?
     }
     let statics1 = ctor_class(vm, string.from("Object"))?
+    let proto_object = vm.h.proto_object
+    def_intrinsic(mut vm, statics1, "prototype", Fixed(val.box_obj(val.KIND_OBJ, proto_object)))?
+    let object_name = heap.intern_str(mut vm.h, "Object")?
+    let object_ctor = option.unwrap(global_get(vm, object_name))
+    let constructor = heap.intern_str(mut vm.h, "constructor")?
+    let _ = heap.obj_set_data(mut vm.h, proto_object, constructor, object_ctor, false)?
     for (
         name,
         bid,
@@ -278,6 +284,12 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         def_method(mut vm, statics1, string.from(name), bid)?
     }
     let statics2 = ctor_class(vm, string.from("Array"))?
+    let proto = heap.alloc_arr(mut vm.h, list.new())?
+    vm.h.proto_array = proto
+    def_intrinsic(mut vm, statics2, "prototype", Fixed(val.box_obj(val.KIND_ARR, proto)))?
+    let array_name = heap.intern_str(mut vm.h, "Array")?
+    let array_ctor = option.unwrap(global_get(vm, array_name))
+    def_intrinsic(mut vm, CLS_ARR, "constructor", Fixed(array_ctor))?
     for (name, bid) in [("isArray", B_ARR_IS_ARRAY), ("from", B_ARR_FROM), ("of", B_ARR_OF)] {
         def_method(mut vm, statics2, string.from(name), bid)?
     }

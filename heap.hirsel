@@ -311,6 +311,7 @@ pkg type JsHeap: send {
     symbol_floor: u64,
     // Builtin prototype object handles
     proto_object: u32,
+    proto_array: u32,
     proto_error: u32,
     error_prototypes: Map[String, u32],
     // Logical heap byte accounting
@@ -395,6 +396,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         str_floor: 0,
         symbol_floor: 0,
         proto_object: NO_HANDLE,
+        proto_array: NO_HANDLE,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         heap_bytes: 0u64,
@@ -1393,6 +1395,9 @@ pkg fn gc_begin(mut h: JsHeap) {
     h.gc_outer = 0
     h.gc_inner = 0
     gc_shade_obj(mut h, h.proto_object)
+    if h.proto_array != NO_HANDLE {
+        gc_shade(mut h, val.box_obj(val.KIND_ARR, h.proto_array))
+    }
     gc_shade_obj(mut h, h.proto_error)
     for name in ["TypeError", "RangeError", "SyntaxError", "ReferenceError"] {
         let proto: u32 = match map.get(h.error_prototypes, name) {

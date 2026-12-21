@@ -150,6 +150,8 @@ type CreatePhase: send =
     | ReadAttribute
     | ApplyAttribute
     | InstallDescriptors
+    | LengthUint32
+    | LengthNumber
     | DescriptorResize
 
 type CreateWork: send {
@@ -521,6 +523,11 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
         let id: u64 = int.widen(val.unbox_handle(w.object))
         let before = list.len(vm.h.arrs[id].elems)
         if w.key == vm.key_length {
+            if iter_object(w.fields[2]) {
+                w.convert = coerce_start(w.fields[2], false)
+                w.phase = LengthUint32
+                return Ok(Continue)
+            }
             let size = if w.fields[2] == val.HOLE {
                 before
             } else {
@@ -595,6 +602,26 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
             w.result = w.descriptor
             w.phase = BeginDescriptor
             Ok(Continue)
+        },
+        LengthUint32 | LengthNumber => {
+            // ArraySetLength performs ToUint32 and ToNumber independently.
+            // Both may call user code, including code which resizes the array.
+            let number = match coerce_step(mut vm, mut w.convert, reply)? {
+                Complete(value) => to_number(mut vm, value)?,
+                take pending => return Ok(take pending),
+            }
+            if let LengthUint32 = w.phase {
+                w.result = array_index(int.widen(val.to_uint32(number)))
+                w.convert = coerce_start(w.fields[2], false)
+                w.phase = LengthNumber
+                return Ok(Continue)
+            }
+            if !float.eq(val.unbox_f64(w.result), number) {
+                return Err_range(mut vm, "Invalid array length")
+            }
+            w.fields[2] = w.result
+            w.phase = InstallDescriptors
+            install_descriptor(mut vm, mut w)
         },
         DescriptorResize => {
             let Some(mut resize) = w.resize else {

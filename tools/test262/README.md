@@ -27,7 +27,7 @@ limits still apply. Code Mode and the compute export have no prelude input.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 24,885
+859 source-limit cases and 66 execution-limit cases. The floor is 24,897
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -289,4 +289,9 @@ and 456 execution limits.
 Installing Array.prototype.values as the arguments object's own iterator
 cleared 72 async generator delegation cases. The floor rose to 24,885
 with no lost passes. The full run had 5,278 semantic or setup failures,
+118 source limits and 456 execution limits.
+
+Running both observable conversions of an array length descriptor raised
+the floor to 24,897. Twelve more newly admitted cases passed, bringing
+that group to 1,240. The full run had 5,266 semantic or setup failures,
 118 source limits and 456 execution limits.

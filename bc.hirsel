@@ -220,6 +220,12 @@ pkg const OP_TO_NUMERIC: u32 = 101u32 // ToNumeric keeps BigInt, unlike unary pl
 
 pkg const OP_UNIT: u32 = 102u32 // ABC: r[a] = one of the numeric type of r[b].
 
+pkg const OP_CLASS_LINK: u32 = 103u32 // Link a class constructor and its prototype.
+
+pkg const OP_CLASS_GETTER: u32 = 104u32
+
+pkg const OP_CLASS_SETTER: u32 = 105u32
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

@@ -2469,8 +2469,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         emit_set_prop_name(mut c, dst, string.from("__super__"), sup_r, sp)?
         free_to(mut c, sup_r)
     }
-    emit_set_prop_name(mut c, dst, string.from("prototype"), proto_r, sp)?
-    emit_set_prop_name(mut c, proto_r, string.from("constructor"), dst, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_LINK, dst, proto_r, 0), sp)
     // Install methods and evaluate computed names once, in source order.
     // Constructors capture the resulting keys, not their expressions.
     let tmp_r = alloc_reg(mut c, sp)?
@@ -2493,10 +2492,10 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                 }
                 match pkind {
                     PGet => {
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, target, kr, tmp_r), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_GETTER, target, kr, tmp_r), sp)
                     },
                     PSet => {
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, target, kr, tmp_r), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_SETTER, target, kr, tmp_r), sp)
                     },
                     _ => {
                         let op = if let KPriv(_) = k {

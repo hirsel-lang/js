@@ -1240,6 +1240,11 @@ fn write_prop(
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         let props = vm.h.closures[int.widen(cid)].static_obj
+        if key == vm.key_prototype
+            && props != heap.NO_HANDLE
+            && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key)) {
+            return Err_type(mut vm, "Cannot assign to class prototype")
+        }
         if (key == vm.key_length || key == vm.key_name)
             && (
                 props == heap.NO_HANDLE
@@ -2491,6 +2496,24 @@ fn exec_op(
             vm.regs[base + a] = value
             Ok(None)
         },
+        103u32 => {
+            let ctor = vm.regs[base + a]
+            let proto = vm.regs[base + bc.dec_b(ins)]
+            let id = val.unbox_handle(proto)
+            let props = member_object(mut vm, ctor)?
+            let key = intern_or_throw(mut vm, "constructor")?
+            if let Error(take e) = heap.obj_def_data(mut vm.h, id, key, ctor, false, true, true) {
+                return Err_range(mut vm, take e)
+            }
+            if let Error(
+                take e,
+            ) = heap.obj_def_data(mut vm.h, props, vm.key_prototype, proto, false, false, false) {
+                return Err_range(mut vm, take e)
+            }
+            heap.gc_shade_obj(mut vm.h, id)
+            vm.h.closures[int.widen(val.unbox_handle(ctor))].class_proto = id
+            Ok(None)
+        },
         95u32 => {
             let parent = vm.regs[base + bc.dec_b(ins)]
             if parent == val.NULL {
@@ -2832,6 +2855,21 @@ fn exec_op(
         },
         52u32 => exec_def_accessor(mut vm, false, p_idx, base, a, ins),
         53u32 => exec_def_accessor(mut vm, true, p_idx, base, a, ins),
+        104u32 | 105u32 => {
+            // Class computed keys already passed through OP_TO_KEY.
+            let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            let target = vm.regs[base + a]
+            let method = vm.regs[base + bc.dec_c(ins)]
+            define_accessor(
+                mut vm,
+                target,
+                key,
+                bc.dec_op(ins) == bc.OP_CLASS_SETTER,
+                method,
+                false,
+            )?
+            Ok(None)
+        },
         92u32 => {
             let raw = vm.regs[base + bc.dec_b(ins)]
             let parent = vm.regs[base + bc.dec_c(ins)]
@@ -4608,7 +4646,7 @@ fn exec_def_accessor(
         return Ok(None)
     }
     let key = to_prop_key(mut vm, kv)?
-    define_accessor(mut vm, target, key, is_setter, fn_v)?
+    define_accessor(mut vm, target, key, is_setter, fn_v, true)?
     Ok(None)
 }
 
@@ -4727,6 +4765,7 @@ fn define_accessor(
     key: u32,
     is_setter: bool,
     fn_v: u64,
+    enumerable: bool,
 ) -> Result[(), u64] {
     if key == vm.key_prototype && val.is_kind(target, val.KIND_CLOSURE) {
         return Err_type(mut vm, "cannot redefine class prototype")
@@ -4741,7 +4780,7 @@ fn define_accessor(
     let public = !heap.private_key(vm.h, key)
     if let Error(
         take e,
-    ) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public, public) {
+    ) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public && enumerable, public) {
         return Err_range(mut vm, take e)
     }
     Ok(())

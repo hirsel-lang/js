@@ -399,11 +399,11 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
             Ok(Complete(val.TRUE))
         },
         DefineGetter => {
-            define_accessor(mut vm, target, key, false, work.value)?
+            define_accessor(mut vm, target, key, false, work.value, true)?
             Ok(Complete(val.UNDEFINED))
         },
         DefineSetter => {
-            define_accessor(mut vm, target, key, true, work.value)?
+            define_accessor(mut vm, target, key, true, work.value, true)?
             Ok(Complete(val.UNDEFINED))
         },
         DefineMethod(op) => {

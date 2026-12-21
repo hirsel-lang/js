@@ -3193,6 +3193,25 @@ fn exec_op(
                 Error(take e) => return Err_range(mut vm, take e),
             }
             vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ARGUMENTS
+            // CreateUnmappedArgumentsObject installs the intrinsic Array
+            // values method, independent of user changes to Array.prototype.
+            let values_key = intern_or_throw(mut vm, "values")?
+            let Some(Fixed(values)) = intrinsic(vm, CLS_ARR, heap.key_from_str(values_key)) else {
+                return Err_type(mut vm, "Missing array values intrinsic")
+            }
+            if let Error(
+                take e,
+            ) = heap.obj_def_data(
+                mut vm.h,
+                oid,
+                heap.key_from_sym(heap.SYM_ITERATOR),
+                values,
+                false,
+                true,
+                true,
+            ) {
+                return Err_range(mut vm, take e)
+            }
             let length = intern_or_throw(mut vm, string.from("length"))?
             if let Error(
                 take e,

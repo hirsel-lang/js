@@ -59,6 +59,7 @@ type FnCompiler: send {
     next_reg: u32,
     max_regs: u32,
     loops: List[LoopCtx],
+    binding_iters: List[(u32, u32)],
     finalizers: List[FinallyCtx],
     field_initializer: bool,
     derived_constructor: bool,
@@ -105,6 +106,7 @@ fn new_fn_comp(
         next_reg: 0u32,
         max_regs: 0u32,
         loops: list.new(),
+        binding_iters: list.new(),
         finalizers: list.new(),
         field_initializer,
         derived_constructor,
@@ -1329,6 +1331,15 @@ fn emit_transfer(
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     let idx = cur_idx(c)
+    if let ReturnValue = transfer {
+        // A generator return can interrupt a suspended binding initializer.
+        let mut pending = list.len(c.stack[idx].binding_iters)
+        while pending > 0 {
+            pending -= 1
+            let (iter, scratch) = c.stack[idx].binding_iters[pending]
+            let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, scratch, iter, 0u32), sp)
+        }
+    }
     let target = match transfer {
         BreakTo(i) => i + 1,
         ContinueTo(i) => i + 1,
@@ -1658,6 +1669,22 @@ fn compile_for_of_labeled(
     let body_end = cur_pc(c)
     let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
     patch_jmp_to(mut c, j_back, start_pc)
+
+    emit_close_handler(mut c, iter_r, val_r, [(body_start, body_end)], sp)
+    pop_loop_patch_breaks(mut c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, val_r, iter_r, 0u32), sp)
+    patch_jmp(mut c, j_done)
+    end_scope(mut c, sp)
+    Ok(())
+}
+
+fn emit_close_handler(
+    mut c: Compiler,
+    iter_r: u32,
+    val_r: u32,
+    ranges: List[(u32, u32)],
+    sp: val.Span,
+) {
     // Close only after an abrupt binding or body completion. IteratorStep
     // itself is outside this handler. A close error cannot replace a throw.
     let original = val_r + 1u32
@@ -1669,28 +1696,31 @@ fn compile_for_of_labeled(
     let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, val_r, 0u32, 0u32), sp)
     let _ = emit(mut c, bc.enc_abc(bc.OP_THROW, original, 0u32, 0u32), sp)
     let idx = cur_idx(c)
-    for (
-        start,
-        end,
-        handler,
-        reg,
-    ) in [(body_start, body_end, on_throw, original), (close, after_close, after_close, val_r)] {
+    for (start, end) in ranges {
+        if start == end {
+            continue
+        }
         list.push(
             mut c.stack[idx].handlers,
             bc.TryHandler(
                 try_start: start,
                 try_end: end,
-                catch_pc: handler,
+                catch_pc: on_throw,
                 finally_pc: 0xffffffffu32,
-                exc_reg: reg,
+                exc_reg: original,
             ),
         )
     }
-    pop_loop_patch_breaks(mut c)
-    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, val_r, iter_r, 0u32), sp)
-    patch_jmp(mut c, j_done)
-    end_scope(mut c, sp)
-    Ok(())
+    list.push(
+        mut c.stack[idx].handlers,
+        bc.TryHandler(
+            try_start: close,
+            try_end: after_close,
+            catch_pc: after_close,
+            finally_pc: 0xffffffffu32,
+            exc_reg: val_r,
+        ),
+    )
 }
 
 fn compile_for_in_labeled(
@@ -1815,6 +1845,34 @@ fn compile_initializer(
     Ok(())
 }
 
+// Assignment targets are references before the iterator advances or a
+// property getter runs. PutValue is delayed until after the default.
+fn pattern_ref(
+    mut c: Compiler,
+    pid: u32,
+    sp: val.Span,
+) -> Result[Option[AssignmentRef], val.Diagnostic] {
+    if let PExpr(expr) = c.tree.pats[int.widen(pid)].kind {
+        return Ok(Some(assignment_ref(mut c, expr, None, sp)?))
+    }
+    Ok(None)
+}
+
+fn put_pattern(
+    mut c: Compiler,
+    take reference: Option[AssignmentRef],
+    pid: u32,
+    value: u32,
+    is_const: bool,
+    is_decl: bool,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    if let Some(take target) = take reference {
+        return store_ref(mut c, target, value, sp)
+    }
+    bind_pattern(mut c, pid, value, is_const, is_decl)
+}
+
 fn bind_pattern(
     mut c: Compiler,
     pid: u32,
@@ -1844,26 +1902,40 @@ fn bind_pattern(
             let iter = alloc_reg(mut c, sp)?
             let pair = alloc_regs(mut c, 2u32, sp)?
             let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter, src_reg, 2u32), sp)
+            let idx = cur_idx(c)
+            let mut start = cur_pc(c)
+            let mut ranges: List[(u32, u32)] = list.new()
+            let bytes_needed = (list.len(elems) + 2) * bytes[(u32, u32)]
+            val.compile_charge(mut c.meter, 1, bytes_needed)
+            list.push(mut c.stack[idx].binding_iters, (iter, pair))
             for el in elems {
                 match el {
                     PatHole => {
+                        list.push(mut ranges, (start, cur_pc(c)))
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 1u32), sp)
+                        start = cur_pc(c)
                     },
                     PatElemRest(sub) => {
+                        let target = pattern_ref(mut c, sub, sp)?
                         let r = alloc_reg(mut c, sp)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, r, 0u32, 0u32), sp)
                         let top = cur_pc(c)
+                        list.push(mut ranges, (start, top))
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 0u32), sp)
+                        start = cur_pc(c)
                         let done = emit_jmp(mut c, bc.OP_JMP_TRUE, pair + 1u32, sp)
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, r, pair, 0u32), sp)
                         let again = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                         patch_jmp_to(mut c, again, top)
                         patch_jmp(mut c, done)
-                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                        put_pattern(mut c, take target, sub, r, is_const, is_decl, sp)?
                     },
                     PatItem(sub, def_opt) => {
+                        let target = pattern_ref(mut c, sub, sp)?
                         let r = alloc_reg(mut c, sp)?
+                        list.push(mut ranges, (start, cur_pc(c)))
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 0u32), sp)
+                        start = cur_pc(c)
                         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
                         let done = emit_jmp(mut c, bc.OP_JMP_TRUE, pair + 1u32, sp)
                         let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, r, pair, 0u32), sp)
@@ -1877,10 +1949,16 @@ fn bind_pattern(
                             compile_initializer(mut c, sub, def_e, r)?
                             patch_jmp(mut c, j)
                         }
-                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                        put_pattern(mut c, take target, sub, r, is_const, is_decl, sp)?
                     },
                 }
             }
+            let _ = list.pop(mut c.stack[idx].binding_iters)
+            list.push(mut ranges, (start, cur_pc(c)))
+            let normal = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+            emit_close_handler(mut c, iter, pair, ranges, sp)
+            val.compile_refund(mut c.meter, bytes_needed)
+            patch_jmp(mut c, normal)
             let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, pair, iter, 0u32), sp)
             Ok(())
         },
@@ -1902,6 +1980,7 @@ fn bind_pattern(
                             let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0u32), sp)
                         }
                         list.push(mut seen_keys, kr)
+                        let target = pattern_ref(mut c, sub, sp)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, r, src_reg, kr), sp)
                         if let Some(def_e) = def_opt {
                             let u_r = alloc_reg(mut c, sp)?
@@ -1912,9 +1991,10 @@ fn bind_pattern(
                             compile_initializer(mut c, sub, def_e, r)?
                             patch_jmp(mut c, j)
                         }
-                        bind_pattern(mut c, sub, r, is_const, is_decl)?
+                        put_pattern(mut c, take target, sub, r, is_const, is_decl, sp)?
                     },
                     PatRest(sub) => {
+                        let target = pattern_ref(mut c, sub, sp)?
                         let arr_r = alloc_reg(mut c, sp)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, arr_r, 0u32, 0u32), sp)
                         for kr in seen_keys {
@@ -1922,7 +2002,7 @@ fn bind_pattern(
                         }
                         let rest_r = alloc_reg(mut c, sp)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_OBJ_REST, rest_r, src_reg, arr_r), sp)
-                        bind_pattern(mut c, sub, rest_r, is_const, is_decl)?
+                        put_pattern(mut c, take target, sub, rest_r, is_const, is_decl, sp)?
                     },
                 }
             }

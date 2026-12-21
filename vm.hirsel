@@ -3604,6 +3604,8 @@ fn dispatch_call(
                     || bid == B_ARR_FILL
                     || bid == B_ARR_REVERSE
                     || bid == B_ARR_JOIN
+                    || bid == B_ARR_SORT
+                    || bid == B_ARR_FLAT
             )
                 && !val.is_kind(target, val.KIND_ARR) {
                 let mut work = start_array_work(mut vm, bid, target, args)?

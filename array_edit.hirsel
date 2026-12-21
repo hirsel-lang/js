@@ -471,6 +471,18 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
     Ok(Continue)
 }
 
+// HasProperty precedes Get. Missing elements remain distinct from undefined.
+fn sparse_read(mut vm: Vm, receiver: u64, index: u64) -> Result[PropertyRead, u64] {
+    let key = intern_or_throw(mut vm, "\(index)")?
+    if val.is_kind(receiver, val.KIND_OBJ)
+        && option.is_none(heap.obj_find(vm.h, val.unbox_handle(receiver), key))
+        && !inherited_array_key(vm, val.unbox_handle(receiver), key)
+        && !has_own_key(vm, receiver, key) {
+        return Ok(Value(val.HOLE))
+    }
+    read_prop(mut vm, receiver, key)
+}
+
 // Splice copies holes into the removed array, then shifts the suffix
 // towards the cut when shrinking and backwards when growing.
 fn splice_read(
@@ -479,16 +491,8 @@ fn splice_read(
     index: u64,
     next: ArrayPhase,
 ) -> Result[CallbackNext, u64] {
-    let key = intern_or_throw(mut vm, "\(index)")?
     w.phase = next
-    if val.is_kind(w.recv, val.KIND_OBJ)
-        && option.is_none(heap.obj_find(vm.h, val.unbox_handle(w.recv), key))
-        && !inherited_array_key(vm, val.unbox_handle(w.recv), key)
-        && !has_own_key(vm, w.recv, key) {
-        w.current = val.HOLE
-        return Ok(Continue)
-    }
-    match read_prop(mut vm, w.recv, key)? {
+    match sparse_read(mut vm, w.recv, index)? {
         Getter(g) => Ok(Invoke(g, w.recv, list.new())),
         Value(v) => {
             w.current = v

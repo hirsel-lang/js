@@ -6,6 +6,7 @@ pkg type SortWork: send {
     callback: u64,
     to_sorted: bool,
     size: u64,
+    write_index: u64,
     input: List[u64],
     output: List[u64],
     width: u64,
@@ -25,6 +26,10 @@ pkg fn start_sort_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         return Err_type(mut vm, string.from("sort comparator is not a function"))
     }
     let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+    sort_width(mut vm, bid, recv, callback, size)
+}
+
+fn sort_width(mut vm: Vm, bid: u32, recv: u64, callback: u64, size: u64) -> Result[SortWork, u64] {
     let reserved = size
         * (
             if size > 1 {
@@ -42,6 +47,7 @@ pkg fn start_sort_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Resu
         callback: callback,
         to_sorted: bid == B_ARR_TO_SORTED,
         size: size,
+        write_index: 0,
         input: list.new(),
         output: list.new(),
         width: 1,
@@ -70,7 +76,16 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     let aid: u64 = int.widen(val.unbox_handle(work.recv))
     if list.len(work.input) < work.size {
         let i = list.len(work.input)
-        let item = array_property(vm, aid, i)
+        let item = if let Some(v) = reply {
+            v
+        } else if val.is_kind(work.recv, val.KIND_ARR) {
+            array_property(vm, aid, i)
+        } else {
+            match sparse_read(mut vm, work.recv, i)? {
+                Value(v) => v,
+                Getter(g) => return Ok(Invoke(g, work.recv, list.new())),
+            }
+        }
         list.push(
             mut work.input,
             if work.to_sorted {
@@ -82,6 +97,21 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         return Ok(Continue)
     }
     if work.width >= work.size {
+        if !val.is_kind(work.recv, val.KIND_ARR) {
+            if work.write_index == work.size {
+                return Ok(Complete(work.recv))
+            }
+            let i = work.write_index
+            let key = intern_or_throw(mut vm, "\(i)")?
+            work.write_index += 1
+            if work.input[i] != val.HOLE {
+                return generic_set(mut vm, work.recv, key, work.input[i])
+            }
+            if !delete_property(mut vm, work.recv, key) {
+                return Err_type(mut vm, "cannot delete sorted tail")
+            }
+            return Ok(Continue)
+        }
         let sorted = replace(mut work.input, list.new())
         if work.to_sorted {
             let moved = work.size * bytes[u64]

@@ -116,6 +116,7 @@ pkg type CallbackNext: send =
     | SearchArray(BulkArrayWork)
     | SortCopy(SortWork)
     | JoinLike(JoinWork)
+    | FlatLike(FlatWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP
@@ -140,7 +141,9 @@ fn reverse_walk(bid: u32) -> bool {
 }
 
 fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Result[ArrayWork, u64] {
-    if bid == B_ARR_TO_SORTED && arg_or(args, 0) != val.UNDEFINED && !is_callable(args[0]) {
+    if (bid == B_ARR_TO_SORTED || bid == B_ARR_SORT)
+        && arg_or(args, 0) != val.UNDEFINED
+        && !is_callable(args[0]) {
         return Err_type(mut vm, "sort comparator is not a function")
     }
     if nullish(target) {
@@ -203,6 +206,15 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
     }
     if work.bid == B_ARR_JOIN {
         return Ok(JoinLike(start_join_width(mut vm, work.recv, work.callback, work.size)?))
+    }
+    if work.bid == B_ARR_SORT {
+        if work.size < 2 {
+            return Ok(Complete(work.recv))
+        }
+        return Ok(SortCopy(sort_width(mut vm, work.bid, work.recv, work.callback, work.size)?))
+    }
+    if work.bid == B_ARR_FLAT {
+        return Ok(FlatLike(start_flat_work(work.recv, work.callback, work.size)))
     }
     if work.bid == B_ARR_REVERSE {
         work.phase = ReverseRead
@@ -747,7 +759,8 @@ fn prepare_callback_op(
         return Ok(Join(start_join_work(mut vm, recv, args)?))
     }
     if bid == B_ARR_FLAT {
-        return Ok(Flat(start_flat_work(recv, args)))
+        let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+        return Ok(Flat(start_flat_work(recv, arg_or(args, 0), size)))
     }
     if bid == B_ARR_CTOR {
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
@@ -1212,6 +1225,11 @@ fn launch_call(
         SearchArray(take search) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
             work.op = BulkArray(take search)
+            list.push(mut vm.callback_work, take work)
+        },
+        FlatLike(take flat) => {
+            vm.h.heap_bytes -= callback_reservation(work.op)
+            work.op = Flat(take flat)
             list.push(mut vm.callback_work, take work)
         },
         JoinLike(take join) => {

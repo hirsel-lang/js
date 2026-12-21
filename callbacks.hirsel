@@ -6,6 +6,8 @@ type ArrayPhase: send =
     | ConvertFromIndex
     | ArrayRead
     | ElementReply
+    | ApplyItem
+    | ApplyResult
     | CallbackReply
 
 pkg type ArrayWork: send {
@@ -161,6 +163,11 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
 }
 
 fn array_visit(vm: Vm, mut work: ArrayWork, item: u64) -> CallbackNext {
+    if work.bid == B_FN_APPLY {
+        work.current = item
+        work.phase = ApplyItem
+        return Continue
+    }
     if is_array_search(work.bid) {
         if work.bid == B_ARR_INCLUDES {
             if same_value_zero(vm, item, work.callback) {
@@ -251,6 +258,14 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             return Ok(Continue)
         },
         ElementReply => return Ok(array_visit(vm, mut work, option.unwrap(reply))),
+        ApplyItem => {
+            charge_out(mut vm, mut work, 1)?
+            list.push(mut work.out, work.current)
+            work.index += 1
+            work.phase = ArrayRead
+            return Ok(Continue)
+        },
+        ApplyResult => return Ok(Complete(option.unwrap(reply))),
         CallbackReply => {
             work.phase = ArrayRead
         },
@@ -322,6 +337,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
         let i = work.index
         let recv = work.recv
         let visit_missing = bid == B_ARR_FIND
+            || bid == B_FN_APPLY
             || bid == B_ARR_INCLUDES
             || bid == B_ARR_FIND_INDEX
             || bid == B_ARR_FIND_LAST
@@ -363,6 +379,10 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
                 return Ok(Continue)
             },
         }
+    }
+    if bid == B_FN_APPLY {
+        work.phase = ApplyResult
+        return Ok(Invoke(work.callback, work.this_arg, replace(mut work.out, list.new())))
     }
     if bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP {
         let out = replace(mut work.out, list.new())

@@ -228,8 +228,16 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     for (name, bid) in [("next", B_GEN_NEXT), ("return", B_GEN_RETURN), ("throw", B_GEN_THROW)] {
         def_method(mut vm, CLS_GEN, string.from(name), bid)?
     }
+    // Expose the same unbound methods on Function.prototype. The namespace
+    // itself is deliberately not callable: cells cannot compile source text.
+    let functions = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
+    let methods = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
+    def_global(mut vm, "Function", val.box_obj(val.KIND_OBJ, functions))?
+    def_obj_prop(mut vm, functions, "prototype", val.box_obj(val.KIND_OBJ, methods))?
     for (name, bid) in [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)] {
-        def_method(mut vm, CLS_CALLABLE, string.from(name), bid)?
+        let method = mk_native(mut vm, bid, name)?
+        def_intrinsic(mut vm, CLS_CALLABLE, name, Fixed(method))?
+        def_obj_prop(mut vm, methods, name, method)?
     }
     for (
         name,

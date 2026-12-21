@@ -161,9 +161,6 @@ pkg fn collect_start(gid: u32, take then: CollectThen) -> CollectWork {
 
 /// The native argument that a builtin materializes as an iterable, if any.
 pkg fn iterable_slot(bid: u32) -> Option[u64] {
-    if bid == B_FN_APPLY {
-        return Some(1)
-    }
     if bid == B_OBJ_FROM_ENTRIES
         || bid == B_OBJ_GROUP_BY
         || bid == B_MAP_GROUP_BY

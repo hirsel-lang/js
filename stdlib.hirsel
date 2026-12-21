@@ -868,17 +868,8 @@ pkg fn invoke_native(
     }
 }
 
-fn forward_call(mut vm: Vm, bid: u32, args: List[u64]) -> Result[(u64, List[u64]), u64] {
+fn forward_call(mut vm: Vm, args: List[u64]) -> Result[(u64, List[u64]), u64] {
     let receiver = arg_or(args, 0)
-    if bid == B_FN_APPLY {
-        let source = arg_or(args, 1)
-        let rest: List[u64] = if source == val.UNDEFINED || source == val.NULL {
-            list.new()
-        } else {
-            collect_iterable(mut vm, source)?
-        }
-        return Ok((receiver, take rest))
-    }
     let size = list.len(args)
     admit_bulk(mut vm, size)?
     let rest: List[u64] = if size > 1 {
@@ -912,6 +903,9 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
                 vm.h.objs[int.widen(closure.static_obj)].shape,
                 key,
             ))
+    }
+    if val.is_kind(receiver, val.KIND_BOUND) {
+        return key == vm.key_name || key == vm.key_length
     }
     if val.is_kind(receiver, val.KIND_NATIVE) {
         return key == vm.key_name
@@ -2614,6 +2608,9 @@ fn invoke_builtin(
         }
     }
     if bid == B_FN_BIND {
+        if !is_callable(recv) {
+            return Err_type(mut vm, string.from("bind requires a callable receiver"))
+        }
         return {
             let tv = arg_or(args, 0u64)
             admit_bulk(mut vm, list.len(args))?
@@ -2623,7 +2620,18 @@ fn invoke_builtin(
                 list.push(mut rest, args[i]);
                 i += 1u64
             }
-            let bid_h = match heap.alloc_bound(mut vm.h, recv, tv, take rest) {
+            let id: u64 = int.widen(val.unbox_handle(recv))
+            let (arity, take target_name) = if val.is_kind(recv, val.KIND_BOUND) {
+                (vm.h.bounds[id].arity, to_string_native(mut vm, vm.h.bounds[id].name)?)
+            } else if val.is_kind(recv, val.KIND_CLOSURE) {
+                let proto = vm.h.closures[id].proto_idx
+                (int.widen(vm.prog.protos[int.widen(proto)].arity), clone(vm.h.closures[id].name))
+            } else {
+                (0u64, clone(vm.h.natives[id].name))
+            }
+            let remaining = arity - order.min(arity, list.len(rest))
+            let name = alloc_str_val(mut vm, "bound \(target_name)")?
+            let bid_h = match heap.alloc_bound(mut vm.h, recv, name, remaining, tv, take rest) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }

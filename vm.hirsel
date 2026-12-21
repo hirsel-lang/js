@@ -701,6 +701,11 @@ fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
     true
 }
 
+fn restricted_function_key(vm: Vm, key: u32) -> bool {
+    str_js.existing(vm.h.strs, string.as_bytes("caller")) == Some(key)
+        || str_js.existing(vm.h.strs, string.as_bytes("arguments")) == Some(key)
+}
+
 fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot read properties of null or undefined"))
@@ -726,6 +731,18 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
+    }
+    if val.is_kind(target, val.KIND_BOUND) {
+        let id: u64 = int.widen(val.unbox_handle(target))
+        if key == vm.key_name {
+            return Ok(Value(vm.h.bounds[id].name))
+        }
+        if key == vm.key_length {
+            return Ok(Value(array_index(vm.h.bounds[id].arity)))
+        }
+        if restricted_function_key(vm, key) {
+            return Err_type(mut vm, string.from("restricted function property"))
+        }
     }
     if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
@@ -798,6 +815,10 @@ fn write_prop(
 ) -> Result[(), u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
+    }
+    if val.is_kind(target, val.KIND_BOUND)
+        && (restricted_function_key(vm, key) || key == vm.key_name || key == vm.key_length) {
+        return Err_type(mut vm, string.from("restricted function property"))
     }
     if val.is_kind(target, val.KIND_OBJ) {
         let oid = val.unbox_handle(target)
@@ -2195,7 +2216,11 @@ fn exec_op(
         },
         41u32 => {
             let lhs = vm.regs[base + bc.dec_b(ins)]
-            let rhs = vm.regs[base + bc.dec_c(ins)]
+            let mut rhs = vm.regs[base + bc.dec_c(ins)]
+            while val.is_kind(rhs, val.KIND_BOUND) {
+                take_work(mut vm, 1)?
+                rhs = vm.h.bounds[int.widen(val.unbox_handle(rhs))].target
+            }
             vm.regs[base + a] = val.box_bool(check_instanceof(vm, lhs, rhs))
             Ok(None)
         },
@@ -3060,8 +3085,23 @@ fn dispatch_call(
             }
         }
         match receiver {
-            Some((bid, target)) if bid == B_FN_CALL || bid == B_FN_APPLY => {
-                let (this_arg, forwarded) = forward_call(mut vm, bid, args)?
+            Some((bid, target)) if bid == B_FN_APPLY => {
+                if !is_callable(target) {
+                    return Err_type(mut vm, string.from("apply requires a callable receiver"))
+                }
+                let source = arg_or(args, 1)
+                let receiver = arg_or(args, 0)
+                if nullish(source) {
+                    return dispatch_call(mut vm, target, receiver, list.new(), false, ret_reg)
+                }
+                if !iter_object(source) {
+                    return Err_type(mut vm, string.from("apply expects an array-like object"))
+                }
+                let work = start_array_work(mut vm, bid, source, [target, receiver])?
+                return queue_callback_op(mut vm, Array(take work), ret_reg)
+            },
+            Some((bid, target)) if bid == B_FN_CALL => {
+                let (this_arg, forwarded) = forward_call(mut vm, args)?
                 return dispatch_call(mut vm, target, this_arg, take forwarded, false, ret_reg)
             },
             Some((bid, target)) if uses_callback_work(bid, target, args) => {

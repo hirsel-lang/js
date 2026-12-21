@@ -149,6 +149,8 @@ pkg type JsBound: send {
     alive: bool,
     mark: bool,
     target: u64,
+    name: u64,
+    arity: u64,
     bound_this: u64,
     bound_args: List[u64]
 }
@@ -582,7 +584,7 @@ const NATIVE_BYTES: u64 = 48
 
 const CLOSURE_BYTES: u64 = 64
 
-const BOUND_BYTES: u64 = 48
+const BOUND_BYTES: u64 = 64
 
 const COLLECTION_BYTES: u64 = 64
 
@@ -610,6 +612,8 @@ pkg fn seal(mut h: JsHeap) {
 pkg fn alloc_bound(
     mut h: JsHeap,
     target: u64,
+    name: u64,
+    arity: u64,
     bound_this: u64,
     take args: List[u64],
 ) -> Result[u32, String] {
@@ -618,6 +622,8 @@ pkg fn alloc_bound(
         alive: true,
         mark: gc_new_mark(h),
         target: target,
+        name: name,
+        arity: arity,
         bound_this: bound_this,
         bound_args: take args,
     )
@@ -1518,7 +1524,7 @@ fn gc_child_count(h: JsHeap, kind: u8, id: u64) -> u64 {
     if kind == val.KIND_CLOSURE {
         4 + list.len(h.closures[id].upvals)
     } else if kind == val.KIND_BOUND {
-        2 + list.len(h.bounds[id].bound_args)
+        3 + list.len(h.bounds[id].bound_args)
     } else if kind == val.KIND_GEN {
         4 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
     } else {
@@ -1542,7 +1548,8 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
         return match at {
             0 => entry.target,
             1 => entry.bound_this,
-            _ => entry.bound_args[at - 2],
+            2 => entry.name,
+            _ => entry.bound_args[at - 3],
         }
     }
     if kind == val.KIND_GEN {
@@ -1903,6 +1910,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 alive: false,
                 mark: bit,
                 target: val.UNDEFINED,
+                name: val.UNDEFINED,
+                arity: 0,
                 bound_this: val.UNDEFINED,
                 bound_args: list.new(),
             )

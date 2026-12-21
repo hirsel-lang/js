@@ -3477,6 +3477,10 @@ fn dispatch_call(
                 let op = promise_iter(bid, target, arg_or(args, 0), ret_reg)
                 return queue_callback_op(mut vm, take op, ret_reg)
             }
+            if bid >= B_SET_UNION && bid <= B_SET_DIFF {
+                let op = start_set_operation(mut vm, bid, target, arg_or(args, 0), ret_reg)?
+                return queue_callback_op(mut vm, take op, ret_reg)
+            }
             if bid >= B_PROM_ALL && bid <= B_PROM_ANY {
                 let op = promise_iter(bid, target, arg_or(args, 0), ret_reg)
                 return queue_callback_op(mut vm, take op, ret_reg)

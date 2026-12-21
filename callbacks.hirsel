@@ -70,6 +70,7 @@ pkg type CallbackOp: send =
     | InvokeThen(ThenWork)
     | Finally(FinallyWork)
     | Entries(EntriesWork)
+    | SetOperation(SetOperationWork)
     | Spread(SpreadWork)
     | ErrorText(ErrorTextWork)
     | ToKey(CoerceWork)
@@ -625,7 +626,7 @@ fn prepare_callback_op(
         )))
     }
     if uses_entries_work(bid) {
-        return Ok(Entries(start_entries_work(mut vm, bid, recv, args)?))
+        return Ok(Entries(start_entries_work(mut vm, bid, args)?))
     }
     if bid == B_PROM_CTOR {
         return Ok(Settle(start_promise_executor(mut vm, args)?))
@@ -740,6 +741,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         InvokeThen(mut work) => then_step(mut vm, mut work, reply),
         Finally(mut work) => finally_step(mut vm, mut work, reply),
         Entries(mut work) => entries_next(mut vm, mut work, reply),
+        SetOperation(mut work) => set_operation_step(mut vm, mut work, reply),
         Spread(mut work) => spread_step(mut vm, mut work, reply),
         ErrorText(mut work) => error_text_step(mut vm, mut work, reply),
         ToKey(mut work) => coerce_step(mut vm, mut work, reply),
@@ -780,6 +782,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         InvokeThen(_) => 0,
         Finally(_) => 0,
         Entries(w) => w.reserved,
+        SetOperation(_) => 0,
         Spread(_) => 0,
         ErrorText(_) => 0,
         ToKey(_) => 0,
@@ -1024,6 +1027,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.rejected)
         },
         Entries(w) => entries_roots(w, mut roots),
+        SetOperation(w) => set_operation_roots(w, mut roots),
         Spread(w) => {
             heap.root(mut roots, w.target)
             heap.root(mut roots, w.source)

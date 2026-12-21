@@ -18,8 +18,6 @@ pkg type EntriesWork: send {
     // The conversion of an object key to a property key, which can run guest code.
     convert: CoerceWork,
     callback: u64,
-    // The Set a Set operation tests membership in, or UNDEFINED.
-    other: u64,
     out: u64,
     phase: EntryPhase,
     reserved: u64
@@ -30,59 +28,22 @@ pkg fn uses_entries_work(bid: u32) -> bool {
         || bid == B_MAP_CTOR
         || bid == B_OBJ_GROUP_BY
         || bid == B_MAP_GROUP_BY
-        || puts_set_items(bid)
-}
-
-fn puts_set_items(bid: u32) -> bool {
-    bid == B_SET_CTOR || bid == B_SET_UNION || bid == B_SET_INTERSECT || bid == B_SET_DIFF
-}
-
-fn set_keys(vm: Vm, sid: u64, mut out: List[u64]) {
-    for e in vm.h.sets[sid].entries {
-        if e.present {
-            list.push(mut out, e.key)
-        }
-    }
+        || bid == B_SET_CTOR
 }
 
 fn groups(bid: u32) -> bool {
     bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
 }
 
-pkg fn start_entries_work(
-    mut vm: Vm,
-    bid: u32,
-    recv: u64,
-    args: List[u64],
-) -> Result[EntriesWork, u64] {
+pkg fn start_entries_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[EntriesWork, u64] {
     let source = arg_or(args, 0)
     let callback = arg_or(args, 1)
     if groups(bid) && !is_callable(callback) {
         return Err_type(mut vm, string.from("groupBy callback is not a function"))
     }
-    let set_op = bid == B_SET_UNION || bid == B_SET_INTERSECT || bid == B_SET_DIFF
-    if set_op && (!val.is_kind(recv, val.KIND_SET) || !val.is_kind(source, val.KIND_SET)) {
-        return Err_type(mut vm, string.from("Set operation requires a Set"))
-    }
-    let items: List[u64] = if set_op {
-        let a: u64 = int.widen(val.unbox_handle(recv))
-        let b: u64 = int.widen(val.unbox_handle(source))
-        admit_bulk(
-            mut vm,
-            list.len(vm.h.sets[a].entries)
-                + if bid == B_SET_UNION {
-                    list.len(vm.h.sets[b].entries)
-                } else {
-                    0
-                },
-        )?
-        let mut keys: List[u64] = list.new()
-        set_keys(vm, a, mut keys)
-        if bid == B_SET_UNION {
-            set_keys(vm, b, mut keys)
-        }
-        take keys
-    } else if (bid == B_MAP_CTOR || bid == B_SET_CTOR)
+    let items: List[
+        u64,
+    ] = if (bid == B_MAP_CTOR || bid == B_SET_CTOR)
         && (source == val.UNDEFINED || source == val.NULL) {
         list.new()
     } else {
@@ -97,7 +58,7 @@ pkg fn start_entries_work(
             Ok(mid) => val.box_obj(val.KIND_MAP, mid),
             Error(take e) => return Err_range(mut vm, take e),
         }
-    } else if puts_set_items(bid) {
+    } else if bid == B_SET_CTOR {
         match heap.alloc_set(mut vm.h) {
             Ok(sid) => val.box_obj(val.KIND_SET, sid),
             Error(take e) => return Err_range(mut vm, take e),
@@ -116,11 +77,6 @@ pkg fn start_entries_work(
         value: val.UNDEFINED,
         convert: coerce_start(val.UNDEFINED, true),
         callback: callback,
-        other: if set_op {
-            source
-        } else {
-            val.UNDEFINED
-        },
         out: out,
         phase: EntryKey,
         reserved: reserved,
@@ -259,23 +215,8 @@ fn entries_step(
     if work.index >= list.len(work.items) {
         return Ok(Complete(work.out))
     }
-    if puts_set_items(work.bid) {
+    if work.bid == B_SET_CTOR {
         let item = work.items[work.index]
-        if work.bid == B_SET_INTERSECT || work.bid == B_SET_DIFF {
-            let held = match coll_find(
-                mut vm,
-                false,
-                int.widen(val.unbox_handle(work.other)),
-                item,
-            )? {
-                Some(_) => true,
-                None => false,
-            }
-            if (work.bid == B_SET_INTERSECT) != held {
-                work.index += 1
-                return Ok(Continue)
-            }
-        }
         coll_put(mut vm, false, int.widen(val.unbox_handle(work.out)), coll_key(item), val.TRUE)?
         work.index += 1
         return Ok(Continue)
@@ -297,7 +238,6 @@ pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.convert.value)
     heap.root(mut roots, work.convert.method)
     heap.root(mut roots, work.callback)
-    heap.root(mut roots, work.other)
     heap.root(mut roots, work.out)
 }
 
@@ -347,4 +287,242 @@ fn spread_store(mut vm: Vm, work: SpreadWork, key: u32, value: u64) -> Result[()
         return Err_range(mut vm, take e)
     }
     Ok(())
+}
+
+// GetSetRecord reads size, has and keys in order. The size comparison
+// selects the live receiver traversal or the iterator supplied by keys().
+type SetPhase: send =
+    ReadSetSize
+    | GotSetSize
+    | ConvertSetSize
+    | GotSetHas
+    | GotSetKeys
+    | CopySet
+    | ScanSet
+    | CheckSetHas
+    | OpenSetKeys
+    | StepSetKeys
+    | ApplySetKey
+
+type SetOperationWork: send {
+    bid: u32,
+    base: u64,
+    other: u64,
+    out: u64,
+    phase: SetPhase,
+    convert: CoerceWork,
+    size: f64,
+    has: u64,
+    keys: u64,
+    index: u64,
+    item: u64,
+    iter: IterWork,
+    scan: bool
+}
+
+fn start_set_operation(
+    mut vm: Vm,
+    bid: u32,
+    base: u64,
+    other: u64,
+    dst: u64,
+) -> Result[CallbackOp, u64] {
+    if !iter_object(other) {
+        return Err_type(mut vm, "expected a set-like object")
+    }
+    let id = match heap.alloc_set(mut vm.h) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    Ok(SetOperation(SetOperationWork(
+        bid: bid,
+        base: base,
+        other: other,
+        out: val.box_obj(val.KIND_SET, id),
+        phase: ReadSetSize,
+        convert: coerce_start(val.UNDEFINED, false),
+        size: 0.0,
+        has: val.UNDEFINED,
+        keys: val.UNDEFINED,
+        index: 0,
+        item: val.UNDEFINED,
+        iter: iterator_work(GetNext, other, dst, false),
+        scan: false,
+    )))
+}
+
+fn set_operation_roots(w: SetOperationWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, w.base)
+    heap.root(mut roots, w.other)
+    heap.root(mut roots, w.out)
+    heap.root(mut roots, w.convert.value)
+    heap.root(mut roots, w.convert.method)
+    heap.root(mut roots, w.has)
+    heap.root(mut roots, w.keys)
+    heap.root(mut roots, w.item)
+    heap.root(mut roots, w.iter.receiver)
+    heap.root(mut roots, w.iter.record)
+    heap.root(mut roots, w.iter.result)
+}
+
+fn set_read(
+    mut vm: Vm,
+    mut w: SetOperationWork,
+    name: String,
+    phase: SetPhase,
+) -> Result[CallbackNext, u64] {
+    let key = intern_or_throw(mut vm, clone(name))?
+    w.phase = phase
+    match read_prop(mut vm, w.other, key)? {
+        Getter(g) => Ok(Invoke(g, w.other, list.new())),
+        Value(v) => {
+            w.item = v
+            Ok(Continue)
+        },
+    }
+}
+
+fn set_operation_step(
+    mut vm: Vm,
+    mut w: SetOperationWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
+    let base: u64 = int.widen(val.unbox_handle(w.base))
+    let out: u64 = int.widen(val.unbox_handle(w.out))
+    let value = match reply {
+        Some(v) => v,
+        None => w.item
+    }
+    match w.phase {
+        ReadSetSize => set_read(mut vm, mut w, "size", GotSetSize),
+        GotSetSize => {
+            w.convert = coerce_start(value, false)
+            w.phase = ConvertSetSize
+            Ok(Continue)
+        },
+        ConvertSetSize => {
+            let size = match coerce_step(mut vm, mut w.convert, reply)? {
+                Complete(v) => to_number(mut vm, v)?,
+                take pending => return Ok(take pending),
+            }
+            if std.float.is_nan(size) {
+                return Err_type(mut vm, "invalid set-like size")
+            }
+            w.size = float.trunc(size)
+            if float.lt(w.size, 0.0) {
+                return Err_range(mut vm, "negative set-like size")
+            }
+            set_read(mut vm, mut w, "has", GotSetHas)
+        },
+        GotSetHas => {
+            if !is_callable(value) {
+                return Err_type(mut vm, "set-like has is not a function")
+            }
+            w.has = value
+            set_read(mut vm, mut w, "keys", GotSetKeys)
+        },
+        GotSetKeys => {
+            if !is_callable(value) {
+                return Err_type(mut vm, "set-like keys is not a function")
+            }
+            w.keys = value
+            w.scan = w.bid != B_SET_UNION && float.le(float.from_int(vm.h.sets[base].size), w.size)
+            if w.bid == B_SET_DIFF {
+                w.phase = CopySet
+                return Ok(Continue)
+            }
+            if w.scan {
+                w.phase = ScanSet
+                return Ok(Continue)
+            }
+            w.phase = OpenSetKeys
+            Ok(Invoke(w.keys, w.other, list.new()))
+        },
+        CopySet => {
+            // Difference snapshots before keys(), union after acquiring next.
+            if w.index < list.len(vm.h.sets[base].entries) {
+                let entry = vm.h.sets[base].entries[w.index]
+                if entry.present {
+                    coll_put(mut vm, false, out, entry.key, val.TRUE)?
+                }
+                w.index += 1
+                return Ok(Continue)
+            }
+            w.index = 0
+            if w.bid == B_SET_UNION {
+                w.phase = StepSetKeys
+            } else if w.scan {
+                w.phase = ScanSet
+            } else {
+                w.phase = OpenSetKeys
+                return Ok(Invoke(w.keys, w.other, list.new()))
+            }
+            Ok(Continue)
+        },
+        ScanSet => {
+            // Difference checks the copy. Intersection observes receiver
+            // mutations, including a clear followed by fresh insertions.
+            let source = if w.bid == B_SET_DIFF {
+                out
+            } else {
+                base
+            }
+            let cleared = vm.h.sets[source].cleared
+            let i = int.saturating_sub(w.index, cleared)
+            if i >= list.len(vm.h.sets[source].entries) {
+                return Ok(Complete(w.out))
+            }
+            w.index = cleared + i + 1
+            if !vm.h.sets[source].entries[i].present {
+                return Ok(Continue)
+            }
+            w.item = vm.h.sets[source].entries[i].key
+            w.phase = CheckSetHas
+            Ok(Invoke(w.has, w.other, [w.item]))
+        },
+        CheckSetHas => {
+            if to_bool(vm, value) {
+                if w.bid == B_SET_DIFF {
+                    let _ = coll_delete(mut vm, false, out, w.item)?
+                } else {
+                    coll_put(mut vm, false, out, w.item, val.TRUE)?
+                }
+            }
+            w.phase = ScanSet
+            Ok(Continue)
+        },
+        OpenSetKeys | StepSetKeys => {
+            let result = match guest_iter_step(mut vm, mut w.iter, reply)? {
+                Complete(v) => v,
+                take pending => return Ok(take pending),
+            }
+            if let OpenSetKeys = w.phase {
+                w.iter.record = result
+                w.iter.phase = StepNext
+                w.phase = if w.bid == B_SET_UNION {
+                    CopySet
+                } else {
+                    StepSetKeys
+                }
+                return Ok(Continue)
+            }
+            if vm.h.objs[int.widen(val.unbox_handle(w.iter.record))].aux_i64 == 1 {
+                return Ok(Complete(w.out))
+            }
+            w.item = coll_key(result)
+            w.phase = ApplySetKey
+            Ok(Continue)
+        },
+        ApplySetKey => {
+            if w.bid == B_SET_DIFF {
+                let _ = coll_delete(mut vm, false, out, w.item)?
+            } else if w.bid == B_SET_UNION
+                || option.is_some(coll_find(mut vm, false, base, w.item)?) {
+                coll_put(mut vm, false, out, w.item, val.TRUE)?
+            }
+            w.iter.phase = StepNext
+            w.phase = StepSetKeys
+            Ok(Continue)
+        },
+    }
 }

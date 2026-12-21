@@ -978,48 +978,6 @@ fn push_closure_frame(
     Ok(base_depth)
 }
 
-fn instantiate_generator(
-    mut vm: Vm,
-    cid: u32,
-    this_val: u64,
-    take args: List[u64],
-) -> Result[u64, u64] {
-    let proto_idx = vm.h.closures[int.widen(cid)].proto_idx
-    let window: u64 = int.widen(vm.prog.protos[int.widen(proto_idx)].max_regs)
-    admit_bulk(mut vm, window + 4u64 + list.len(vm.h.closures[int.widen(cid)].upvals))?
-    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
-    let pr_max_regs = vm.prog.protos[int.widen(cl.proto_idx)].max_regs
-    let pr_param_count = vm.prog.protos[int.widen(cl.proto_idx)].param_count
-    let pr_is_async = vm.prog.protos[int.widen(cl.proto_idx)].is_async
-    let max_r: u64 = (int.widen(pr_max_regs) : u64) + 4u64
-    let mut regs: List[u64] = list.with_capacity(max_r)
-    list.fill(mut regs, max_r, val.UNDEFINED)
-    let pcount: u64 = int.widen(pr_param_count)
-    let mut i: u64 = 0u64
-    while i < pcount && i < list.len(args) {
-        regs[i] = args[i]
-        i += 1u64
-    }
-    let sf = heap.SavedFrame(
-        closure: cid,
-        proto_idx: cl.proto_idx,
-        pc: 0u64,
-        this_val: this_val,
-        regs: take regs,
-        saved_upvals: list.new(),
-        await_reg: 0u64,
-        result_prom: heap.NO_HANDLE,
-        is_ctor: false,
-        ctor_obj: val.UNDEFINED,
-        async_parents: list.new(),
-    )
-    let gid = match heap.alloc_gen(mut vm.h, pr_is_async, take sf) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e),
-    }
-    Ok(val.box_obj(val.KIND_GEN, gid))
-}
-
 /// Pushes a suspended generator's frame above the current one. The driver runs it; its next
 /// yield or its return lands in `destination`, and a consumer continuation reads the outcome.
 pkg fn resume_generator(
@@ -2527,7 +2485,8 @@ fn exec_op(
         },
         77u32 => {
             let yielded = vm.regs[base + bc.dec_b(ins)]
-            if vm.frames[fidx].gen_handle == heap.NO_HANDLE {
+            let starting = bc.dec_c(ins) == 1u64
+            if !starting && vm.frames[fidx].gen_handle == heap.NO_HANDLE {
                 return Err_syntax(mut vm, string.from("yield outside generator"))
             }
             admit_bulk(mut vm, suspend_cost(vm, fidx))?
@@ -2553,7 +2512,6 @@ fn exec_op(
                 }
             }
             vm.open_upvals = take keep_uvs
-            vm.h.gens[int.widen(gid)].state = heap.GEN_SUSPENDED_YIELD
             let suspended = heap.SavedFrame(
                 closure: f.closure,
                 proto_idx: f.proto_idx,
@@ -2567,6 +2525,19 @@ fn exec_op(
                 ctor_obj: val.UNDEFINED,
                 async_parents: list.new(),
             )
+            if starting {
+                let id = match heap.alloc_gen(
+                    mut vm.h,
+                    vm.prog.protos[p_idx].is_async,
+                    take suspended,
+                ) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                vm.regs[f.ret_reg] = val.box_obj(val.KIND_GEN, id)
+                return Ok(None)
+            }
+            vm.h.gens[int.widen(gid)].state = heap.GEN_SUSPENDED_YIELD
             heap.gc_shade_frame(mut vm.h, suspended)
             vm.h.gens[int.widen(gid)].frame = take suspended
             vm.regs[f.ret_reg] = yielded
@@ -2760,10 +2731,9 @@ fn dispatch_call(
     }
     let cid = val.unbox_handle(fn_v)
     let pr_idx = vm.h.closures[int.widen(cid)].proto_idx
-    if vm.prog.protos[int.widen(pr_idx)].is_generator {
-        let gv = instantiate_generator(mut vm, cid, this_v, take args)?
-        vm.regs[ret_reg] = gv
-        return Ok(())
+    let generator = vm.prog.protos[int.widen(pr_idx)].is_generator
+    if generator && is_new {
+        return Err_type(mut vm, string.from("Generator is not a constructor"))
     }
     let params: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
     admit_bulk(mut vm, params + list.len(vm.h.closures[int.widen(cid)].upvals))?
@@ -2813,7 +2783,7 @@ fn dispatch_call(
         ctor_obj = val.box_obj(val.KIND_OBJ, oid)
         eff_this = ctor_obj
     }
-    let is_async = vm.prog.protos[int.widen(pr_idx)].is_async
+    let is_async = vm.prog.protos[int.widen(pr_idx)].is_async && !generator
     let aprom = if is_async {
         let p = match heap.alloc_promise(mut vm.h) {
             Ok(x) => x,

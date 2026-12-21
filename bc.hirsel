@@ -166,7 +166,7 @@ pkg const OP_END_FINALLY: u32 = 75u32 // ABC:  rethrow if pending exception
 
 pkg const OP_AWAIT: u32 = 76u32 // ABC:  r[a] = await r[b]
 
-pkg const OP_YIELD: u32 = 77u32 // ABC:  r[a] = yield r[b]
+pkg const OP_YIELD: u32 = 77u32 // ABC: r[a] = yield r[b], or initial suspension when c = 1
 
 pkg const OP_CHECK_TDZ: u32 = 78u32 // ABx:  if r[a] == HOLE throw ReferenceError naming k[bx]
 

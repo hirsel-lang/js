@@ -822,6 +822,11 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         }
         pi += 1u64
     }
+    // GeneratorDeclarationInstantiation is synchronous. Suspend only after
+    // defaults, destructuring and the arguments binding have completed.
+    if fdef.is_generator {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, 0u32, 0u32, 1u32), fdef.span)
+    }
     match fdef.body {
         BExpr(eid) => {
             let r = alloc_reg(mut c, fdef.span)?

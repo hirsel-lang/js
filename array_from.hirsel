@@ -135,28 +135,39 @@ pkg fn start_from_work(
     ))
 }
 
-fn from_push(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext, u64] {
-    let at = work.written
-    work.written += 1
-    if work.target != val.UNDEFINED {
-        work.phase = FromRead
-        if val.is_kind(work.target, val.KIND_OBJ) {
-            let key = intern_or_throw(mut vm, "\(at)")?
-            let oid = val.unbox_handle(work.target)
-            match heap.create_data(mut vm.h, oid, key, value) {
-                Ok(true) => (),
-                Ok(false) => return Err_type(mut vm, "cannot define array element"),
-                Error(take e) => return Err_range(mut vm, take e),
-            }
-        } else {
-            set_elem(mut vm, work.target, array_index(at), value)?
+fn from_define(mut vm: Vm, target: u64, at: u64, value: u64) -> Result[(), u64] {
+    if val.is_kind(target, val.KIND_OBJ) {
+        let key = intern_or_throw(mut vm, "\(at)")?
+        match heap.create_data(mut vm.h, val.unbox_handle(target), key, value) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err_type(mut vm, "cannot define array element"),
+            Error(take e) => Err_range(mut vm, take e),
         }
+    } else {
+        set_elem(mut vm, target, array_index(at), value)
+    }
+}
+
+fn from_push(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext, u64] {
+    if work.target != val.UNDEFINED {
+        if let Error(reason) = from_define(mut vm, work.target, work.written, value) {
+            if !work.guest || reason == val.UNDEFINED {
+                return Error(reason)
+            }
+            work.reason = reason
+            work.iter.phase = ReadReturn
+            work.phase = FromClose
+            return Ok(Continue)
+        }
+        work.written += 1
+        work.phase = FromRead
         return Ok(Continue)
     }
     if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
         return Error(val.UNDEFINED)
     }
     work.reserved += bytes[u64]
+    work.written += 1
     list.push(mut work.out, value)
     work.phase = FromRead
     Ok(Continue)
@@ -323,7 +334,7 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
             return from_map(mut vm, mut work, value)
         },
         FromClose => {
-            // A mapper throw takes precedence over an abrupt IteratorClose.
+            // A mapper or property definition error takes precedence over IteratorClose.
             return match guest_iter_step(mut vm, mut work.iter, reply) {
                 Error(_) | Ok(Complete(_)) => Error(work.reason),
                 Ok(take pending) => Ok(take pending),

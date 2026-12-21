@@ -617,29 +617,25 @@ pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
     if val.is_kind(src, val.KIND_GEN) {
         return Ok(src)
     }
-    let items = collect_iterable(mut vm, src)?
+    let source = if val.is_kind(src, val.KIND_ARR)
+        || val.is_kind(src, val.KIND_MAP)
+        || val.is_kind(src, val.KIND_SET)
+        || val.is_str(src) {
+        src
+    } else {
+        let items = collect_iterable(mut vm, src)?
+        match heap.alloc_arr(mut vm.h, take items) {
+            Ok(id) => val.box_obj(val.KIND_ARR, id),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    }
     let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
     }
-    let aid = match heap.alloc_arr(mut vm.h, take items) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
+    heap.gc_shade(mut vm.h, source)
     vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_ITER
-    vm.h.objs[int.widen(oid)].aux_i64 = 0i64
-    let k_arr = intern_or_throw(mut vm, string.from("__items__"))?
-    if let Error(
-        take e,
-    ) = heap.obj_set_data(
-        mut vm.h,
-        oid,
-        heap.key_from_str(k_arr),
-        val.box_obj(val.KIND_ARR, aid),
-        false,
-    ) {
-        return Err_range(mut vm, take e)
-    }
+    vm.h.objs[int.widen(oid)].boxed = source
     Ok(val.box_obj(val.KIND_OBJ, oid))
 }
 
@@ -648,20 +644,67 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
         && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_ITER {
         let oid: u64 = int.widen(val.unbox_handle(it))
         let pos = vm.h.objs[oid].aux_i64
-        let k_arr = intern_or_throw(mut vm, string.from("__items__"))?
-        if let Some((_, sp)) = heap.obj_find(vm.h, int.narrow(oid), heap.key_from_str(k_arr)) {
-            let av = vm.h.objs[oid].slots[int.widen(sp.slot)]
-            let aid: u64 = int.widen(val.unbox_handle(av))
-            let upos: u64 = int.narrow(pos)
-            if upos < list.len(vm.h.arrs[aid].elems) {
-                let v = array_slot(vm, av, upos)
-                vm.h.objs[oid].aux_i64 = pos + 1i64
-                return Ok((v, false))
-            }
+        let src = vm.h.objs[oid].boxed
+        let mut i: u64 = int.narrow(pos)
+        let size = iterable_extent(vm, src)
+        if i < size && val.is_kind(src, val.KIND_ARR) {
+            vm.h.objs[oid].aux_i64 = pos + 1
+            return Ok((array_slot(vm, src, i), false))
         }
+        if i < size && val.is_str(src) {
+            let sid = val.unbox_str(src)
+            let start: u32 = int.narrow(i)
+            let end = string_iter_end(vm, sid, start)
+            let value = str_slice(mut vm, sid, start, end)?
+            vm.h.objs[oid].aux_i64 = int.widen(end)
+            return Ok((value, false))
+        }
+        let is_map = val.is_kind(src, val.KIND_MAP)
+        let id: u64 = int.widen(val.unbox_handle(src))
+        // A live cursor counts slots removed by clear(), including tombstones.
+        let cleared = if is_map {
+            vm.h.maps[id].cleared
+        } else if val.is_kind(src, val.KIND_SET) {
+            vm.h.sets[id].cleared
+        } else {
+            0
+        }
+        i = int.saturating_sub(i, cleared)
+        while i < size {
+            let item = if is_map {
+                vm.h.maps[id].entries[i]
+            } else {
+                vm.h.sets[id].entries[i]
+            }
+            i += 1
+            if !item.present {
+                admit_bulk(mut vm, 1)?
+                continue
+            }
+            let value = if is_map {
+                match heap.alloc_arr(mut vm.h, [item.key, item.value]) {
+                    Ok(aid) => val.box_obj(val.KIND_ARR, aid),
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+            } else {
+                item.key
+            }
+            vm.h.objs[oid].aux_i64 = int.narrow(cleared + i)
+            return Ok((value, false))
+        }
+        vm.h.objs[oid].boxed = val.UNDEFINED
         return Ok((val.UNDEFINED, true))
     }
     Ok((val.UNDEFINED, true))
+}
+
+fn string_iter_end(vm: Vm, sid: u32, at: u32) -> u32 {
+    let cp = option.unwrap(str_js.code_point_at(vm.h.strs, sid, at))
+    if cp > 0xffffu32 {
+        at + 2u32
+    } else {
+        at + 1u32
+    }
 }
 
 /// Elements an iterable builtin copies from `src` (zero for a value that is not iterable).
@@ -704,8 +747,9 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         let mut out: List[u64] = list.with_capacity(int.widen(len))
         let mut i: u32 = 0u32
         while i < len {
-            list.push(mut out, str_slice(mut vm, sid, i, i + 1u32)?)
-            i += 1u32
+            let end = string_iter_end(vm, sid, i)
+            list.push(mut out, str_slice(mut vm, sid, i, end)?)
+            i = end
         }
         return Ok(take out)
     }

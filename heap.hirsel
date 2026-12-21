@@ -207,6 +207,7 @@ pkg type MapEntry: send {
 pkg type JsCollection: send {
     alive: bool,
     mark: bool,
+    cleared: u64,
     entries: List[MapEntry],
     size: u32,
     slots: List[u32],
@@ -219,6 +220,7 @@ fn new_collection(alive: bool, mark: bool) -> JsCollection {
     JsCollection(
         alive: alive,
         mark: mark,
+        cleared: 0,
         entries: list.new(),
         size: 0u32,
         slots: list.new(),
@@ -611,7 +613,7 @@ const CLOSURE_BYTES: u64 = 64
 
 const BOUND_BYTES: u64 = 64
 
-const COLLECTION_BYTES: u64 = 64
+const COLLECTION_BYTES: u64 = 72
 
 const REGEX_BYTES: u64 = 256
 
@@ -711,11 +713,15 @@ pkg fn clear_collection(mut h: JsHeap, is_map: bool, id: u64) {
     let mark = gc_new_mark(h)
     let freed = if is_map {
         let held = collection_bytes(h.maps[id])
+        let cleared = h.maps[id].cleared + list.len(h.maps[id].entries)
         h.maps[id] = new_collection(true, mark)
+        h.maps[id].cleared = cleared
         held
     } else {
         let held = collection_bytes(h.sets[id])
+        let cleared = h.sets[id].cleared + list.len(h.sets[id].entries)
         h.sets[id] = new_collection(true, mark)
+        h.sets[id].cleared = cleared
         held
     }
     h.heap_bytes -= freed - COLLECTION_BYTES

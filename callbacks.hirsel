@@ -711,7 +711,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
     match op {
         Array(w) => w.reserved,
         Sort(w) => w.reserved,
-        Collection(w) => w.reserved,
+        Collection(_) => 0,
         Replace(w) => w.reserved + w.match_reservation,
         JsonWrite(w) => w.reserved,
         Revive(w) => w.reserved,
@@ -802,14 +802,6 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.recv)
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.this_arg)
-            let (from, end) = heap.root_span(mut roots, list.len(w.entries), 2)
-            let mut at = from
-            while at < end {
-                heap.root(mut roots, w.entries[at].key)
-                heap.root(mut roots, w.entries[at].value)
-                at += 1
-            }
-            heap.root_rest(mut roots, list.len(w.entries) - end, 2)
         },
         Replace(w) => {
             heap.root(mut roots, w.recv)

@@ -134,6 +134,7 @@ pkg type ExprKind: send =
     | EAssignPat(u32, u32) // lhs_pat, rhs_expr (destructuring assignment)
     | EMember(u32, String, bool) // obj, prop, optional
     | EPrivMember(u32, String, bool) // obj, #prop, optional
+    | EPrivateIn(String, u32) // #prop in obj
     | EIndex(u32, u32, bool) // obj, index_expr, optional
     | ECall(u32, List[CallArg], bool) // callee, args, optional
     | ENew(u32, List[CallArg])

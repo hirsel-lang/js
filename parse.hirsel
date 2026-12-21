@@ -1904,7 +1904,17 @@ fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Dia
         Plus | Minus | Bang | Tilde | KwTypeof | KwDelete | KwVoid | KwAwait => true,
         _ => false,
     }
-    let mut lhs = parse_unary(mut p)?
+    let mut lhs = if let PrivIdent(name) = cur_kind(p) {
+        if !allow_in || min_prec > 8u8 || peek_at(p, 1).kind != KwIn {
+            return Error(err_at(p, sp, string.from("expected private membership expression")))
+        }
+        let _ = advance(mut p)
+        let _ = advance(mut p)
+        let rhs = parse_bin(mut p, 9u8, allow_in)?
+        add_expr(mut p, EPrivateIn(clone(name), rhs), sp)
+    } else {
+        parse_unary(mut p)?
+    }
     loop {
         // Handle TS `expr as Type` / `expr satisfies Type` at relational/postfix level
         if !cur(p).line_before && (cur_kind(p) == KwAs || cur_kind(p) == KwSatisfies) {

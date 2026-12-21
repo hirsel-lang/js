@@ -1829,6 +1829,16 @@ fn compile_initializer(
     eid: u32,
     dst: u32,
 ) -> Result[(), val.Diagnostic] {
+    compile_named_value(mut c, pattern, true, eid, dst)
+}
+
+fn compile_named_value(
+    mut c: Compiler,
+    target: u32,
+    pattern: bool,
+    eid: u32,
+    dst: u32,
+) -> Result[(), val.Diagnostic] {
     let anonymous = match c.tree.exprs[int.widen(eid)].kind {
         EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
         EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
@@ -1837,7 +1847,12 @@ fn compile_initializer(
     let slot = list.len(c.protos)
     compile_expr_into(mut c, eid, dst)?
     if anonymous {
-        if let PIdent(name) = c.tree.pats[int.widen(pattern)].kind {
+        if pattern {
+            if let PIdent(name) = c.tree.pats[int.widen(target)].kind {
+                val.compile_charge(mut c.meter, 0, string.byte_len(name))
+                c.protos[slot].name = string.from(name)
+            }
+        } else if let EIdent(name) = c.tree.exprs[int.widen(target)].kind {
             val.compile_charge(mut c.meter, 0, string.byte_len(name))
             c.protos[slot].name = string.from(name)
         }
@@ -3076,7 +3091,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
             if is_eq {
                 let reference = assignment_ref(mut c, lhs, None, sp)?
-                compile_expr_into(mut c, rhs, dst)?
+                compile_named_value(mut c, lhs, false, rhs, dst)?
                 store_ref(mut c, reference, dst, sp)?
             } else if is_short {
                 let reference = assignment_ref(mut c, lhs, Some(dst), sp)?
@@ -3086,7 +3101,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     _ => bc.OP_JMP_NOT_NULLISH
                 }
                 let j = emit_jmp(mut c, jop, dst, sp)
-                compile_expr_into(mut c, rhs, dst)?
+                compile_named_value(mut c, lhs, false, rhs, dst)?
                 store_ref(mut c, reference, dst, sp)?
                 patch_jmp(mut c, j)
             } else {
@@ -3132,6 +3147,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             } else {
                 emit_get_prop_name(mut c, dst, or, prop, sp)?
             }
+            free_to(mut c, base)
+        },
+        EPrivateIn(prop, obj_e) => {
+            compile_expr_into(mut c, obj_e, dst)?
+            let key = compile_prop_key_reg(mut c, KPriv(take prop), sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CHECK_PRIVATE, dst, key, 2u32), sp)
             free_to(mut c, base)
         },
         EPrivMember(obj_e, prop, optional) => {

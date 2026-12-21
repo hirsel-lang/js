@@ -2755,6 +2755,16 @@ fn exec_op(
             } else {
                 builtin_props(vm, target)
             }
+            if bc.dec_c(ins) == 2u64 {
+                if !iter_object(target) {
+                    return Err_type(mut vm, "private membership requires an object")
+                }
+                let found = owner != heap.NO_HANDLE
+                    && option
+                        .is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(owner)].shape, key))
+                vm.regs[base + a] = val.box_bool(found)
+                return Ok(None)
+            }
             if owner == heap.NO_HANDLE {
                 return Err_type(mut vm, string.from("receiver lacks private member"))
             }

@@ -250,12 +250,22 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     }
     let regex_proto = builtin_prototype(mut vm, "RegExp")?
     vm.h.proto_regex = regex_proto
-    def_intrinsic(mut vm, CLS_REGEX, string.from("source"), RegexSource)?
     def_intrinsic(mut vm, CLS_REGEX, string.from("lastIndex"), RegexLastIndex)?
-    let mut flag: u8 = 0u8
-    for name in ["global", "ignoreCase", "multiline", "dotAll", "sticky", "unicode"] {
-        def_intrinsic(mut vm, CLS_REGEX, string.from(name), RegexFlag(flag))?
-        flag += 1u8
+    let mut bid = B_RE_GLOBAL
+    for name in [
+        "global",
+        "ignoreCase",
+        "multiline",
+        "dotAll",
+        "sticky",
+        "unicode",
+        "source",
+        "flags",
+    ] {
+        let key = heap.key_from_str(heap.intern_str(mut vm.h, name)?)
+        let getter = mk_native(mut vm, bid, "get \(name)")?
+        heap.obj_def_accessor(mut vm.h, regex_proto, key, false, getter, false, true)?
+        bid += 1u32
     }
     for (name, bid) in [("test", B_RE_TEST), ("exec", B_RE_EXEC)] {
         def_obj_native(mut vm, regex_proto, name, bid)?
@@ -620,6 +630,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_FINALLY_VALUE
         || bid == B_FINALLY_THROW
         || bid == B_DATE_NOW
+        || (bid >= B_RE_GLOBAL && bid <= B_RE_FLAGS)
         || bid == B_DATE_GET_TIME
         || bid == B_DATE_TO_LOCALE
         || bid == B_URLP_CTOR

@@ -1182,6 +1182,33 @@ fn write_prop(
     }
     if builtin_parent(vm, target) != heap.NO_HANDLE || native_is(vm, target, B_PROM_CTOR) {
         let mut props = builtin_props(vm, target)
+        let parent = builtin_parent(vm, target)
+        let own = if props == heap.NO_HANDLE {
+            None
+        } else {
+            heap.obj_find(vm.h, props, key)
+        }
+        let found = if option.is_none(own) && parent != heap.NO_HANDLE {
+            heap.obj_find(vm.h, parent, key)
+        } else {
+            own
+        }
+        if let Some((owner, prop)) = found {
+            if prop.kind == heap.PROP_ACCESSOR {
+                let slot: u64 = int.widen(prop.slot)
+                let setter = vm.h.objs[int.widen(owner)].slots[slot + 1]
+                if !is_callable(setter) {
+                    return Err_type(mut vm, "Cannot set property which has only a getter")
+                }
+                let Some(out) = destination else {
+                    return Err_type(mut vm, "Cannot redefine an accessor property")
+                }
+                return dispatch_call(mut vm, setter, target, [value], false, out)
+            }
+            if !prop.writable || vm.h.objs[int.widen(owner)].frozen {
+                return Err_type(mut vm, "Cannot assign to read-only property")
+            }
+        }
         if props == heap.NO_HANDLE {
             props = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
                 Ok(x) => x,

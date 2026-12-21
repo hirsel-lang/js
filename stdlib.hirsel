@@ -2240,6 +2240,26 @@ fn invoke_builtin(
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
     }
+    if bid >= B_RE_GLOBAL && bid <= B_RE_SOURCE {
+        if is_new {
+            return Err_type(mut vm, "RegExp getter is not a constructor")
+        }
+        if recv == val.box_obj(val.KIND_OBJ, vm.h.proto_regex) {
+            if bid == B_RE_SOURCE {
+                return alloc_str_val(mut vm, "(?:)")
+            }
+            return Ok(val.UNDEFINED)
+        }
+        if !val.is_kind(recv, val.KIND_REGEX) {
+            return Err_type(mut vm, "Incompatible RegExp getter receiver")
+        }
+        let entry = if bid == B_RE_SOURCE {
+            RegexSource
+        } else {
+            RegexFlag(int.narrow(bid - B_RE_GLOBAL))
+        }
+        return read_intrinsic(mut vm, recv, entry)
+    }
     if bid == B_RE_CTOR {
         return {
             let p = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
@@ -3025,8 +3045,15 @@ const B_DEFINE_PROPERTIES: u32 = 302u32
 
 const B_GET_DESCRIPTOR: u32 = 303u32
 
+// Six RegExp flag getters in RegexFlag order, followed by source.
+const B_RE_GLOBAL: u32 = 304u32
+
+const B_RE_SOURCE: u32 = 310u32
+
+const B_RE_FLAGS: u32 = 311u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 304u32
+pkg const BUILTIN_END: u32 = 312u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

@@ -2063,6 +2063,14 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         ),
     )
     list.push(mut table, (215u32, string.from("new RegExp('x+')")))
+    list.push(mut table, (304u32, string.from("/x/g.global")))
+    list.push(mut table, (305u32, string.from("/x/i.ignoreCase")))
+    list.push(mut table, (306u32, string.from("/x/m.multiline")))
+    list.push(mut table, (307u32, string.from("/x/s.dotAll")))
+    list.push(mut table, (308u32, string.from("/x/y.sticky")))
+    list.push(mut table, (309u32, string.from("/x/u.unicode")))
+    list.push(mut table, (310u32, string.from("/x/.source")))
+    list.push(mut table, (311u32, string.from("/x/gim.flags")))
     list.push(
         mut table,
         (216u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")),

@@ -1,5 +1,6 @@
 pkg type RegexPhase: send =
     RegexConvert
+    | RegexFlags
     | RegexIndex
     | RegexCompile
     | RegexText
@@ -56,6 +57,7 @@ fn regex_index(text: String, end: u64) -> u32 {
 
 fn uses_regex_work(bid: u32, args: List[u64]) -> bool {
     bid == B_RE_TEST
+        || bid == B_RE_FLAGS
         || bid == B_RE_EXEC
         || bid == B_STR_MATCH
         || bid == B_STR_MATCH_ALL
@@ -73,13 +75,15 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
         } else {
             recv
         },
-        regex: if direct {
+        regex: if direct || bid == B_RE_FLAGS {
             recv
         } else {
             arg
         },
         convert: coerce_start(arg, true),
-        phase: if !direct && val.is_kind(arg, val.KIND_REGEX) {
+        phase: if bid == B_RE_FLAGS {
+            RegexFlags
+        } else if !direct && val.is_kind(arg, val.KIND_REGEX) {
             RegexText
         } else {
             RegexConvert
@@ -362,6 +366,40 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
     }
     let direct = work.bid == B_RE_TEST || work.bid == B_RE_EXEC
     match work.phase {
+        RegexFlags => {
+            if !iter_object(work.regex) {
+                return Err_type(mut vm, "RegExp flags requires an object")
+            }
+            // The aggregate getter is generic. Reading an ordinary property
+            // may invoke a guest getter even for flags the parser rejects.
+            let flags = [
+                ("hasIndices", "d"),
+                ("global", "g"),
+                ("ignoreCase", "i"),
+                ("multiline", "m"),
+                ("dotAll", "s"),
+                ("unicode", "u"),
+                ("unicodeSets", "v"),
+                ("sticky", "y"),
+            ]
+            if work.group == 8 {
+                return Ok(Complete(alloc_str_val(mut vm, replace(mut work.text, string.new()))?))
+            }
+            let (name, letter) = flags[work.group]
+            let value = if let Some(value) = reply {
+                value
+            } else {
+                let key = intern_or_throw(mut vm, clone(name))?
+                match read_prop(mut vm, work.regex, key)? {
+                    Getter(g) => return Ok(Invoke(g, work.regex, list.new())),
+                    Value(v) => v,
+                }
+            }
+            if to_bool(vm, value) {
+                string.push(mut work.text, letter)
+            }
+            work.group += 1
+        },
         RegexConvert => {
             match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(value) => {

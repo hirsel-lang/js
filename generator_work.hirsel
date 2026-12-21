@@ -166,10 +166,6 @@ pkg fn iterable_slot(bid: u32) -> Option[u64] {
         || bid == B_MAP_GROUP_BY
         || bid == B_MAP_CTOR
         || bid == B_SET_CTOR
-        || bid == B_PROM_ALL
-        || bid == B_PROM_ALL_SETTLED
-        || bid == B_PROM_RACE
-        || bid == B_PROM_ANY
         || bid == B_U8_CTOR {
         return Some(0)
     }
@@ -289,7 +285,11 @@ type IterWork: send {
 }
 
 fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> CallbackOp {
-    GuestIter(IterWork(
+    GuestIter(iterator_work(phase, value, done_reg, elision))
+}
+
+fn iterator_work(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> IterWork {
+    IterWork(
         phase: phase,
         record: value,
         receiver: value,
@@ -299,7 +299,7 @@ fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> Cal
         elision: elision,
         delegate: false,
         asynchronous: false,
-    ))
+    )
 }
 
 fn iter_object(value: u64) -> bool {

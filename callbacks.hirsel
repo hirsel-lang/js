@@ -54,6 +54,7 @@ pkg type CallbackOp: send =
     | Clone(CloneWork)
     | GenStep(GenStepWork)
     | GuestIter(IterWork)
+    | PromiseIter(PromiseIterWork)
     | Collect(CollectWork)
     | Settle(SettleWork)
     | Finally(FinallyWork)
@@ -637,6 +638,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Clone(mut work) => clone_step(mut vm, mut work, reply),
         GenStep(mut work) => gen_step(mut vm, mut work, reply),
         GuestIter(mut work) => guest_iter_step(mut vm, mut work, reply),
+        PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
         Finally(mut work) => finally_step(mut vm, mut work, reply),
@@ -674,6 +676,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Clone(w) => w.reserved,
         GenStep(_) => 0,
         GuestIter(_) => 0,
+        PromiseIter(w) => w.reserved,
         Collect(w) => w.reserved,
         Settle(_) => 0,
         Finally(_) => 0,
@@ -892,6 +895,18 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.result)
             heap.root(mut roots, w.sent)
+        },
+        PromiseIter(w) => {
+            heap.root(mut roots, w.ctor)
+            heap.root(mut roots, w.resolver)
+            heap.root(mut roots, w.holder)
+            heap.root(mut roots, w.result)
+            heap.root(mut roots, w.pending)
+            heap.root(mut roots, w.reason)
+            heap.root(mut roots, w.iter.record)
+            heap.root(mut roots, w.iter.receiver)
+            heap.root(mut roots, w.iter.result)
+            heap.root_list(mut roots, w.items)
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),

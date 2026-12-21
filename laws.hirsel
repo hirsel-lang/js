@@ -2352,6 +2352,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    list.push(
+        mut table,
+        (
+            297u32,
+            string.from(
+                "function C(exec) { exec(() => {}, () => {}); } C.resolve = x => Promise.resolve(x); Promise.all.call(C, [1])",
+            ),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0

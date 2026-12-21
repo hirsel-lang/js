@@ -80,6 +80,7 @@ pkg opaque type Vm: send {
     root_prom: u32,
     // Builtin properties by receiver class and interned key; see intrinsics.hirsel.
     intrinsics: Map[u64, Intrinsic],
+    promise_statics: u32,
     key_length: u32,
     key_prototype: u32,
     key_name: u32,
@@ -284,6 +285,7 @@ pkg fn start(
         issued_before: 1,
         root_prom: heap.NO_HANDLE,
         intrinsics: map.new(),
+        promise_statics: heap.NO_HANDLE,
         key_length: 0,
         key_prototype: 0,
         key_name: 0,
@@ -734,6 +736,25 @@ fn restricted_function_key(vm: Vm, key: u32) -> bool {
         || str_js.existing(vm.h.strs, string.as_bytes("arguments")) == Some(key)
 }
 
+fn native_is(vm: Vm, value: u64, bid: u32) -> bool {
+    if val.is_kind(value, val.KIND_NATIVE) {
+        if let NBuiltin(id) = vm.h.natives[int.widen(val.unbox_handle(value))].id {
+            return bid == id
+        }
+    }
+    false
+}
+
+fn promise_props(vm: Vm, target: u64) -> u32 {
+    if val.is_kind(target, val.KIND_PROMISE) {
+        vm.h.promises[int.widen(val.unbox_handle(target))].props
+    } else if native_is(vm, target, B_PROM_CTOR) {
+        vm.promise_statics
+    } else {
+        heap.NO_HANDLE
+    }
+}
+
 fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot read properties of null or undefined"))
@@ -759,6 +780,12 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
+    }
+    let props = promise_props(vm, target)
+    if props != heap.NO_HANDLE {
+        if let Some((owner, sp)) = heap.obj_find(vm.h, props, key) {
+            return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
+        }
     }
     if val.is_kind(target, val.KIND_BOUND) {
         let id: u64 = int.widen(val.unbox_handle(target))
@@ -843,6 +870,25 @@ fn write_prop(
 ) -> Result[(), u64] {
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
+    }
+    if val.is_kind(target, val.KIND_PROMISE) || native_is(vm, target, B_PROM_CTOR) {
+        let mut props = promise_props(vm, target)
+        if props == heap.NO_HANDLE {
+            props = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            heap.gc_shade_obj(mut vm.h, props)
+            if val.is_kind(target, val.KIND_PROMISE) {
+                vm.h.promises[int.widen(val.unbox_handle(target))].props = props
+            } else {
+                vm.promise_statics = props
+            }
+        }
+        if let Error(take e) = heap.obj_set_data(mut vm.h, props, key, value, true) {
+            return Err_range(mut vm, take e)
+        }
+        return Ok(())
     }
     if val.is_kind(target, val.KIND_BOUND)
         && (restricted_function_key(vm, key) || key == vm.key_name || key == vm.key_length) {
@@ -1409,6 +1455,9 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
     let stage = vm.gc_stage
     let at = vm.gc_at
     if stage == GC_ROOT_GLOBALS {
+        if at == 0 && vm.promise_statics != heap.NO_HANDLE {
+            heap.gc_shade_obj(mut vm.h, vm.promise_statics)
+        }
         let count = list.len(vm.global_values)
         let end = order.min(count, at + room / 2 + 1)
         let mut i = at
@@ -3072,6 +3121,27 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            if bid == B_PROM_CTOR && !is_new && !val.is_kind(target, val.KIND_OBJ) {
+                return Err_type(mut vm, "Promise requires new")
+            }
+            if bid >= B_PROM_RESOLVE && bid <= B_PROM_WITH_RESOLVERS && !is_callable(target) {
+                return Err_type(mut vm, "expected a promise constructor")
+            }
+            if bid >= B_PROM_ALL && bid <= B_PROM_ANY {
+                let src = arg_or(args, 0)
+                if !native_is(vm, target, B_PROM_CTOR)
+                    || vm.promise_statics != heap.NO_HANDLE
+                    || val.is_kind(src, val.KIND_GEN)
+                    || array_guest_iterator(vm, src, false)
+                    || (
+                        val.is_kind(src, val.KIND_OBJ)
+                            && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind
+                                != heap.SUB_URL_PARAMS
+                    ) {
+                    let op = promise_iter(vm, bid, target, src, ret_reg)
+                    return queue_callback_op(mut vm, take op, ret_reg)
+                }
+            }
             if bid >= B_NUM_TO_FIXED
                 && bid <= B_NUM_TO_LOCALE_STR
                 && !val.is_number(unbox_primitive(vm, target)) {

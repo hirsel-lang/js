@@ -2022,6 +2022,16 @@ fn invoke_builtin(
         }
     }
     // ---- Promise ----
+    if bid == B_PROM_CAPABILITY {
+        if get_prop_by_str(mut vm, recv, "resolve")? != val.UNDEFINED
+            || get_prop_by_str(mut vm, recv, "reject")? != val.UNDEFINED {
+            return Err_type(mut vm, "Promise capability already initialized")
+        }
+        let id = val.unbox_handle(recv)
+        def_data_prop(mut vm, id, "resolve", arg_or(args, 0))?
+        def_data_prop(mut vm, id, "reject", arg_or(args, 1))?
+        return Ok(val.UNDEFINED)
+    }
     if bid == B_PROM_RESOLVE {
         return {
             let v = arg_or(args, 0u64)
@@ -2204,7 +2214,11 @@ fn invoke_builtin(
     }
     if bid == B_PROM_ALL || bid == B_PROM_ALL_SETTLED || bid == B_PROM_RACE || bid == B_PROM_ANY {
         return {
-            let items = collect_iterable(mut vm, arg_or(args, 0u64))?
+            let items = match collect_iterable(mut vm, arg_or(args, 0u64)) {
+                Ok(take values) => take values,
+                Error(reason) => return rejected_iteration(mut vm, reason),
+            }
+            admit_bulk(mut vm, list.len(items))?
             promise_combinator(mut vm, bid, take items)
             // ---- RegExp ----
         }
@@ -2884,8 +2898,10 @@ const B_FINALLY_OK: u32 = 295u32
 
 const B_FINALLY_ERR: u32 = 296u32
 
+const B_PROM_CAPABILITY: u32 = 297u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 297u32
+pkg const BUILTIN_END: u32 = 298u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a
@@ -2911,7 +2927,6 @@ pkg fn builtin_registered(bid: u32) -> bool {
 }
 
 fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64, u64] {
-    admit_bulk(mut vm, list.len(items))?
     let out_prom = match heap.alloc_promise(mut vm.h) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)

@@ -178,6 +178,7 @@ pkg type JsPromise: send {
     alive: bool,
     mark: bool,
     state: u8,
+    props: u32,
     result: u64,
     handled: bool,
     reactions: List[PromReaction],
@@ -590,7 +591,7 @@ const COLLECTION_BYTES: u64 = 64
 
 const REGEX_BYTES: u64 = 256
 
-const PROMISE_BYTES: u64 = 64
+const PROMISE_BYTES: u64 = 68
 
 /// A promise handle as a value the collector can trace; `NO_HANDLE` is undefined.
 pkg fn promise_value(pid: u32) -> u64 {
@@ -637,6 +638,7 @@ pkg fn alloc_promise(mut h: JsHeap) -> Result[u32, String] {
         alive: true,
         mark: gc_new_mark(h),
         state: PROM_PENDING,
+        props: NO_HANDLE,
         result: val.UNDEFINED,
         handled: false,
         reactions: list.new(),
@@ -1677,7 +1679,8 @@ fn gc_trace_promise(mut h: JsHeap, id: u64, room: u64) -> u64 {
     if h.gc_scan_at == 0 {
         let result = h.promises[id].result
         gc_shade(mut h, result)
-        used = 1
+        gc_shade_obj(mut h, h.promises[id].props)
+        used = 2
         h.gc_scan_at = 1
     }
     let count = list.len(h.promises[id].reactions)
@@ -1868,6 +1871,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 alive: false,
                 mark: bit,
                 state: PROM_PENDING,
+                props: NO_HANDLE,
                 result: val.UNDEFINED,
                 handled: false,
                 reactions: list.new(),

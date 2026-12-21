@@ -7,6 +7,7 @@ pkg type GenStepWork: send {
     send: u64,
     is_throw: bool,
     returning: bool,
+    forwarded: bool,
     started: bool,
     reply: GenReply
 }
@@ -31,6 +32,7 @@ pkg fn gen_step_start(gid: u32, send: u64, is_throw: bool, reply: GenReply) -> G
         send: send,
         is_throw: is_throw,
         returning: false,
+        forwarded: false,
         started: false,
         reply: reply,
     )
@@ -225,6 +227,7 @@ pkg fn gen_step(
             vm.regs[done_reg] = val.box_bool(done)
             Ok(Complete(value))
         },
+        GenObject(_) if work.forwarded && !done => Ok(Complete(value)),
         GenObject(is_async) => Ok(Complete(iter_result(mut vm, value, done, is_async)?)),
     }
 }
@@ -552,6 +555,19 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
         CheckDone => {
             let done = to_bool(vm, value)
             vm.regs[w.done_reg] = val.box_bool(done)
+            // Synchronous yield* hands the iterator result object straight to
+            // next/return/throw. Only a value consumer needs its value getter.
+            if w.delegate && !done && list.len(vm.callback_work) > 0 {
+                let at = list.len(vm.callback_work) - 1
+                if let GenStep(step) = vm.callback_work[at].op {
+                    if let GenObject(false) = step.reply {
+                        let mut forward = clone(step)
+                        forward.forwarded = true
+                        vm.callback_work[at].op = GenStep(forward)
+                        return Ok(Complete(receiver))
+                    }
+                }
+            }
             if done && val.is_kind(w.record, val.KIND_OBJ) {
                 vm.h.objs[int.widen(val.unbox_handle(w.record))].aux_i64 = 1
             }

@@ -57,7 +57,9 @@ pkg type PropKey: send =
     | KNum(String)
     | KComputed(u32)
 
-pkg type ObjProp: send = PField(PropKind, PropKey, u32) | PSpread(u32)
+pkg type ObjProp: send =
+    PField(PropKind, PropKey, u32)
+    | PSpread(u32, bool) // expression, followed by comma
 
 pkg type ClassMember: send =
     CMethod(bool, PropKind, PropKey, u32) // is_static, kind, key, fn_idx
@@ -108,7 +110,10 @@ pkg type PatNode: send {
 
 pkg type CallArg: send = ArgExpr(u32) | ArgSpread(u32)
 
-pkg type ArrElem: send = ElemHole | ElemExpr(u32) | ElemSpread(u32)
+pkg type ArrElem: send =
+    ElemHole
+    | ElemExpr(u32)
+    | ElemSpread(u32, bool) // expression, followed by comma
 
 pkg type ExprKind: send =
     ENull

@@ -420,6 +420,42 @@ pkg fn same_value(vm: Vm, a: u64, b: u64) -> bool {
     strict_eq(vm, a, b)
 }
 
+// Compare a BigInt on the left with a primitive on the right. Invalid
+// integer text and NaN are unordered, including for <= and >=.
+fn compare_big(mut vm: Vm, big: u64, other: u64) -> Result[Option[i32], u64] {
+    let i: u64 = int.widen(val.unbox_handle(big))
+    if val.is_kind(other, val.KIND_BIGINT) {
+        return Ok(Some(bigint_js.cmp(
+            vm.h.bigints[i].value,
+            vm.h.bigints[int.widen(val.unbox_handle(other))].value,
+        )))
+    }
+    if val.is_str(other) {
+        let text = to_string_native(mut vm, other)?
+        return match bigint_js.parse(text) {
+            Ok(value) => Ok(Some(bigint_js.cmp(vm.h.bigints[i].value, value))),
+            Error(_) => Ok(None),
+        }
+    }
+    let f = to_number(mut vm, other)?
+    if std.float.is_nan(f) {
+        return Ok(None)
+    }
+    let direction = if float.lt(f, 0.0) {
+        1i32
+    } else {
+        -1i32
+    }
+    if std.float.is_infinite(f) {
+        return Ok(Some(direction))
+    }
+    let c = bigint_js.cmp(vm.h.bigints[i].value, bigint_js.from_finite(f))
+    if c == 0 && !float.eq(f, float.trunc(f)) {
+        return Ok(Some(direction))
+    }
+    Ok(Some(c))
+}
+
 pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     if (a == val.NULL && b == val.UNDEFINED) || (a == val.UNDEFINED && b == val.NULL) {
         return Ok(true)
@@ -467,18 +503,11 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
         let na = to_number(mut vm, a)?
         return Ok(float.eq(na, val.unbox_f64(b)))
     }
-    if val.is_kind(a, val.KIND_BIGINT) && val.is_number(b) {
-        let fb = val.unbox_f64(b)
-        if !std.float.is_finite(fb) || !float.eq(float.trunc(fb), fb) {
-            return Ok(false)
-        }
-        return Ok(float.eq(
-            bigint_js.to_f64(vm.h.bigints[int.widen(val.unbox_handle(a))].value),
-            fb,
-        ))
+    if val.is_kind(a, val.KIND_BIGINT) && (val.is_number(b) || val.is_str(b)) {
+        return Ok(compare_big(mut vm, a, b)? == Some(0i32))
     }
-    if val.is_number(a) && val.is_kind(b, val.KIND_BIGINT) {
-        return abstract_eq(mut vm, b, a)
+    if (val.is_number(a) || val.is_str(a)) && val.is_kind(b, val.KIND_BIGINT) {
+        return Ok(compare_big(mut vm, b, a)? == Some(0i32))
     }
     Ok(strict_eq(vm, a, b))
 }

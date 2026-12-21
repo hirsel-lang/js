@@ -2201,7 +2201,11 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             vm.regs[destination] = val.box_num(-nb)
             Ok(None)
         },
-        27u32 => {
+        27u32 | 101u32 => {
+            if op == bc.OP_TO_NUMERIC && val.is_kind(vb, val.KIND_BIGINT) {
+                vm.regs[destination] = vb
+                return Ok(None)
+            }
             let nb = to_number(mut vm, vb)?
             vm.regs[destination] = val.box_num(nb)
             Ok(None)
@@ -2294,10 +2298,14 @@ fn exec_op(
     target_depth: u64,
 ) -> Result[Option[u64], u64] {
     if (op >= bc.OP_ADD && op <= bc.OP_POS && op != bc.OP_ADD_I8)
+        || op == bc.OP_TO_NUMERIC
         || op == bc.OP_BIT_NOT
         || (op >= bc.OP_LT && op <= bc.OP_IN) {
         let left = vm.regs[base + bc.dec_b(ins)]
-        let unary = op == bc.OP_POS || op == bc.OP_NEG || op == bc.OP_BIT_NOT
+        let unary = op == bc.OP_POS
+            || op == bc.OP_NEG
+            || op == bc.OP_BIT_NOT
+            || op == bc.OP_TO_NUMERIC
         let right = if unary {
             val.UNDEFINED
         } else {
@@ -2922,6 +2930,18 @@ fn exec_op(
                 return Ok(None)
             }
             write_elem(mut vm, target, index, value, Some(scratch))?
+            Ok(None)
+        },
+        102u32 => {
+            let v = vm.regs[base + bc.dec_b(ins)]
+            vm.regs[base + a] = if val.is_kind(v, val.KIND_BIGINT) {
+                match heap.alloc_bigint(mut vm.h, bigint_js.from_i64(1)) {
+                    Ok(id) => val.box_obj(val.KIND_BIGINT, id),
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+            } else {
+                val.box_i32(1)
+            }
             Ok(None)
         },
         100u32 => Err_ref(mut vm, "cannot delete a super property"),
@@ -3568,9 +3588,17 @@ fn dispatch_call(
                     || generic_resize(bid)
                     || copies_array(bid)
                     || bid == B_ARR_SPLICE
+                    || bid == B_ARR_FILL
+                    || bid == B_ARR_REVERSE
+                    || bid == B_ARR_JOIN
             )
                 && !val.is_kind(target, val.KIND_ARR) {
                 let mut work = start_array_work(mut vm, bid, target, args)?
+                if bid == B_ARR_FILL {
+                    work.acc = work.callback
+                    work.callback = arg_or(args, 1)
+                    work.this_arg = arg_or(args, 2)
+                }
                 if (bid == B_ARR_TO_SPLICED || bid == B_ARR_SPLICE) && list.len(args) > 2 {
                     charge_out(mut vm, mut work, list.len(args) - 2)?
                     work.insert = clone(list.slice(args, 2, list.len(args)))
@@ -3588,6 +3616,7 @@ fn dispatch_call(
             }
             if bid >= B_ARR_PUSH
                 && bid <= B_ARR_TO_SPLICED
+                && bid != B_ARR_CONCAT
                 && !val.is_kind(target, val.KIND_ARR)
                 && !iterator_factory(bid)
                 && !is_array_callback(bid) {
@@ -4294,11 +4323,22 @@ fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[O
             38u32 => c > 0i32,
             _ => c >= 0i32
         }
-    } else if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
-        let c = bigint_js.cmp(
-            vm.h.bigints[int.widen(val.unbox_handle(vb))].value,
-            vm.h.bigints[int.widen(val.unbox_handle(vc))].value,
-        )
+    } else if val.is_kind(vb, val.KIND_BIGINT) || val.is_kind(vc, val.KIND_BIGINT) {
+        let left = val.is_kind(vb, val.KIND_BIGINT)
+        let relation = if left {
+            compare_big(mut vm, vb, vc)?
+        } else {
+            compare_big(mut vm, vc, vb)?
+        }
+        let Some(ordering) = relation else {
+            vm.regs[destination] = val.FALSE
+            return Ok(None)
+        }
+        let c = if left {
+            ordering
+        } else {
+            -ordering
+        }
         match op {
             36u32 => c < 0i32,
             37u32 => c <= 0i32,

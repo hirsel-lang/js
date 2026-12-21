@@ -2835,7 +2835,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         compile_expr_into(mut c, e, tr)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, tr, 0u32), sp)
                     },
-                    ElemSpread(e) => {
+                    ElemSpread(e, _) => {
                         compile_expr_into(mut c, e, tr)?
                         emit_spread(mut c, dst, tr, sp)?
                     },
@@ -2848,7 +2848,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let vr = alloc_reg(mut c, sp)?
             for pr in props {
                 match pr {
-                    PSpread(e) => {
+                    PSpread(e, _) => {
                         compile_expr_into(mut c, e, vr)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_OBJ_SPREAD, dst, vr, 0u32), sp)
                     },
@@ -3006,11 +3006,11 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let cur_r = alloc_reg(mut c, sp)?
             let one_r = alloc_reg(mut c, sp)?
             let reference = assignment_ref(mut c, target, Some(cur_r), sp)?
-            let _ = emit(mut c, bc.enc_abc(bc.OP_POS, cur_r, cur_r, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_NUMERIC, cur_r, cur_r, 0u32), sp)
             if !is_prefix {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
             }
-            let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, one_r, 1i32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_UNIT, one_r, cur_r, 0u32), sp)
             let _ = emit(
                 mut c,
                 bc.enc_abc(

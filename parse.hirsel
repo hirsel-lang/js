@@ -1581,8 +1581,8 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
             for el in elems {
                 match el {
                     ElemHole => list.push(mut pe, PatHole),
-                    ElemSpread(e) => {
-                        if list.len(pe) + 1 != list.len(elems) {
+                    ElemSpread(e, comma) => {
+                        if comma || list.len(pe) + 1 != list.len(elems) {
                             return Error(err_at(p, sp, string.from("rest element must be last")))
                         }
                         list.push(mut pe, PatElemRest(expr_to_pat(mut p, e)?))
@@ -1607,8 +1607,8 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
             let mut pp: List[ast.PatProp] = list.new()
             for pr in props {
                 match pr {
-                    PSpread(e) => {
-                        if list.len(pp) + 1 != list.len(props) {
+                    PSpread(e, comma) => {
+                        if comma || list.len(pp) + 1 != list.len(props) {
                             return Error(err_at(p, sp, string.from("rest property must be last")))
                         }
                         list.push(mut pp, PatRest(expr_to_pat(mut p, e)?))
@@ -2328,7 +2328,8 @@ fn parse_array_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
             continue
         }
         if eat(mut p, DotDotDot) {
-            list.push(mut elems, ElemSpread(parse_assign(mut p)?))
+            let spread = parse_assign(mut p)?
+            list.push(mut elems, ElemSpread(spread, cur_kind(p) == Comma))
         } else {
             list.push(mut elems, ElemExpr(parse_assign(mut p)?))
         }
@@ -2346,7 +2347,8 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         let psp = cur_span(p)
         if eat(mut p, DotDotDot) {
-            list.push(mut props, PSpread(parse_assign(mut p)?))
+            let spread = parse_assign(mut p)?
+            list.push(mut props, PSpread(spread, cur_kind(p) == Comma))
             if !eat(mut p, Comma) {
                 break
             }

@@ -17,7 +17,13 @@ pkg type JoinWork: send {
     reserved: u64
 }
 
-fn join_push(mut vm: Vm, mut work: JoinWork, array: u64, separator: u64) -> Result[(), u64] {
+fn join_push(
+    mut vm: Vm,
+    mut work: JoinWork,
+    array: u64,
+    separator: u64,
+    width: u64,
+) -> Result[(), u64] {
     if list.len(work.stack) >= int.widen(vm.cell_limits.depth) {
         vm.stop = Some(js.limit_error(Depth))
         return Error(val.UNDEFINED)
@@ -25,7 +31,6 @@ fn join_push(mut vm: Vm, mut work: JoinWork, array: u64, separator: u64) -> Resu
     if let Error(_) = heap.charge(mut vm.h, bytes[JoinFrame]) {
         return Error(val.UNDEFINED)
     }
-    let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(array))].elems)
     work.reserved += bytes[JoinFrame]
     list.push(
         mut work.stack,
@@ -41,8 +46,12 @@ fn join_push(mut vm: Vm, mut work: JoinWork, array: u64, separator: u64) -> Resu
 }
 
 fn start_join_work(mut vm: Vm, recv: u64, args: List[u64]) -> Result[JoinWork, u64] {
+    let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
+    start_join_width(mut vm, recv, arg_or(args, 0), width)
+}
+
+fn start_join_width(mut vm: Vm, recv: u64, separator: u64, width: u64) -> Result[JoinWork, u64] {
     let comma = val.box_str(intern_or_throw(mut vm, string.from(","))?)
-    let separator = arg_or(args, 0)
     let mut work = JoinWork(
         phase: if separator == val.UNDEFINED {
             JoinRead
@@ -55,7 +64,7 @@ fn start_join_work(mut vm: Vm, recv: u64, args: List[u64]) -> Result[JoinWork, u
         default_separator: comma,
         reserved: 0,
     )
-    join_push(mut vm, mut work, recv, comma)?
+    join_push(mut vm, mut work, recv, comma, width)?
     Ok(take work)
 }
 
@@ -110,23 +119,32 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
                 work.phase = JoinCopy(frame.separator, 0)
                 return Ok(Continue)
             }
+            let value = if let Some(v) = reply {
+                v
+            } else if val.is_kind(frame.array, val.KIND_ARR) {
+                let aid: u64 = int.widen(val.unbox_handle(frame.array))
+                array_property(vm, aid, frame.index)
+            } else {
+                let key = intern_or_throw(mut vm, "\(frame.index)")?
+                match read_prop(mut vm, frame.array, key)? {
+                    Getter(g) => return Ok(Invoke(g, frame.array, list.new())),
+                    Value(v) => v,
+                }
+            }
             work.stack[depth - 1].index += 1
             work.stack[depth - 1].needs_separator = true
-            let aid: u64 = int.widen(val.unbox_handle(frame.array))
-            if frame.index < list.len(vm.h.arrs[aid].elems) {
-                let value = array_property(vm, aid, frame.index)
-                if val.is_kind(value, val.KIND_ARR) {
-                    for ancestor in work.stack {
-                        if ancestor.array == value {
-                            return Ok(Continue)
-                        }
+            if val.is_kind(value, val.KIND_ARR) {
+                for ancestor in work.stack {
+                    if ancestor.array == value {
+                        return Ok(Continue)
                     }
-                    let comma = work.default_separator
-                    join_push(mut vm, mut work, value, comma)?
-                } else if value != val.UNDEFINED && value != val.NULL && value != val.HOLE {
-                    work.convert = coerce_start(value, true)
-                    work.phase = JoinValue
                 }
+                let comma = work.default_separator
+                let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(value))].elems)
+                join_push(mut vm, mut work, value, comma, width)?
+            } else if !nullish(value) {
+                work.convert = coerce_start(value, true)
+                work.phase = JoinValue
             }
         },
     }

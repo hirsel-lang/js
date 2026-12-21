@@ -216,6 +216,10 @@ pkg const OP_STORE_TEMPLATE: u32 = 99u32 // ABC: freeze cooked r[a] and raw r[c]
 
 pkg const OP_DELETE_SUPER: u32 = 100u32 // Reject a super reference before property-key coercion.
 
+pkg const OP_TO_NUMERIC: u32 = 101u32 // ToNumeric keeps BigInt, unlike unary plus.
+
+pkg const OP_UNIT: u32 = 102u32 // ABC: r[a] = one of the numeric type of r[b].
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

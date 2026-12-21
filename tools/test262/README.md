@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 21,851
+859 source-limit cases and 66 execution-limit cases. The floor is 21,907
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -168,3 +168,12 @@ Ten cases now pass. One earlier false pass, language/expressions/delete/S11.4.1_
 now fails visibly (D-NW-JS-DELETE). It expects a script global for `this`.
 The strict cell receives undefined, so deleting `this.x` throws TypeError.
 The partition is unchanged.
+
+Array-like join, fill and reverse raised the floor from 21,851 to 21,866.
+The full run had 3,380 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 38 execution limits.
+
+Exact mixed BigInt comparisons, string parsing and numeric updates raised the floor from 21,866 to 21,896.
+The full run had 3,350 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 38 execution limits.
+
+Generic concat and rejecting commas following assignment rest targets raised the floor from 21,896 to 21,907.
+The full run had 3,339 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 38 execution limits.

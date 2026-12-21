@@ -1885,13 +1885,7 @@ fn invoke_builtin(
                         string.from("Cannot convert non-integer number to BigInt"),
                     )
                 }
-                match (float.to_int(f) : Result[i64, FloatError]) {
-                    Ok(iv) => bigint_js.from_i64(iv),
-                    Error(_) => match bigint_js.parse(num_to_string(f)) {
-                        Ok(take b) => take b,
-                        Error(take e) => return Err_syntax(mut vm, take e)
-                    },
-                }
+                bigint_js.from_finite(f)
             } else {
                 let s = to_string_native(mut vm, a)?
                 match bigint_js.parse(s) {

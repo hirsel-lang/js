@@ -547,9 +547,28 @@ pkg fn to_i64(a: BigInt) -> Option[i64] {
     }
 }
 
+// Recover the integer part of a finite binary64 directly from its significand.
+// Formatting the number first can round large integers to a different value.
+pkg fn from_finite(f: f64) -> BigInt {
+    let bits = float.to_bits64(f)
+    let exponent = (bits >> 52u64) & 2047u64
+    if exponent < 1023 {
+        return zero()
+    }
+    let significand = (bits & 4503599627370495u64) | 4503599627370496u64
+    let mut result = if exponent < 1075 {
+        from_u64(significand >> (1075u64 - exponent))
+    } else {
+        shl(from_u64(significand), exponent - 1075)
+    }
+    result.neg = bits >> 63u64 != 0
+    take result
+}
+
 pkg fn parse(text: String) -> Result[BigInt, String] {
-    let trimmed = std.string.trim_ascii(text)
-    let raw = string.as_bytes(string.from(trimmed))
+    let data = string.as_bytes(text)
+    let (begin, end) = lex.trim_bounds(data, true, true)
+    let raw = list.slice(data, begin, end)
     let n = list.len(raw)
     if n == 0u64 {
         return Ok(zero())
@@ -566,7 +585,7 @@ pkg fn parse(text: String) -> Result[BigInt, String] {
         return Error(string.from("Cannot convert string to a BigInt"))
     }
     let mut radix: u64 = 10u64
-    if i + 1u64 < n && raw[i] == b'0' {
+    if i == 0 && i + 1u64 < n && raw[i] == b'0' {
         let c1 = raw[i + 1u64]
         if c1 == b'x' || c1 == b'X' {
             radix = 16u64
@@ -587,10 +606,6 @@ pkg fn parse(text: String) -> Result[BigInt, String] {
     let mut any = false
     while i < n {
         let ch = raw[i]
-        if ch == b'_' {
-            i += 1u64
-            continue
-        }
         let Some(d) = int.ascii_digit(ch, int.narrow(radix)) else {
             return Error(string.from("Cannot convert string to a BigInt"))
         }

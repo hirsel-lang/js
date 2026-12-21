@@ -187,7 +187,11 @@ pkg fn start_array_edit(
         0
     }
     let aid: u64 = int.widen(val.unbox_handle(recv))
-    let size = list.len(vm.h.arrs[aid].elems)
+    let size = if bid == B_ARR_CONCAT && !val.is_kind(recv, val.KIND_ARR) {
+        1
+    } else {
+        list.len(vm.h.arrs[aid].elems)
+    }
     if bid == B_ARR_SPLICE || bid == B_ARR_TO_SPLICED {
         let len: i64 = int.narrow(size)
         let from = array_arg_index(
@@ -293,7 +297,11 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     }
     if bid == B_ARR_CONCAT {
         if work.cursor < work.size {
-            let value = array_property(vm, aid, work.cursor)
+            let value = if val.is_kind(work.recv, val.KIND_ARR) {
+                array_property(vm, aid, work.cursor)
+            } else {
+                work.recv
+            }
             work.cursor += 1
             return array_edit_append(mut vm, mut work, value, false)
         }
@@ -487,6 +495,51 @@ fn splice_read(
             Ok(Continue)
         },
     }
+}
+
+// Read both sides before writing either one. A hole deletes the opposite
+// property only when that side was present.
+fn reverse_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if w.index >= w.size / 2 {
+        return Ok(Complete(w.recv))
+    }
+    let lower = w.index
+    let upper = w.size - 1 - lower
+    let value = match reply {
+        Some(v) => v,
+        None => w.current,
+    }
+    match w.phase {
+        ReverseRead => return splice_read(mut vm, mut w, lower, ReverseUpper),
+        ReverseUpper => {
+            w.acc = value
+            return splice_read(mut vm, mut w, upper, ReverseLowerWrite)
+        },
+        ReverseLowerWrite => {
+            w.current = value
+            w.phase = ReverseUpperWrite
+            let key = intern_or_throw(mut vm, "\(lower)")?
+            if value != val.HOLE {
+                return generic_set(mut vm, w.recv, key, value)
+            }
+            if w.acc != val.HOLE && !delete_property(mut vm, w.recv, key) {
+                return Err_type(mut vm, "cannot delete lower property")
+            }
+        },
+        ReverseUpperWrite => {
+            w.index += 1
+            w.phase = ReverseRead
+            let key = intern_or_throw(mut vm, "\(upper)")?
+            if w.acc != val.HOLE {
+                return generic_set(mut vm, w.recv, key, w.acc)
+            }
+            if w.current != val.HOLE && !delete_property(mut vm, w.recv, key) {
+                return Err_type(mut vm, "cannot delete upper property")
+            }
+        },
+        _ => fail("invalid reverse phase"),
+    }
+    Ok(Continue)
 }
 
 fn splice_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[CallbackNext, u64] {

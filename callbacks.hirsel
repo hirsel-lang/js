@@ -90,6 +90,7 @@ pkg type CallbackOp: send =
     | Collect(CollectWork)
     | Settle(SettleWork)
     | InvokeThen(ThenWork)
+    | InstancePrototype(u64, u64)
     | Finally(FinallyWork)
     | Entries(EntriesWork)
     | SetOperation(SetOperationWork)
@@ -601,6 +602,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || uses_entries_work(bid)
         || bid == B_PROM_CTOR
         || bid == B_PROM_CATCH
+        || bid == B_PROM_THEN
         || bid == B_PROM_FINALLY
         || bid == B_FINALLY_OK
         || bid == B_FINALLY_ERR
@@ -767,6 +769,17 @@ fn prepare_callback_op(
     if bid == B_PROM_CTOR {
         return Ok(Settle(start_promise_executor(mut vm, args)?))
     }
+    if bid == B_PROM_THEN {
+        if !val.is_kind(recv, val.KIND_PROMISE) {
+            return Err_type(mut vm, "incompatible promise receiver")
+        }
+        return Ok(InvokeThen(ThenWork(
+            receiver: recv,
+            fulfilled: arg_or(args, 0),
+            rejected: arg_or(args, 1),
+            phase: ReadConstructor,
+        )))
+    }
     if bid == B_PROM_CATCH || bid == B_PROM_FINALLY {
         return start_then(mut vm, bid, recv, arg_or(args, 0))
     }
@@ -906,6 +919,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
         InvokeThen(mut work) => then_step(mut vm, mut work, reply),
+        InstancePrototype(lhs, rhs) => instance_prototype(mut vm, lhs, rhs, reply),
         Finally(mut work) => finally_step(mut vm, mut work, reply),
         Entries(mut work) => entries_next(mut vm, mut work, reply),
         SetOperation(mut work) => set_operation_step(mut vm, mut work, reply),
@@ -955,6 +969,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Collect(w) => w.reserved,
         Settle(_) => 0,
         InvokeThen(_) => 0,
+        InstancePrototype(_, _) => 0,
         Finally(_) => 0,
         Entries(w) => w.reserved,
         SetOperation(_) => 0,
@@ -1208,6 +1223,10 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),
+        InstancePrototype(lhs, rhs) => {
+            heap.root(mut roots, lhs)
+            heap.root(mut roots, rhs)
+        },
         InvokeThen(w) => {
             heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.fulfilled)

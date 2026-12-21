@@ -796,6 +796,9 @@ fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
     if !val.is_kind(target, val.KIND_ARR) {
         return false
     }
+    if array_special(vm, int.widen(val.unbox_handle(target))) {
+        return true
+    }
     if is_async
         && option.is_some(array_named(vm, target, heap.key_from_sym(heap.SYM_ASYNC_ITERATOR))) {
         return true
@@ -2695,6 +2698,10 @@ fn exec_op(
             if !is_callable(rhs) {
                 return Err_type(mut vm, "instanceof requires a callable right operand")
             }
+            if iter_object(lhs) && native_is(vm, rhs, B_FN_PROTO) {
+                queue_callback_op(mut vm, InstancePrototype(lhs, rhs), base + a)?
+                return Ok(None)
+            }
             let matches = check_instanceof(mut vm, lhs, rhs)?
             vm.regs[base + a] = val.box_bool(matches)
             Ok(None)
@@ -3877,21 +3884,39 @@ fn dispatch_call(
     Ok(())
 }
 
+// A callable with no intrinsic prototype may have an accessor there.
+// Evaluate it once, and only for an object left operand.
+fn instance_prototype(
+    mut vm: Vm,
+    lhs: u64,
+    rhs: u64,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
+    let proto = if let Some(value) = reply {
+        value
+    } else {
+        let methods = val.box_obj(val.KIND_OBJ, vm.h.proto_function)
+        match read_prop(mut vm, methods, vm.key_prototype)? {
+            Getter(g) => return Ok(Invoke(g, rhs, list.new())),
+            Value(value) => value,
+        }
+    }
+    if !iter_object(proto) {
+        return Err_type(mut vm, "instanceof requires an object prototype")
+    }
+    if proto == val.box_obj(val.KIND_ARR, vm.h.proto_array) && val.is_kind(lhs, val.KIND_ARR) {
+        return Ok(Complete(val.box_bool(lhs != proto)))
+    }
+    let target = descriptor_owner(vm, proto)
+    let found = target != heap.NO_HANDLE && has_prototype(mut vm, lhs, target)?
+    Ok(Complete(val.box_bool(found)))
+}
+
 fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
     if !iter_object(lhs) {
         return Ok(false)
     }
-    let target_proto = if native_is(vm, rhs, B_FN_PROTO) {
-        let key = vm.key_prototype
-        let proto = get_data_prop_by_key(mut vm, rhs, key)?
-        if !iter_object(proto) {
-            return Err_type(mut vm, "instanceof requires an object prototype")
-        }
-        if !val.is_kind(proto, val.KIND_OBJ) {
-            return Ok(false)
-        }
-        val.unbox_handle(proto)
-    } else if val.is_kind(rhs, val.KIND_CLOSURE) {
+    let target_proto = if val.is_kind(rhs, val.KIND_CLOSURE) {
         let proto = ordinary_prototype(mut vm, rhs)?
         if proto == heap.NO_HANDLE {
             let pid = vm.h.closures[int.widen(val.unbox_handle(rhs))].proto_idx
@@ -3910,6 +3935,10 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         }
         proto
     }
+    has_prototype(mut vm, lhs, target_proto)
+}
+
+fn has_prototype(mut vm: Vm, lhs: u64, target_proto: u32) -> Result[bool, u64] {
     let object = if val.is_kind(lhs, val.KIND_ARR) {
         vm.h.arrs[int.widen(val.unbox_handle(lhs))].props
     } else if val.is_kind(lhs, val.KIND_OBJ) {

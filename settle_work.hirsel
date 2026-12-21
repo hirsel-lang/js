@@ -14,7 +14,7 @@ pkg type SettleWork: send {
     threw: bool
 }
 
-type ThenPhase: send = ReadThen | CallThen | ReturnThen
+type ThenPhase: send = ReadThen | CallThen | ReturnThen | ReadConstructor
 
 type ThenWork: send {
     receiver: u64,
@@ -42,6 +42,27 @@ fn start_then(mut vm: Vm, bid: u32, receiver: u64, handler: u64) -> Result[Callb
 
 fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
     let method = match w.phase {
+        ReadConstructor => {
+            let ctor = if let Some(value) = reply {
+                value
+            } else {
+                let key = intern_or_throw(mut vm, "constructor")?
+                match read_prop(mut vm, w.receiver, key)? {
+                    Getter(g) => return Ok(Invoke(g, w.receiver, list.new())),
+                    Value(v) => v,
+                }
+            }
+            if ctor != val.UNDEFINED && !iter_object(ctor) {
+                return Err_type(mut vm, "invalid promise constructor")
+            }
+            let next = attach_promise_then(
+                mut vm,
+                val.unbox_handle(w.receiver),
+                w.fulfilled,
+                w.rejected,
+            )?
+            return Ok(Complete(val.box_obj(val.KIND_PROMISE, next)))
+        },
         ReadThen => {
             let key = intern_or_throw(mut vm, "then")?
             match read_prop(mut vm, w.receiver, key)? {

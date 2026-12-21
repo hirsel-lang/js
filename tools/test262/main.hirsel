@@ -1,0 +1,165 @@
+fn cell_limits() -> js.CellLimits {
+    js.CellLimits(
+        steps: 20000000,
+        charged_bytes: 4194304,
+        source_bytes: 8192,
+        depth: 64,
+        calls: 8,
+        wire_bytes: 16384,
+        result_bytes: 16384,
+        log_bytes: 8192,
+        log_count: 64,
+        diagnostic_bytes: 4096,
+        diagnostic_frames: 12,
+    )
+}
+
+fn read(d: Dir, path: String) -> String waits {
+    let mut text = string.new()
+    if let Error(_) = std.file.read_string(d, mut text, path) {
+        fail("cannot read \(path)")
+    }
+    take text
+}
+
+fn field(header: String, key: String) -> String {
+    let mut at = 0u64
+    while let Some((line, next)) = string.next_line(header, at) {
+        at = next
+        if string.starts_with(string.trim_ascii(line), key) {
+            return string
+                .from(string
+                .trim_ascii(string.slice(
+                string.trim_ascii(line),
+                string.byte_len(key),
+                string.byte_len(string.trim_ascii(line)),
+            )))
+        }
+    }
+    ""
+}
+
+fn run_case(root: Dir, harness: String, path: String) -> String waits {
+    if string.contains(path, "_FIXTURE") {
+        return "skip:module-fixture"
+    }
+    let file = read(root, path)
+    let Some((_, rest)) = string.split_once(file, "/*---") else {
+        return "skip:no-metadata"
+    }
+    let Some((meta, body)) = string.split_once(rest, "---*/") else {
+        return "fail:metadata"
+    }
+    let flags = field(meta, "flags:")
+    if string.contains(meta, "\nflags:") && !string.starts_with(flags, "[") {
+        return "skip:block-flags"
+    }
+    if string.contains(flags, "module") {
+        return "skip:module"
+    }
+    if string.contains(flags, "async") {
+        return "skip:async-host"
+    }
+    if string.contains(flags, "noStrict") {
+        return "skip:sloppy"
+    }
+    if string.contains(flags, "raw") {
+        return "skip:raw-script"
+    }
+    if string.contains(body, "$262") {
+        return "skip:host-hooks"
+    }
+    let phase = field(meta, "phase:")
+    let expected = field(meta, "type:")
+    if string.contains(meta, "\nnegative:") && (phase == "" || expected == "") {
+        return "fail:negative-metadata"
+    }
+    if phase == "resolution" {
+        return "skip:resolution"
+    }
+    // Parse errors must occur before harness installation and never execute guest code.
+    if phase == "parse" || phase == "early" {
+        return match js.codemode_compile(body, list.new(), cell_limits()) {
+            Error(e) if e.error.kind == Syntax && e.error.name == expected => "refused:syntax",
+            Error(e) if e.error.kind == Limit => "limit:compile",
+            _ => "fail:parse",
+        }
+    }
+    let mut source = string.from(harness)
+    let includes = field(meta, "includes:")
+    if string.contains(meta, "\nincludes:") {
+        if !string.starts_with(includes, "[") || !string.ends_with(includes, "]") {
+            return "skip:block-includes"
+        }
+        let names = string.slice(includes, 1, string.byte_len(includes) - 1)
+        let mut start = 0u64
+        while start < string.byte_len(names) {
+            let end = match string.find(names, start, ",") {
+                Some(i) => i,
+                None => string.byte_len(names)
+            }
+            let name = string.trim_ascii(string.slice(names, start, end))
+            if !std.path.is_valid(name) {
+                return "fail:include"
+            }
+            string.push(mut source, read(root, "harness/\(name)"))
+            string.push(mut source, "\n")
+            start = end + 1
+        }
+    }
+    string.push(mut source, body)
+    string.push(mut source, "\n;return true;")
+    if string.byte_len(source) > cell_limits().source_bytes {
+        return "skip:source-budget"
+    }
+    let result = match isolate(
+        fn() -> js.CellOutcome {
+            js.evaluate(source, cell_limits())
+        },
+    ) {
+        Ok(Ok(take v)) => take v,
+        Ok(Error(_)) => return "fail:engine",
+        Error(_) => return "limit:admission",
+    }
+    if let Some(err) = result.error {
+        if phase == "runtime" && err.kind == Runtime && err.name == expected {
+            return "refused:runtime"
+        }
+        if err.kind == Limit {
+            return "limit:execution"
+        }
+        return "fail:\(err.name)"
+    }
+    if phase != "" {
+        return "fail:missing-error"
+    }
+    if result.value_json != Some(clone(b"true")) {
+        return "fail:completion"
+    }
+    "pass"
+}
+
+pub fn main(argv: Args, root: Dir, out: Stdout) -> Result[(), Exit] waits {
+    let path = option.unwrap(args.get(argv, 0))
+    let ids = read(root, path)
+    let mut harness = string.from(
+        "class Test262Error extends Error { static thrower(message) { throw new Test262Error(message); } } function $DONOTEVALUATE() { throw 'Test262: This statement should not be evaluated.'; }",
+    )
+    string.push(mut harness, "\n")
+    string.push(mut harness, read(root, "harness/assert.js"))
+    string.push(mut harness, "\n")
+    let mut failed = false
+    let mut at = 0u64
+    while let Some((id, next)) = string.next_line(ids, at) {
+        at = next
+        let verdict = run_case(root, harness, id)
+        result.unwrap(stdout.write(out, "\(verdict)\t\(id)\n"))
+        if string.starts_with(verdict, "fail:") || string.starts_with(verdict, "limit:") {
+            failed = true
+        }
+    }
+    if failed || at == 0 {
+        return Error(Exit(status: 1))
+    }
+    Ok(())
+}

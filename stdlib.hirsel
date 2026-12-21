@@ -1288,42 +1288,37 @@ fn invoke_builtin(
         }
     }
     if bid == B_STR_PAD_START || bid == B_STR_PAD_END {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let cur_len = str_js.utf16_len(vm.h.strs, val.unbox_str(recv))
-            let target_len = val.to_uint32(to_number(mut vm, arg_or(args, 0u64))?)
-            if target_len <= cur_len {
-                return Ok(recv)
-            }
-            let pad = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
-                to_string_native(mut vm, args[1u64])?
-            } else {
-                string.from(" ")
-            }
-            if string.byte_len(pad) == 0u64 {
-                return Ok(recv)
-            }
-            let need: u64 = int.widen(target_len - cur_len)
-            admit_bulk(mut vm, need / string.byte_len(pad) + 1u64)?
-            let mut fill = string.new()
-            while string.byte_len(fill) < need {
-                string.push(mut fill, pad)
-            }
-            let mut fill_bytes = string.into_bytes(take fill)
-            if list.len(fill_bytes) > need {
-                list.truncate(mut fill_bytes, need)
-            }
-            let fill_s = result.unwrap(string.from_utf8(take fill_bytes))
-            let mut out = string.new()
-            if bid == B_STR_PAD_START {
-                string.push(mut out, fill_s);
-                string.push(mut out, s)
-            } else {
-                string.push(mut out, s);
-                string.push(mut out, fill_s)
-            }
-            alloc_str_val(mut vm, take out)
+        let sid = val.unbox_str(recv)
+        let current = str_js.utf16_len(vm.h.strs, sid)
+        let target = val.to_uint32(to_number(mut vm, arg_or(args, 0u64))?)
+        if target <= current {
+            return Ok(recv)
         }
+        let fill = if arg_or(args, 1u64) == val.UNDEFINED {
+            alloc_str_val(mut vm, string.from(" "))?
+        } else {
+            to_str_val(mut vm, args[1])?
+        }
+        let pad = val.unbox_str(fill)
+        let width: u64 = int.widen(str_js.utf16_len(vm.h.strs, pad))
+        if width == 0 {
+            return Ok(recv)
+        }
+        // StringPad truncates by UTF-16 code unit, including halfway through a pair.
+        let need: u64 = int.widen(target - current)
+        admit_bulk(mut vm, need + 1)?
+        let pattern = str_js.to_utf16(vm.h.strs, pad)
+        let mut units: List[u16] = list.with_capacity(need)
+        for i in 0u64 .. need {
+            list.push(mut units, pattern[i % width])
+        }
+        let padding = val.unbox_str(str_from_utf16(mut vm, take units)?)
+        let joined = if bid == B_STR_PAD_START {
+            str_concat(mut vm, padding, sid)?
+        } else {
+            str_concat(mut vm, sid, padding)?
+        }
+        return Ok(val.box_str(joined))
     }
     if bid == B_STR_SPLIT {
         return {
@@ -1988,6 +1983,10 @@ fn invoke_builtin(
             def_data_prop(mut vm, oid, string.from("reject"), val.box_obj(val.KIND_NATIVE, rej_id))?
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
+    }
+    if (bid == B_PROM_THEN || bid == B_PROM_CATCH || bid == B_PROM_FINALLY)
+        && !val.is_kind(recv, val.KIND_PROMISE) {
+        return Err_type(mut vm, string.from("incompatible promise receiver"))
     }
     if bid == B_PROM_THEN {
         return {

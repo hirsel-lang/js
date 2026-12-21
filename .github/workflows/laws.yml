@@ -1,10 +1,9 @@
 name: Package laws
-
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
-    tags: ['v*']
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
@@ -18,8 +17,23 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
-
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+    with:
+      paths: |-
+        .
+      tests: |-
+        .
+      required: |-
+        hirsel.ai/js@1/laws/law_test262_padding_abrupt_resume_and_promise_brand
+        hirsel.ai/js@1/laws/law_test262_profile
+      floors: '{".":16}'
+      corpus: |-
+        .
+      corpus-required: |-
+        hirsel.ai/js@1/laws/law_test262_padding_abrupt_resume_and_promise_brand
+        hirsel.ai/js@1/laws/law_test262_profile
+      corpus-floors: '{".":16}'
+      package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -27,13 +41,49 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@4c1aaa178ef5ca2d752575631d38dc0d44d7dcda
-      - name: Fetch locked dependencies
-        run: hirsel fetch . --locked
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build and run the wasm32 compute SDK
+      - run: hirsel sdk ts . --target wasm32-unknown-unknown --entry hirsel.ai/js@1/js/evaluate --frozen --package-store vendor --output js-sdk
+      - run: node tools/wasm-smoke.mjs js-sdk
+
+  test262:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, kiln]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/testing
+          ref: ac3b82934a11fe045881be7056ff4d39f907f2f7
+          path: ci-testing
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tc39/test262
+          ref: 3bdf15a6e251c469fea90cc613486b84272785a7
+          path: cases
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+      - name: Build the packed JS consumer offline
         run: |
-          hirsel sdk ts . --target wasm32 --frozen --output "$RUNNER_TEMP/js-sdk"
-          node tools/wasm-smoke.mjs "$RUNNER_TEMP/js-sdk"
+          hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/tools/test262
+          hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg > consumer/JS.pack
+          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage JS
+          hirsel lock consumer --offline
+          hirsel build consumer --frozen --grant Stdout --grant LaunchReadOnlyDir=cases -o corpus
+      - run: git -C cases ls-files test > cases/ids
+      - run: ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" -- ids > results.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test262
+          path: |
+            results.tsv
+            cases/ids
+          if-no-files-found: error

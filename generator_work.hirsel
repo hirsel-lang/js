@@ -51,6 +51,11 @@ pkg fn gen_step(
 ) -> Result[CallbackNext, u64] {
     let (value, done) = if !work.started {
         work.started = true
+        // GeneratorResumeAbrupt completes a fresh generator without entering its frame.
+        let index: u64 = int.widen(work.gid)
+        if work.is_throw && vm.h.gens[index].state == heap.GEN_SUSPENDED_START {
+            vm.h.gens[index].state = heap.GEN_COMPLETED
+        }
         if !gen_is_completed(vm, work.gid) {
             return Ok(Resume(work.gid, work.send, work.is_throw))
         }

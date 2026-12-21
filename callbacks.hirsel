@@ -823,7 +823,13 @@ fn launch_call(
             let destination = work.destination
             work.awaiting = true
             list.push(mut vm.callback_work, take work)
+            let depth = list.len(vm.callback_work)
             let resumed = resume_generator(mut vm, gid, send, is_throw, destination)
+            // A throw that escaped the resumed frame already released this work.
+            if list.len(vm.callback_work) < depth {
+                resumed?
+                return Ok(true)
+            }
             await_call(mut vm, take resumed, Resume(gid, send, is_throw))?
         },
         Complete(value) => {

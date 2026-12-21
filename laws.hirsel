@@ -2638,3 +2638,38 @@ fn law_oxc_parser_profile() -> Result[(), ()] {
     assert_js("var x = 1; var x = 2; { let x = 3; } return x", "2")
     Ok(())
 }
+
+// tc39/test262 3bdf15a6e251c469fea90cc613486b84272785a7, test/built-ins/.
+// Observe lone surrogates through charCodeAt, before the JSON boundary.
+@test
+fn law_test262_padding_abrupt_resume_and_promise_brand() -> Result[(), ()] {
+    assert_js(
+        "function* g(){yield 1;try{yield 2}catch(e){yield 3}} const it=g(), e={}; it.next();let caught=false;try{it.throw(e)}catch(x){caught=x===e}return [caught,it.next().done]",
+        "[true,true]",
+    )
+    assert_js(
+        "const r=/./gu; r.lastIndex=3; const m=r.exec('😀😁'); return [m[0],r.lastIndex]",
+        "[\"😁\",4]",
+    )
+    assert_js(
+        "const r=/./uy; r.lastIndex=1; return [r.test('😀'),r.lastIndex,'😁x'.search(/x/u)]",
+        "[true,2,2]",
+    )
+    // String/prototype/{padStart,padEnd}/normal-operation.js
+    assert_js(
+        "const s='abc'.padStart(6,'💩'); return [s.length,s.charCodeAt(2),s.slice(3)]",
+        "[6,55357,\"abc\"]",
+    )
+    assert_js(
+        "const s='abc'.padEnd(6,'💩'); return [s.length,s.charCodeAt(5),s.slice(0,5)]",
+        "[6,55357,\"abc💩\"]",
+    )
+    // GeneratorPrototype/throw/from-state-suspended-start.js
+    assert_js(
+        "function* g(){yield 1;yield 2} const it=g(), e={}; let caught=false; try{it.throw(e)}catch(x){caught=x===e} const r=it.next();return [caught,r.done,r.value===undefined]",
+        "[true,true,true]",
+    )
+    // Promise/prototype/then/S25.4.5.3_A2.1_T1.js
+    assert_js_fails("new Promise(function(){}).then.call(3,function(){},function(){})", "TypeError")
+    Ok(())
+}

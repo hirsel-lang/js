@@ -75,6 +75,8 @@ pkg const SUB_URL_PARAMS: u8 = 4u8
 
 pkg const SUB_ITER: u8 = 5u8
 
+pkg const SUB_GUEST_ITER: u8 = 6u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`

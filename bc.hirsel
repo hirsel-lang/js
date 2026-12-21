@@ -148,7 +148,7 @@ pkg const OP_NEW_SPREAD: u32 = 66u32 // ABC:  r[a] = new r[a](...args_arr=r[c])
 
 pkg const OP_RET: u32 = 67u32 // ABC:  return r[a]
 
-pkg const OP_ITER_INIT: u32 = 68u32 // ABC:  r[a] = iter(r[b]), c=is_async
+pkg const OP_ITER_INIT: u32 = 68u32 // ABC: r[a] = iter(r[b]), c=1 async, c=2 binding
 
 pkg const OP_ITER_NEXT: u32 = 69u32 // ABC:  (r[a], r[a+1]) = next(r[b]) (val, done_bool)
 
@@ -156,7 +156,8 @@ pkg const OP_FOR_IN_KEYS: u32 = 70u32 // ABC:  r[a] = enumerable keys array of r
 
 pkg const OP_OBJ_REST: u32 = 71u32 // ABC:  r[a] = copy_except(r[b], keys_arr=r[c])
 
-pkg const OP_ARR_SLICE: u32 = 72u32 // ABC:  r[a] = array_slice(r[b], from=c)
+pkg const OP_REQUIRE_OBJECT: u32 =
+    72u32 // Reject nullish object binding sources before computed keys.
 
 pkg const OP_THROW: u32 = 73u32 // ABC:  throw r[a]
 
@@ -179,6 +180,10 @@ pkg const OP_TO_KEY: u32 = 81u32 // ABC:  r[a] = ToPrimitive(r[b], string), once
 pkg const OP_LOAD_CLOSURE: u32 = 82u32 // ABC: r[a] = frame.closure
 
 pkg const OP_LOAD_ARGUMENTS: u32 = 83u32 // ABC: r[a] = the frame arguments object
+
+pkg const OP_CONST_WRITE: u32 = 84u32 // Throws on a write to an immutable binding.
+
+pkg const OP_ITER_CLOSE: u32 = 85u32 // Close r[b] if still open, r[a] scratch.
 
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)

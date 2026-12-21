@@ -336,7 +336,7 @@ fn end_scope(mut c: Compiler, sp: val.Span) {
     free_to(mut c, pop_to)
 }
 
-type Binding = BLocal(u32, bool, bool) | BUpval(u32, bool) | BGlobal(String)
+type Binding = BLocal(u32, bool, bool) | BUpval(u32, bool, bool) | BGlobal(String)
 
 fn resolve_local_in(fc: FnCompiler, name: String) -> Option[(u64, u32, bool, bool)] {
     let mut i = list.len(fc.locals)
@@ -398,18 +398,20 @@ fn use_arguments(mut c: Compiler, idx: u64, name: String, reg: u32) {
     }
 }
 
-fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, bool)] {
+fn resolve_upval_in(mut c: Compiler, fn_idx: u64, name: String) -> Option[(u32, bool, bool)] {
     if fn_idx == 0u64 {
         return None
     }
     let parent = fn_idx - 1u64
-    if let Some((lidx, reg, _, tdz)) = resolve_local_in(c.stack[parent], name) {
+    if let Some((lidx, reg, is_const, tdz)) = resolve_local_in(c.stack[parent], name) {
         c.stack[parent].locals[lidx].is_captured = true
         use_arguments(mut c, parent, name, reg)
-        return Some(add_upval_in(mut c, fn_idx, true, reg, name, tdz))
+        let (uv, check) = add_upval_in(mut c, fn_idx, true, reg, name, tdz)
+        return Some((uv, is_const, check))
     }
-    if let Some((p_uv, tdz)) = resolve_upval_in(mut c, parent, name) {
-        return Some(add_upval_in(mut c, fn_idx, false, p_uv, name, tdz))
+    if let Some((p_uv, is_const, tdz)) = resolve_upval_in(mut c, parent, name) {
+        let (uv, check) = add_upval_in(mut c, fn_idx, false, p_uv, name, tdz)
+        return Some((uv, is_const, check))
     }
     None
 }
@@ -420,8 +422,8 @@ fn resolve_binding(mut c: Compiler, name: String) -> Binding {
         use_arguments(mut c, idx, name, reg)
         return BLocal(reg, is_const, tdz)
     }
-    if let Some((uv, tdz)) = resolve_upval_in(mut c, idx, name) {
-        return BUpval(uv, tdz)
+    if let Some((uv, is_const, tdz)) = resolve_upval_in(mut c, idx, name) {
+        return BUpval(uv, is_const, tdz)
     }
     BGlobal(clone(name))
 }
@@ -526,6 +528,21 @@ fn collect_hoisted_vars(
             _ => (),
         }
     }
+}
+
+// A var crosses intervening blocks, but may not cross a lexical binding
+// of the same name. Check all branches, including unreachable ones.
+fn check_var_names(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
+    let mut vars: List[String] = list.new()
+    let mut fns: List[u32] = list.new()
+    collect_hoisted_vars(c.tree, stmts, mut vars, mut fns)
+    for name in vars {
+        val.compile_charge(mut c.meter, 1, 0)
+        if local_in_scope(c.stack[cur_idx(c)], name) != None {
+            return Error(comp_err(c, sp, string.from("var conflicts with lexical declaration")))
+        }
+    }
+    Ok(())
 }
 
 fn prepare_block_lexicals(mut c: Compiler, stmts: List[u32]) -> Result[(), val.Diagnostic] {
@@ -867,6 +884,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         SBlock(stmts) => {
             begin_scope(mut c)
             prepare_block_lexicals(mut c, stmts)?
+            check_var_names(mut c, stmts, sp)?
             for s in stmts {
                 compile_stmt(mut c, s)?
             }
@@ -1195,6 +1213,9 @@ fn compile_for_labeled(
                 }
                 bind_pattern(mut c, it.pat, r, is_const, is_decl)?
             }
+            if is_decl {
+                check_var_names(mut c, [body], sp)?
+            }
         },
     }
     let test_pc = cur_pc(c)
@@ -1262,18 +1283,19 @@ fn compile_for_of_labeled(
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, Some(start_pc), false)
     let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
-    if is_await {
-        // For async iterator: iter_next returns a Promise<{value, done}> in val_r; await it and unpack!
-        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, val_r, 0u32), sp)
-        emit_get_prop_name(mut c, val_r + 1u32, val_r, string.from("done"), sp)?
-        emit_get_prop_name(mut c, val_r, val_r, string.from("value"), sp)?
-    }
     let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, val_r + 1u32, sp)
+    if is_await {
+        // ITER_NEXT already splits the value and completion flag.
+        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, val_r, 0u32), sp)
+    }
     begin_scope(mut c)
     match vk {
         Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
         Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
         _ => bind_pattern(mut c, pat, val_r, false, false)?,
+    }
+    if vk == Some(VLet) || vk == Some(VConst) {
+        check_var_names(mut c, [body], sp)?
     }
     compile_stmt(mut c, body)?
     end_scope(mut c, sp)
@@ -1311,6 +1333,9 @@ fn compile_for_in_labeled(
         Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
         _ => bind_pattern(mut c, pat, val_r, false, false)?,
     }
+    if vk == Some(VLet) || vk == Some(VConst) {
+        check_var_names(mut c, [body], sp)?
+    }
     compile_stmt(mut c, body)?
     end_scope(mut c, sp)
     let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
@@ -1331,6 +1356,12 @@ fn compile_switch_labeled(
     begin_scope(mut c)
     let disc_r = alloc_reg(mut c, sp)?
     compile_expr_into(mut c, disc, disc_r)?
+    for cs in cases {
+        prepare_block_lexicals(mut c, cs.body)?
+    }
+    for cs in cases {
+        check_var_names(mut c, cs.body, sp)?
+    }
     push_loop(mut c, take lbl, None, true)
     let n = list.len(cases)
     let mut case_jmps: List[u32] = list.with_capacity(n)
@@ -1420,23 +1451,35 @@ fn bind_pattern(
         },
         PExpr(eid) => emit_store_lhs_expr(mut c, eid, src_reg, sp),
         PArray(elems) => {
-            let mut idx: u32 = 0u32
+            // Destructuring consumes one iterator. Elisions still perform a
+            // step, and a generator return value is never a bound element.
+            let iter = alloc_reg(mut c, sp)?
+            let pair = alloc_regs(mut c, 2u32, sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter, src_reg, 2u32), sp)
             for el in elems {
                 match el {
                     PatHole => {
-                        idx += 1u32
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 1u32), sp)
                     },
                     PatElemRest(sub) => {
                         let r = alloc_reg(mut c, sp)?
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_SLICE, r, src_reg, idx), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, r, 0u32, 0u32), sp)
+                        let top = cur_pc(c)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 0u32), sp)
+                        let done = emit_jmp(mut c, bc.OP_JMP_TRUE, pair + 1u32, sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, r, pair, 0u32), sp)
+                        let again = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                        patch_jmp_to(mut c, again, top)
+                        patch_jmp(mut c, done)
                         bind_pattern(mut c, sub, r, is_const, is_decl)?
                     },
                     PatItem(sub, def_opt) => {
                         let r = alloc_reg(mut c, sp)?
-                        let k_r = alloc_reg(mut c, sp)?
-                        let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, k_r, int.truncate(idx)), sp)
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, r, src_reg, k_r), sp)
-                        free_to(mut c, k_r)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, pair, iter, 0u32), sp)
+                        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
+                        let done = emit_jmp(mut c, bc.OP_JMP_TRUE, pair + 1u32, sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, r, pair, 0u32), sp)
+                        patch_jmp(mut c, done)
                         if let Some(def_e) = def_opt {
                             let u_r = alloc_reg(mut c, sp)?
                             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, u_r, 0u32), sp)
@@ -1447,13 +1490,14 @@ fn bind_pattern(
                             patch_jmp(mut c, j)
                         }
                         bind_pattern(mut c, sub, r, is_const, is_decl)?
-                        idx += 1u32
                     },
                 }
             }
+            let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, pair, iter, 0u32), sp)
             Ok(())
         },
         PObject(props) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_REQUIRE_OBJECT, src_reg, 0u32, 0u32), sp)
             let mut seen_keys: List[u32] = list.new()
             for pr in props {
                 match pr {
@@ -1581,7 +1625,7 @@ fn emit_load_name(mut c: Compiler, name: String, dst: u32, sp: val.Span) {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, reg, 0u32), sp)
             }
         },
-        BUpval(uv, tdz) => {
+        BUpval(uv, _, tdz) => {
             let _ = emit(mut c, bc.enc_abx(bc.OP_GET_UPVAL, dst, uv), sp)
             if tdz {
                 emit_tdz_check(mut c, dst, clone(name), sp)
@@ -1606,18 +1650,23 @@ fn emit_store_name(
                 emit_tdz_check(mut c, reg, clone(name), sp)
             }
             if is_const {
-                return Error(comp_err(c, sp, string.from("Assignment to constant variable")))
+                let _ = emit(mut c, bc.enc_abc(bc.OP_CONST_WRITE, 0u32, 0u32, 0u32), sp)
+                return Ok(())
             }
             if reg != src {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, src, 0u32), sp)
             }
         },
-        BUpval(uv, tdz) => {
+        BUpval(uv, is_const, tdz) => {
             if tdz {
                 let probe = alloc_reg(mut c, sp)?
                 let _ = emit(mut c, bc.enc_abx(bc.OP_GET_UPVAL, probe, uv), sp)
                 emit_tdz_check(mut c, probe, clone(name), sp)
                 free_to(mut c, probe)
+            }
+            if is_const {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_CONST_WRITE, 0u32, 0u32, 0u32), sp)
+                return Ok(())
             }
             let _ = emit(mut c, bc.enc_abx(bc.OP_SET_UPVAL, src, uv), sp)
         },

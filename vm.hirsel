@@ -2543,15 +2543,38 @@ fn exec_op(
             vm.regs[f.ret_reg] = yielded
             Ok(None)
         },
+        84u32 => Err_type(mut vm, string.from("Assignment to constant variable")),
+        85u32 => {
+            let it = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(it, val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_GUEST_ITER {
+                queue_callback_op(mut vm, guest_iter(ReadReturn, it, 0, false), base + a)?
+            }
+            Ok(None)
+        },
         68u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
             let is_async = bc.dec_c(ins) == 1u64
+            // Binding patterns use a cached IteratorRecord and IteratorClose.
+            // yield* needs a separate bidirectional delegation protocol.
+            if bc.dec_c(ins) == 2
+                && val.is_kind(src, val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_URL_PARAMS {
+                queue_callback_op(mut vm, guest_iter(GetFactory, src, 0, false), base + a)?
+                return Ok(None)
+            }
             let iv = make_iterator(mut vm, src, is_async)?
             vm.regs[base + a] = iv
             Ok(None)
         },
         69u32 => {
             let it = vm.regs[base + bc.dec_b(ins)]
+            if val.is_kind(it, val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_GUEST_ITER {
+                let work = guest_iter(StepNext, it, base + a + 1, bc.dec_c(ins) == 1)
+                queue_callback_op(mut vm, take work, base + a)?
+                return Ok(None)
+            }
             if val.is_kind(it, val.KIND_GEN) {
                 let work = gen_step_start(
                     val.unbox_handle(it),
@@ -2596,26 +2619,9 @@ fn exec_op(
             Ok(None)
         },
         72u32 => {
-            let src = vm.regs[base + bc.dec_b(ins)]
-            let from = bc.dec_c(ins)
-            if val.is_kind(src, val.KIND_GEN) {
-                let work = collect_start(val.unbox_handle(src), CollectRest(from))
-                queue_callback_op(mut vm, Collect(work), base + a)?
-                return Ok(None)
+            if nullish(vm.regs[base + a]) {
+                return Err_type(mut vm, string.from("Cannot destructure null or undefined"))
             }
-            let all = collect_iterable(mut vm, src)?
-            let count = list.len(all)
-            admit_bulk(mut vm, int.saturating_sub(count, from))?
-            let out: List[u64] = if from < count {
-                clone(list.slice(all, from, count))
-            } else {
-                list.new()
-            }
-            let aid = match heap.alloc_arr(mut vm.h, take out) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
             Ok(None)
         },
         73u32 => Error(vm.regs[base + a]),

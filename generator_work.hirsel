@@ -14,7 +14,7 @@ pkg type GenStepWork: send {
 pkg type CollectThen: send =
     CollectCall(u64, u64, List[u64], u64, bool)
     | CollectAppend(u64)
-    | CollectRest(u64)
+    | CollectTaken
     | CollectSpread(u64, u64, bool)
 
 pkg type CollectWork: send {
@@ -141,7 +141,7 @@ pkg fn collect_step(
     let items = replace(mut work.items, list.new())
     vm.h.heap_bytes -= work.reserved
     work.reserved = 0
-    match replace(mut work.then, CollectRest(0)) {
+    match replace(mut work.then, CollectTaken) {
         CollectCall(fn_v, this_v, take args, slot, is_new) => {
             let aid = match heap.alloc_arr(mut vm.h, take items) {
                 Ok(x) => x,
@@ -173,18 +173,7 @@ pkg fn collect_step(
             }
             Ok(Complete(target))
         },
-        CollectRest(from) => {
-            let size = list.len(items)
-            let rest: List[u64] = if from < size {
-                clone(list.slice(items, from, size))
-            } else {
-                list.new()
-            }
-            match heap.alloc_arr(mut vm.h, take rest) {
-                Ok(aid) => Ok(Complete(val.box_obj(val.KIND_ARR, aid))),
-                Error(take e) => Err_range(mut vm, take e),
-            }
-        },
+        CollectTaken => fail("iterable consumer already applied"),
     }
 }
 
@@ -202,5 +191,159 @@ fn collect_roots(work: CollectWork, mut roots: heap.RootWindow) {
         heap.root(mut roots, fn_v)
         heap.root(mut roots, this_v)
         heap.root_list(mut roots, args)
+    }
+}
+
+// A guest IteratorRecord caches next once, independently of the object
+// returned by @@iterator. Only this VM can access the record's data slots.
+// Accessors and method calls run through the usual resumable driver.
+type IterPhase: send =
+    GetFactory
+    | CallFactory
+    | GetNext
+    | SaveNext
+    | StepNext
+    | ReadDone
+    | CheckDone
+    | ReadValue
+    | ReadReturn
+    | CallReturn
+    | CheckReturn
+
+type IterWork: send {
+    phase: IterPhase,
+    record: u64,
+    receiver: u64,
+    result: u64,
+    done_reg: u64,
+    elision: bool
+}
+
+fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> CallbackOp {
+    GuestIter(IterWork(
+        phase: phase,
+        record: value,
+        receiver: value,
+        result: val.UNDEFINED,
+        done_reg: done_reg,
+        elision: elision,
+    ))
+}
+
+fn iter_object(value: u64) -> bool {
+    val.is_obj(value)
+        && !val.is_kind(value, val.KIND_SYMBOL)
+        && !val.is_kind(value, val.KIND_BIGINT)
+}
+
+fn iter_get(
+    mut vm: Vm,
+    mut w: IterWork,
+    target: u64,
+    key: u32,
+    after: IterPhase,
+) -> Result[CallbackNext, u64] {
+    let read = read_prop(mut vm, target, key)?
+    w.phase = after
+    match read {
+        Getter(g) => Ok(Invoke(g, target, list.new())),
+        Value(v) => {
+            w.result = v
+            Ok(Continue)
+        },
+    }
+}
+
+fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let value = match reply {
+        Some(v) => v,
+        None => w.result,
+    }
+    let receiver = w.receiver
+    match w.phase {
+        GetFactory => iter_get(
+            mut vm,
+            mut w,
+            receiver,
+            heap.key_from_sym(heap.SYM_ITERATOR),
+            CallFactory,
+        ),
+        CallFactory => {
+            w.phase = GetNext
+            Ok(Invoke(value, receiver, list.new()))
+        },
+        GetNext => {
+            if !iter_object(value) {
+                return Err_type(mut vm, string.from("Iterator must be an object"))
+            }
+            w.receiver = value
+            let key = intern_or_throw(mut vm, string.from("next"))?
+            iter_get(mut vm, mut w, value, key, SaveNext)
+        },
+        SaveNext => {
+            let oid = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_GUEST_ITER
+            def_data_prop(mut vm, oid, string.from("iterator"), receiver)?
+            def_data_prop(mut vm, oid, string.from("next"), value)?
+            Ok(Complete(val.box_obj(val.KIND_OBJ, oid)))
+        },
+        StepNext => {
+            let index: u64 = int.widen(val.unbox_handle(w.record))
+            if vm.h.objs[index].aux_i64 != 0 {
+                vm.regs[w.done_reg] = val.TRUE
+                return Ok(Complete(val.UNDEFINED))
+            }
+            let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?
+            let next = get_prop_by_str(mut vm, w.record, string.from("next"))?
+            w.phase = ReadDone
+            Ok(Invoke(next, it, list.new()))
+        },
+        ReadDone => {
+            if !iter_object(value) {
+                return Err_type(mut vm, string.from("Iterator result must be an object"))
+            }
+            w.receiver = value
+            let key = intern_or_throw(mut vm, string.from("done"))?
+            iter_get(mut vm, mut w, value, key, CheckDone)
+        },
+        CheckDone => {
+            let done = to_bool(vm, value)
+            vm.regs[w.done_reg] = val.box_bool(done)
+            if done {
+                vm.h.objs[int.widen(val.unbox_handle(w.record))].aux_i64 = 1
+            }
+            if done || w.elision {
+                return Ok(Complete(val.UNDEFINED))
+            }
+            let key = intern_or_throw(mut vm, string.from("value"))?
+            iter_get(mut vm, mut w, receiver, key, ReadValue)
+        },
+        ReadValue => Ok(Complete(value)),
+        ReadReturn => {
+            let index: u64 = int.widen(val.unbox_handle(w.record))
+            if vm.h.objs[index].aux_i64 != 0 {
+                return Ok(Complete(val.UNDEFINED))
+            }
+            let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?
+            w.receiver = it
+            let key = intern_or_throw(mut vm, string.from("return"))?
+            iter_get(mut vm, mut w, it, key, CallReturn)
+        },
+        CallReturn => {
+            if nullish(value) {
+                return Ok(Complete(val.UNDEFINED))
+            }
+            w.phase = CheckReturn
+            Ok(Invoke(value, receiver, list.new()))
+        },
+        CheckReturn => {
+            if !iter_object(value) {
+                return Err_type(mut vm, string.from("Iterator return must be an object"))
+            }
+            Ok(Complete(val.UNDEFINED))
+        },
     }
 }

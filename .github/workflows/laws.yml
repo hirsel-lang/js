@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@0c3a5a5568b6bbeeffea14ea87043e3092234e69
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@78254a28a9a3fbb594786c99cce86e568c058128
     with:
       paths: |-
         .
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@0c3a5a5568b6bbeeffea14ea87043e3092234e69
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@78254a28a9a3fbb594786c99cce86e568c058128
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -69,7 +69,7 @@ jobs:
           ref: 3bdf15a6e251c469fea90cc613486b84272785a7
           path: cases
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@0c3a5a5568b6bbeeffea14ea87043e3092234e69
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@78254a28a9a3fbb594786c99cce86e568c058128
       - name: Build the packed JS consumer offline
         run: |
           hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/tools/test262

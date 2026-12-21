@@ -141,7 +141,11 @@ pkg fn revive_step(
             let aid: u64 = int.widen(holder)
             if index < list.len(vm.h.arrs[aid].elems) {
                 heap.gc_shade(mut vm.h, rv)
-                vm.h.arrs[aid].elems[index] = rv
+                vm.h.arrs[aid].elems[index] = if rv == val.UNDEFINED {
+                    val.HOLE
+                } else {
+                    rv
+                }
             } else if rv != val.UNDEFINED {
                 set_elem(mut vm, child.holder, array_index(index), rv)?
             }

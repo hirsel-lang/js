@@ -2220,7 +2220,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             for el in elems {
                 match el {
                     ElemHole => {
-                        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tr, 0u32), sp)
+                        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tr, bc.SPEC_HOLE), sp)
                         let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, tr, 0u32), sp)
                     },
                     ElemExpr(e) => {

@@ -390,11 +390,7 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
             Ok(Complete(work.value))
         },
         ElemDelete => {
-            let deleted = if val.is_kind(target, val.KIND_OBJ) {
-                heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
-            } else {
-                true
-            }
+            let deleted = delete_property(mut vm, target, key)
             if !deleted {
                 return Err_type(mut vm, string.from("Cannot delete non-configurable property"))
             }

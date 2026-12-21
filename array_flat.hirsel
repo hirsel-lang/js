@@ -78,7 +78,10 @@ fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[Callb
         return Ok(Continue)
     }
     work.stack[levels - 1].index += 1
-    let value = vm.h.arrs[aid].elems[frame.index]
+    let value = array_property(vm, aid, frame.index)
+    if value == val.HOLE {
+        return Ok(Continue)
+    }
     if frame.depth > 0 && val.is_kind(value, val.KIND_ARR) {
         flat_push(mut vm, mut work, value, frame.depth - 1)?
     } else {

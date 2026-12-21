@@ -609,14 +609,30 @@ pkg fn get_data_prop_by_key(mut vm: Vm, target: u64, key: u32) -> Result[u64, u6
     }
 }
 
-/// An array element in bounds, or undefined; arrays hold no accessors.
+// Holes are private storage markers. Operations that Get an element see
+// undefined, while operations that copy a property preserve its absence.
+fn element_value(raw: u64) -> u64 {
+    if raw == val.HOLE {
+        val.UNDEFINED
+    } else {
+        raw
+    }
+}
+
+fn array_property(vm: Vm, aid: u64, i: u64) -> u64 {
+    if i < list.len(vm.h.arrs[aid].elems) && vm.h.arrs[aid].elems[i] != val.HOLE {
+        return vm.h.arrs[aid].elems[i]
+    }
+    let proto: u64 = int.widen(vm.h.proto_array)
+    if proto != aid && i < list.len(vm.h.arrs[proto].elems) {
+        return vm.h.arrs[proto].elems[i]
+    }
+    val.HOLE
+}
+
 pkg fn array_slot(vm: Vm, target: u64, i: u64) -> u64 {
     let aid: u64 = int.widen(val.unbox_handle(target))
-    if i < list.len(vm.h.arrs[aid].elems) {
-        vm.h.arrs[aid].elems[i]
-    } else {
-        val.UNDEFINED
-    }
+    element_value(array_property(vm, aid, i))
 }
 
 fn property_result(
@@ -632,6 +648,57 @@ fn property_result(
         },
         Getter(g) => dispatch_call(mut vm, g, target, list.new(), false, destination),
     }
+}
+
+fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
+    let own = vm.h.arrs[int.widen(val.unbox_handle(target))].props
+    let props = if own != heap.NO_HANDLE {
+        own
+    } else {
+        vm.h.arrs[int.widen(vm.h.proto_array)].props
+    }
+    let (owner, prop) = heap.obj_find(vm.h, props, key)?
+    Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)])
+}
+
+fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
+    if !val.is_kind(target, val.KIND_ARR) {
+        return false
+    }
+    if is_async
+        && option.is_some(array_named(vm, target, heap.key_from_sym(heap.SYM_ASYNC_ITERATOR))) {
+        return true
+    }
+    let Some(method) = array_named(vm, target, heap.key_from_sym(heap.SYM_ITERATOR)) else {
+        return true
+    }
+    if val.is_kind(method, val.KIND_NATIVE) {
+        if let NBuiltin(id) = vm.h.natives[int.widen(val.unbox_handle(method))].id {
+            return id != B_ARR_VALUES
+        }
+    }
+    true
+}
+
+fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
+    if val.is_kind(target, val.KIND_OBJ) {
+        return heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
+    }
+    if val.is_kind(target, val.KIND_ARR) {
+        if key == vm.key_length {
+            return false
+        }
+        if let Some(i) = key_index(vm, key) {
+            let id: u64 = int.widen(val.unbox_handle(target))
+            if i < list.len(vm.h.arrs[id].elems) {
+                vm.h.arrs[id].elems[i] = val.HOLE
+            }
+            return true
+        }
+        let props = vm.h.arrs[int.widen(val.unbox_handle(target))].props
+        return props == heap.NO_HANDLE || heap.obj_delete(mut vm.h, props, key)
+    }
+    true
 }
 
 fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
@@ -698,11 +765,10 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 .narrow(list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)))))
         }
         if let Some(idx) = key_index(vm, key) {
-            let aid: u64 = int.widen(val.unbox_handle(target))
-            if idx < list.len(vm.h.arrs[aid].elems) {
-                return Ok(Value(vm.h.arrs[aid].elems[idx]))
-            }
-            return Ok(Value(val.UNDEFINED))
+            return Ok(Value(array_slot(vm, target, idx)))
+        }
+        if let Some(value) = array_named(vm, target, key) {
+            return Ok(Value(value))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
@@ -802,7 +868,22 @@ fn write_prop(
         if let Some(take work) = array_resize(mut vm, target, key, value)? {
             return write_resize(mut vm, take work, destination)
         }
-        Ok(())
+        let id: u64 = int.widen(val.unbox_handle(target))
+        if vm.h.arrs[id].props == heap.NO_HANDLE {
+            let proto = vm.h.arrs[int.widen(vm.h.proto_array)].props
+            let props = match heap.alloc_obj(mut vm.h, proto) {
+                Ok(p) => p,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            heap.gc_shade_obj(mut vm.h, props)
+            vm.h.arrs[id].props = props
+        }
+        let props = vm.h.arrs[id].props
+        match heap.obj_set_data(mut vm.h, props, key, value, true) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err_type(mut vm, string.from("Cannot write array property")),
+            Error(take e) => Err_range(mut vm, take e),
+        }
     } else if val.is_kind(target, val.KIND_REGEX) {
         if key == vm.key_last_index {
             let nf = to_number(mut vm, value)?
@@ -830,11 +911,7 @@ fn read_elem(mut vm: Vm, target: u64, idx_val: u64) -> Result[PropertyRead, u64]
         if i >= 0i32 {
             let iu: u64 = int.narrow(val.widen_i64(i))
             if val.is_kind(target, val.KIND_ARR) {
-                let aid: u64 = int.widen(val.unbox_handle(target))
-                if iu < list.len(vm.h.arrs[aid].elems) {
-                    return Ok(Value(vm.h.arrs[aid].elems[iu]))
-                }
-                return Ok(Value(val.UNDEFINED))
+                return Ok(Value(array_slot(vm, target, iu)))
             }
             if val.is_kind(target, val.KIND_BYTES) {
                 let bid: u64 = int.widen(val.unbox_handle(target))
@@ -1877,9 +1954,10 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                 if key == vm.key_length {
                     true
                 } else if let Some(i) = key_index(vm, key) {
-                    i < list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
+                    array_property(vm, int.widen(val.unbox_handle(target)), i) != val.HOLE
                 } else {
-                    false
+                    option.is_some(array_named(vm, target, key))
+                        || option.is_some(intrinsic(vm, CLS_ARR, key))
                 }
             } else {
                 false
@@ -2356,11 +2434,7 @@ fn exec_op(
                 return Ok(None)
             }
             let key = to_prop_key(mut vm, kv)?
-            let ok = if val.is_kind(target, val.KIND_OBJ) {
-                heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
-            } else {
-                true
-            }
+            let ok = delete_property(mut vm, target, key)
             if !ok {
                 return Err_type(mut vm, string.from("Cannot delete non-configurable property"))
             }
@@ -2695,9 +2769,13 @@ fn exec_op(
                     string.from("Async generator is not synchronously iterable"),
                 )
             }
-            if val.is_kind(src, val.KIND_OBJ)
-                && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_ITER
-                && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_URL_PARAMS {
+            if array_guest_iterator(vm, src, is_async)
+                || (
+                    val.is_kind(src, val.KIND_OBJ)
+                        && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_ITER
+                        && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind
+                            != heap.SUB_URL_PARAMS
+                ) {
                 let phase = if is_async {
                     GetAsyncFactory
                 } else {

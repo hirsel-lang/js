@@ -119,7 +119,10 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     let aid: u64 = int.widen(val.unbox_handle(work.recv))
     let bid = work.bid
     if bid == B_ARR_POP {
-        if let Some(value) = list.pop(mut vm.h.arrs[aid].elems) {
+        let length = list.len(vm.h.arrs[aid].elems)
+        if length > 0 {
+            let value = array_slot(vm, work.recv, length - 1)
+            let _ = list.pop(mut vm.h.arrs[aid].elems)
             vm.h.heap_bytes -= bytes[u64]
             return Ok(Complete(value))
         }
@@ -139,7 +142,7 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     }
     if bid == B_ARR_CONCAT {
         if work.cursor < work.size {
-            let value = vm.h.arrs[aid].elems[work.cursor]
+            let value = array_property(vm, aid, work.cursor)
             work.cursor += 1
             return array_edit_append(mut vm, mut work, value, false)
         }
@@ -151,7 +154,7 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
         if val.is_kind(part, val.KIND_ARR) {
             let other: u64 = int.widen(val.unbox_handle(part))
             if work.inner < list.len(vm.h.arrs[other].elems) {
-                let value = vm.h.arrs[other].elems[work.inner]
+                let value = array_property(vm, other, work.inner)
                 work.inner += 1
                 return array_edit_append(mut vm, mut work, value, false)
             }
@@ -168,10 +171,10 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
         return array_edit_append(mut vm, mut work, value, false)
     }
     if work.cursor < work.size {
-        let value = if work.cursor < list.len(vm.h.arrs[aid].elems) {
-            vm.h.arrs[aid].elems[work.cursor]
+        let value = if bid == B_ARR_TO_SPLICED {
+            array_slot(vm, work.recv, work.cursor)
         } else {
-            val.UNDEFINED
+            array_property(vm, aid, work.cursor)
         }
         let removed = work.cursor >= work.first && work.cursor < work.first + work.deleted
         work.cursor += 1
@@ -193,7 +196,7 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
             if list.len(work.removed) == 0 {
                 val.UNDEFINED
             } else {
-                work.removed[0]
+                element_value(work.removed[0])
             },
         ))
     }

@@ -14,6 +14,8 @@ pkg type RegexWork: send {
     phase: RegexPhase,
     text: String,
     search: u64,
+    indexed_bytes: u64,
+    indexed_units: u64,
     split: u64,
     current: Option[re_js.ExecResult],
     group: u64,
@@ -82,6 +84,8 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
         },
         text: string.new(),
         search: 0,
+        indexed_bytes: 0,
+        indexed_units: 0,
         split: 0,
         current: None,
         group: 0,
@@ -239,8 +243,24 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
         }
         return Ok(Continue)
     }
+    // Track a UTF-16 cursor so successive matchAll entries never rescan
+    // earlier prefixes. Publish the match metadata on the result array.
+    let width = first - work.indexed_bytes
+    if !admit_native_leaf(mut vm, width)? {
+        return Ok(Continue)
+    }
+    let units = {
+        let prefix = list.slice(string.as_bytes(work.text), work.indexed_bytes, first)
+        str_js.measure_wtf8(prefix).1
+    }
+    work.indexed_units += int.widen(units)
+    work.indexed_bytes = first
     let values = replace(mut work.captures, list.new())
     let entry = regex_array(mut vm, mut work, take values)?
+    let index = intern_or_throw(mut vm, string.from("index"))?
+    let input = intern_or_throw(mut vm, string.from("input"))?
+    write_prop(mut vm, entry, index, array_index(work.indexed_units), None)?
+    write_prop(mut vm, entry, input, work.input, None)?
     if !work.repeated {
         return Ok(Complete(entry))
     }

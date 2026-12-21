@@ -72,7 +72,7 @@ fn resize_step(mut vm: Vm, mut work: ResizeWork) -> Result[CallbackNext, u64] {
     let id: u64 = int.widen(val.unbox_handle(work.receiver))
     let current = list.len(vm.h.arrs[id].elems)
     if current < work.size {
-        list.push(mut vm.h.arrs[id].elems, val.UNDEFINED)
+        list.push(mut vm.h.arrs[id].elems, val.HOLE)
         work.unfilled -= bytes[u64]
         return Ok(Continue)
     }

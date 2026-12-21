@@ -114,7 +114,7 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
             work.stack[depth - 1].needs_separator = true
             let aid: u64 = int.widen(val.unbox_handle(frame.array))
             if frame.index < list.len(vm.h.arrs[aid].elems) {
-                let value = vm.h.arrs[aid].elems[frame.index]
+                let value = array_property(vm, aid, frame.index)
                 if val.is_kind(value, val.KIND_ARR) {
                     for ancestor in work.stack {
                         if ancestor.array == value {

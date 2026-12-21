@@ -2,6 +2,7 @@ pkg type ObjectWork: send {
     bid: u32,
     target: u64,
     shape: u64,
+    elements: u64,
     size: u64,
     cursor: u64,
     key: u64,
@@ -16,22 +17,25 @@ fn uses_object_work(bid: u32) -> bool {
 pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     let target = arg_or(args, 0)
     let oid: u64 = int.widen(val.unbox_handle(target))
-    let shape: u64 = if val.is_kind(target, val.KIND_OBJ) {
+    let array = val.is_kind(target, val.KIND_ARR)
+    let elements = if array {
+        list.len(vm.h.arrs[oid].elems)
+    } else {
+        0u64
+    }
+    let shape: u64 = if array && vm.h.arrs[oid].props != heap.NO_HANDLE {
+        int.widen(vm.h.objs[int.widen(vm.h.arrs[oid].props)].shape)
+    } else if val.is_kind(target, val.KIND_OBJ) {
         int.widen(vm.h.objs[oid].shape)
     } else {
         0
     }
-    let size = if val.is_kind(target, val.KIND_ARR) {
-        list.len(vm.h.arrs[oid].elems)
-    } else if val.is_kind(target, val.KIND_OBJ) {
-        list.len(vm.h.shapes[shape].props)
-    } else {
-        0
-    }
+    let size = elements + list.len(vm.h.shapes[shape].props)
     ObjectWork(
         bid: bid,
         target: target,
         shape: shape,
+        elements: elements,
         size: size,
         cursor: 0,
         key: val.UNDEFINED,
@@ -77,14 +81,17 @@ pkg fn object_step(
     work.cursor += 1
     let target = work.target
     let oid: u64 = int.widen(val.unbox_handle(target))
-    if val.is_kind(target, val.KIND_ARR) {
+    if at < work.elements {
+        if at >= list.len(vm.h.arrs[oid].elems) || vm.h.arrs[oid].elems[at] == val.HOLE {
+            return Ok(Continue)
+        }
         if work.bid != B_OBJ_VALUES {
             work.key = index_key(mut vm, at)?
         }
         let value = vm.h.arrs[oid].elems[at]
         return push_object_item(mut vm, mut work, value)
     }
-    let initial = vm.h.shapes[work.shape].props[at]
+    let initial = vm.h.shapes[work.shape].props[at - work.elements]
     if !initial.enumerable || heap.key_is_sym(initial.key) {
         return Ok(Continue)
     }
@@ -95,7 +102,12 @@ pkg fn object_step(
     if internal {
         return Ok(Continue)
     }
-    let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[oid].shape, initial.key) else {
+    let owner = if val.is_kind(target, val.KIND_ARR) {
+        int.widen(vm.h.arrs[oid].props)
+    } else {
+        oid
+    }
+    let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, initial.key) else {
         return Ok(Continue)
     }
     if !prop.enumerable {
@@ -268,7 +280,7 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
             let src = w.source
             if val.is_kind(src, val.KIND_ARR) {
                 let idx: u64 = int.widen(val.unbox_handle(src))
-                if pos >= list.len(vm.h.arrs[idx].elems) {
+                if pos >= list.len(vm.h.arrs[idx].elems) || vm.h.arrs[idx].elems[pos] == val.HOLE {
                     return Ok(Continue)
                 }
                 w.key = val.unbox_str(index_key(mut vm, pos)?)

@@ -220,7 +220,7 @@ fn wire_array_item(
     if idx != 0 {
         emit_wire(mut vm, mut writer, b",")?
     }
-    let value = vm.h.arrs[oid].elems[idx]
+    let value = element_value(vm.h.arrs[oid].elems[idx])
     push_wire_task(mut vm, mut writer, ArrayItem(oid, idx + 1, depth))?
     push_wire_task(mut vm, mut writer, WriteValue(value, depth + 1))
 }

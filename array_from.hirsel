@@ -174,7 +174,7 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         if at >= list.len(vm.h.arrs[oid].elems) {
             return from_finish(mut vm, mut work)
         }
-        let value = vm.h.arrs[oid].elems[at]
+        let value = array_slot(vm, receiver, at)
         return from_map(mut vm, mut work, value)
     }
     if val.is_str(receiver) {

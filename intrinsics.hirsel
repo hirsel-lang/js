@@ -291,6 +291,13 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let statics2 = ctor_class(vm, string.from("Array"))?
     let proto = heap.alloc_arr(mut vm.h, list.new())?
     vm.h.proto_array = proto
+    let props = heap.alloc_obj(mut vm.h, heap.NO_HANDLE)?
+    vm.h.arrs[int.widen(proto)].props = props
+    let values_key = heap.key_from_str(heap.intern_str(mut vm.h, "values")?)
+    let Some(Fixed(values)) = intrinsic(vm, CLS_ARR, values_key) else {
+        return Error(string.from("missing Array.prototype.values"))
+    }
+    let _ = heap.obj_set_data(mut vm.h, props, heap.key_from_sym(heap.SYM_ITERATOR), values, false)?
     def_intrinsic(mut vm, statics2, "prototype", Fixed(val.box_obj(val.KIND_ARR, proto)))?
     let array_name = heap.intern_str(mut vm.h, "Array")?
     let array_ctor = option.unwrap(global_get(vm, array_name))

@@ -70,7 +70,15 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     let aid: u64 = int.widen(val.unbox_handle(work.recv))
     if list.len(work.input) < work.size {
         let i = list.len(work.input)
-        list.push(mut work.input, vm.h.arrs[aid].elems[i])
+        let item = array_property(vm, aid, i)
+        list.push(
+            mut work.input,
+            if work.to_sorted {
+                element_value(item)
+            } else {
+                item
+            },
+        )
         return Ok(Continue)
     }
     if work.width >= work.size {
@@ -161,7 +169,9 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     }
     let left = work.input[work.left]
     let right = work.input[work.right]
-    if left == val.UNDEFINED || right == val.UNDEFINED {
+    if left == val.HOLE || right == val.HOLE {
+        sort_emit(mut work, left != val.HOLE || right == val.HOLE)
+    } else if left == val.UNDEFINED || right == val.UNDEFINED {
         sort_emit(mut work, left != val.UNDEFINED || right == val.UNDEFINED)
     } else if work.callback != val.UNDEFINED {
         let mut args: List[u64] = list.with_capacity(2)

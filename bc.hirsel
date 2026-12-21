@@ -17,7 +17,7 @@ pkg const OP_LOAD_I16: u32 = 2u32 // AsBx: r[a] = box_i32(sbx)
 
 pkg const OP_LOAD_SPEC: u32 = 3u32 // ABx:  r[a] = TAG_SPEC | bx
 
-/// `OP_LOAD_SPEC` operand for the uninitialised lexical binding marker (`val.HOLE`).
+/// Private marker for an uninitialised binding or absent array index (`val.HOLE`).
 pkg const SPEC_HOLE: u32 = 4u32
 
 pkg const OP_MOV: u32 = 4u32 // ABC:  r[a] = r[b]

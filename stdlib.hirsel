@@ -644,7 +644,7 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
             let aid: u64 = int.widen(val.unbox_handle(av))
             let upos: u64 = int.narrow(pos)
             if upos < list.len(vm.h.arrs[aid].elems) {
-                let v = vm.h.arrs[aid].elems[upos]
+                let v = array_slot(vm, av, upos)
                 vm.h.objs[oid].aux_i64 = pos + 1i64
                 return Ok((v, false))
             }
@@ -681,7 +681,12 @@ fn iterable_extent(vm: Vm, src: u64) -> u64 {
 pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
     admit_bulk(mut vm, iterable_extent(vm, src))?
     if val.is_kind(src, val.KIND_ARR) {
-        return Ok(clone(vm.h.arrs[int.widen(val.unbox_handle(src))].elems))
+        let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(src))].elems)
+        let mut items: List[u64] = list.with_capacity(n)
+        for i in 0 .. n {
+            list.push(mut items, array_slot(vm, src, i))
+        }
+        return Ok(take items)
     }
     if val.is_str(src) {
         let sid = val.unbox_str(src)
@@ -764,11 +769,23 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         admit_bulk(mut vm, n)?
         let mut i: u64 = 0u64
         while i < n {
+            if vm.h.arrs[int.widen(val.unbox_handle(target))].elems[i] == val.HOLE {
+                i += 1
+                continue
+            }
             let mut s = string.new()
             string.push(mut s, "\(i)")
             list.push(mut out, alloc_str_val(mut vm, take s)?)
             i += 1u64
         }
+        let own = vm.h.arrs[int.widen(val.unbox_handle(target))].props
+        let props = if own == heap.NO_HANDLE {
+            vm.h.arrs[int.widen(vm.h.proto_array)].props
+        } else {
+            own
+        }
+        let names = collect_for_in_keys(mut vm, val.box_obj(val.KIND_OBJ, props))?
+        list.append(mut out, names)
         return Ok(take out)
     }
     if val.is_kind(target, val.KIND_OBJ) {
@@ -909,7 +926,9 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
             return true
         }
         let Some(i) = key_index(vm, key) else {
-            return false
+            let props = vm.h.arrs[id].props
+            return props != heap.NO_HANDLE
+                && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key))
         }
         return i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
     }
@@ -1117,7 +1136,7 @@ fn invoke_builtin(
             if i < 0i64 || i >= len {
                 return Ok(val.UNDEFINED)
             }
-            Ok(vm.h.arrs[aid].elems[int.narrow(i)])
+            Ok(array_slot(vm, recv, int.narrow(i)))
         }
     }
     if bid == B_STR_CTOR {

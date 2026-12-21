@@ -105,6 +105,9 @@ pkg type JsObj: send {
 pkg type JsArr: send {
     alive: bool,
     mark: bool,
+    // Ordinary names and symbols use the same shapes as objects. Dense
+    // elements stay on their fast path and do not allocate a property bag.
+    props: u32,
     elems: List[u64]
 }
 
@@ -490,11 +493,13 @@ pkg fn alloc_arr(mut h: JsHeap, take elems: List[u64]) -> Result[u32, String] {
     charge(mut h, bytes[JsArr] + list.len(elems) * bytes[u64])?
     let mark = gc_new_mark(h)
     let id: u32 = if let Some(free) = list.pop(mut h.free_arrs) {
-        h.arrs[int.widen(free)] = JsArr(alive: true, mark: mark, elems: take elems)
+        h.arrs[
+            int.widen(free)
+        ] = JsArr(alive: true, mark: mark, props: NO_HANDLE, elems: take elems)
         free
     } else {
         let next: u32 = int.narrow(list.len(h.arrs))
-        list.push(mut h.arrs, JsArr(alive: true, mark: mark, elems: take elems))
+        list.push(mut h.arrs, JsArr(alive: true, mark: mark, props: NO_HANDLE, elems: take elems))
         next
     }
     if h.gc_hold {
@@ -1600,6 +1605,11 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
             }
             h.gc_scan = next
             h.gc_scan_at = 0
+            if next_kind == val.KIND_ARR {
+                let props = h.arrs[at].props
+                gc_shade_obj(mut h, props)
+                used += 1
+            }
             if next_kind == val.KIND_OBJ {
                 let proto = h.objs[at].proto
                 let shape = h.objs[at].shape

@@ -178,11 +178,7 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
     }
     // Index coercion may have changed the receiver after length was read.
     let present = at < list.len(vm.h.arrs[aid].elems)
-    let value = if present {
-        vm.h.arrs[aid].elems[at]
-    } else {
-        val.UNDEFINED
-    }
+    let value = array_property(vm, aid, at)
     if bid == B_ARR_FILL {
         heap.gc_shade(mut vm.h, work.value)
         if !present {
@@ -191,7 +187,7 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
                 return Error(val.UNDEFINED)
             }
             if size < at {
-                list.push(mut vm.h.arrs[aid].elems, val.UNDEFINED)
+                list.push(mut vm.h.arrs[aid].elems, val.HOLE)
                 work.cursor -= 1
             } else {
                 list.push(mut vm.h.arrs[aid].elems, work.value)
@@ -205,14 +201,15 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         let opposite = work.size - 1 - at
         // Both values cross the collector's scan cursor.
         heap.gc_shade(mut vm.h, value)
-        heap.gc_shade(mut vm.h, vm.h.arrs[aid].elems[opposite])
-        vm.h.arrs[aid].elems[at] = vm.h.arrs[aid].elems[opposite]
+        let other = array_property(vm, aid, opposite)
+        heap.gc_shade(mut vm.h, other)
+        vm.h.arrs[aid].elems[at] = other
         vm.h.arrs[aid].elems[opposite] = value
         return Ok(Continue)
     }
     if bid == B_ARR_INCLUDES {
         return Ok(
-            if same_value_zero(vm, value, work.value) {
+            if same_value_zero(vm, element_value(value), work.value) {
                 Complete(val.TRUE)
             } else {
                 Continue
@@ -221,7 +218,7 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
     }
     if bid == B_ARR_INDEX_OF || descending {
         return Ok(
-            if present && value != val.HOLE && strict_eq(vm, value, work.value) {
+            if value != val.HOLE && strict_eq(vm, value, work.value) {
                 Complete(array_index(at))
             } else {
                 Continue
@@ -229,15 +226,17 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         )
     }
     let item = if bid == B_ARR_TO_REVERSED {
-        vm.h.arrs[aid].elems[work.size - 1 - at]
+        array_slot(vm, work.recv, work.size - 1 - at)
     } else if bid == B_ARR_WITH && at == work.size {
         work.value
     } else if bid == B_ARR_KEYS {
         array_index(at)
     } else if bid == B_ARR_ENTRIES {
-        from_pair(mut vm, array_index(at), value)?
-    } else {
+        from_pair(mut vm, array_index(at), element_value(value))?
+    } else if bid == B_ARR_SLICE {
         value
+    } else {
+        element_value(value)
     }
     bulk_append(mut vm, mut work, item)
 }

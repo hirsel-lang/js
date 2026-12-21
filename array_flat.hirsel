@@ -6,6 +6,7 @@ pkg type FlatFrame: send {
 }
 
 pkg type FlatWork: send {
+    constructor_pending: bool,
     recv: u64,
     width: u64,
     convert: Option[CoerceWork],
@@ -16,6 +17,7 @@ pkg type FlatWork: send {
 
 fn start_flat_work(recv: u64, depth: u64, width: u64) -> FlatWork {
     FlatWork(
+        constructor_pending: false,
         recv: recv,
         width: width,
         convert: Some(coerce_start(
@@ -58,9 +60,12 @@ fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[Callb
             Complete(value) => {
                 let depth = search_start(mut vm, value, 9007199254740991)?
                 let array = work.recv
-                check_array_constructor(mut vm, array)?
                 let width = work.width
                 flat_push(mut vm, mut work, array, depth, width)?
+                if let Some(take next) = check_array_constructor(mut vm, array, None)? {
+                    work.constructor_pending = true
+                    return Ok(take next)
+                }
                 return Ok(Continue)
             },
             take next => {
@@ -68,6 +73,11 @@ fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[Callb
                 return Ok(take next)
             },
         }
+    }
+    if work.constructor_pending {
+        let _ = check_array_constructor(mut vm, work.recv, reply)?
+        work.constructor_pending = false
+        return Ok(Continue)
     }
     let levels = list.len(work.stack)
     if levels == 0 {
@@ -88,8 +98,6 @@ fn flat_step(mut vm: Vm, mut work: FlatWork, reply: Option[u64]) -> Result[Callb
     }
     let value = if let Some(v) = reply {
         v
-    } else if val.is_kind(frame.array, val.KIND_ARR) {
-        array_property(vm, int.widen(val.unbox_handle(frame.array)), frame.index)
     } else {
         match sparse_read(mut vm, frame.array, frame.index)? {
             Value(v) => v,

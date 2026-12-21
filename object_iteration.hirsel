@@ -538,6 +538,10 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
         }
     }
     define_descriptor(mut vm, w)?
+    if w.object == val.box_obj(val.KIND_OBJ, vm.h.proto_object)
+        && option.is_some(key_index(vm, w.key)) {
+        vm.h.arrs[int.widen(vm.h.proto_array)].indexed_descriptors = true
+    }
     Ok(finish_definition(w))
 }
 

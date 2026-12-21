@@ -685,7 +685,16 @@ fn array_descriptor(vm: Vm, target: u64, key: u32) -> Option[(u32, heap.ShapePro
     } else {
         vm.h.arrs[int.widen(vm.h.proto_array)].props
     }
-    heap.obj_find(vm.h, props, key)
+    if let Some(found) = heap.obj_find(vm.h, props, key) {
+        return Some(found)
+    }
+    if let Some(index) = key_index(vm, key) {
+        let proto: u64 = int.widen(vm.h.proto_array)
+        if index >= list.len(vm.h.arrs[proto].elems) || vm.h.arrs[proto].elems[index] == val.HOLE {
+            return heap.obj_find(vm.h, vm.h.proto_object, key)
+        }
+    }
+    None
 }
 
 fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
@@ -1060,6 +1069,10 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     }
     if val.is_kind(target, val.KIND_NATIVE) {
         let id: u64 = int.widen(val.unbox_handle(target))
+        if option.is_some(key_index(vm, key)) {
+            let proto = val.box_obj(val.KIND_OBJ, vm.h.proto_function)
+            return read_prop(mut vm, proto, key)
+        }
         if key == vm.key_length {
             return Ok(Value(array_index(native_arity(vm.h.natives[id]))))
         }
@@ -2353,6 +2366,7 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                     true
                 } else if let Some(i) = key_index(vm, key) {
                     array_property(vm, int.widen(val.unbox_handle(target)), i) != val.HOLE
+                        || option.is_some(array_descriptor(vm, target, key))
                 } else {
                     option.is_some(array_named(vm, target, key))
                         || option.is_some(intrinsic(vm, CLS_ARR, key))

@@ -1,4 +1,5 @@
 pkg type ArrayEditWork: send {
+    check_constructor: bool,
     bid: u32,
     recv: u64,
     args: List[u64],
@@ -231,6 +232,7 @@ pkg fn start_array_edit(
         0
     }
     Ok(ArrayEditWork(
+        check_constructor: bid == B_ARR_SPLICE || bid == B_ARR_CONCAT,
         bid: bid,
         recv: recv,
         args: take copied_args,

@@ -27,7 +27,7 @@ limits still apply. Code Mode and the compute export have no prelude input.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 24,762
+859 source-limit cases and 66 execution-limit cases. The floor is 24,770
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -259,3 +259,8 @@ honoring bound function and Promise constructor descriptors raised the
 floor to 24,762. The original descriptor group reached 1,336 passes and
 the newly admitted group reached 1,219. The full run had 5,401 semantic
 or setup failures, 118 source limits and 456 execution limits.
+
+Reading the array constructor through its getter and looking up inherited
+indexed properties raised the floor to 24,770. Eight more of the original
+descriptor failures passed. The complete run had 5,393 semantic or setup
+failures, 118 source limits and 456 execution limits.

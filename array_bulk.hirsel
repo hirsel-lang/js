@@ -1,4 +1,5 @@
 pkg type BulkArrayWork: send {
+    check_constructor: bool,
     recv: u64,
     value: u64,
     bid: u32,
@@ -105,6 +106,7 @@ pkg fn start_bulk_array(
         }
         value = arg_or(args, 1)
         return Ok(BulkArrayWork(
+            check_constructor: false,
             recv: recv,
             value: value,
             bid: bid,
@@ -116,6 +118,7 @@ pkg fn start_bulk_array(
         ))
     }
     Ok(BulkArrayWork(
+        check_constructor: bid == B_ARR_SLICE,
         recv: recv,
         value: value,
         bid: bid,

@@ -1,7 +1,11 @@
 pkg type JsonWritePhase: send =
-    Visit
+    ReadNames
+    | ConvertName
+    | Visit
     | ReadHook
     | ReadValue
+    | ReplaceValue
+    | ConvertBox
     | Encode
     | Quote(u32, u64, bool)
     | Colon
@@ -21,6 +25,13 @@ pkg type JsonWriteWork: send {
     value: u64,
     key: u64,
     hook: u32,
+    replacer: u64,
+    root_value: u64,
+    names: List[u64],
+    seen: Map[u32, bool],
+    next_name: u64,
+    name_count: u64,
+    convert: CoerceWork,
     phase: JsonWritePhase,
     frames: List[JsonWriteFrame],
     indent: String,
@@ -53,6 +64,12 @@ pkg fn start_json_write(mut vm: Vm, args: List[u64]) -> Result[JsonWriteWork, u6
     }
     let hook = intern_or_throw(mut vm, string.from("toJSON"))?
     let key = val.box_str(intern_or_throw(mut vm, string.new())?)
+    let replacer = arg_or(args, 1)
+    let count = if val.is_kind(replacer, val.KIND_ARR) {
+        list.len(vm.h.arrs[int.widen(val.unbox_handle(replacer))].elems)
+    } else {
+        0
+    }
     let reserved = string.byte_len(indent)
     if let Error(_) = heap.charge(mut vm.h, reserved) {
         return Error(val.UNDEFINED)
@@ -61,7 +78,14 @@ pkg fn start_json_write(mut vm: Vm, args: List[u64]) -> Result[JsonWriteWork, u6
         value: arg_or(args, 0),
         key: key,
         hook: hook,
-        phase: Visit,
+        replacer: replacer,
+        root_value: arg_or(args, 0),
+        names: list.new(),
+        seen: map.new(),
+        next_name: 0,
+        name_count: count,
+        convert: coerce_start(val.UNDEFINED, false),
+        phase: ReadNames,
         frames: list.new(),
         indent: take indent,
         out: list.new(),
@@ -102,13 +126,42 @@ fn json_quote(mut vm: Vm, mut work: JsonWriteWork, sid: u32, key: bool) -> Resul
 }
 
 fn json_hook(mut work: JsonWriteWork, method: u64) -> CallbackNext {
-    work.phase = Encode
+    work.phase = ReplaceValue
     if is_callable(method) {
         let mut args: List[u64] = list.with_capacity(1)
         list.push(mut args, work.key)
         return Invoke(method, work.value, take args)
     }
     Continue
+}
+
+fn json_name(mut vm: Vm, mut work: JsonWriteWork, value: u64) -> Result[(), u64] {
+    let key = to_prop_key(mut vm, value)?
+    if !map.contains(work.seen, key) {
+        json_reserve(mut vm, mut work, bytes[u64] + 16)?
+        map.insert(mut work.seen, key, true)
+        list.push(mut work.names, val.box_str(key))
+    }
+    Ok(())
+}
+
+fn json_replace(mut vm: Vm, mut work: JsonWriteWork) -> Result[CallbackNext, u64] {
+    work.phase = Encode
+    if !is_callable(work.replacer) {
+        return Ok(Continue)
+    }
+    let depth = list.len(work.frames)
+    let holder = if depth == 0 {
+        let id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        def_data_prop(mut vm, id, "", work.root_value)?
+        val.box_obj(val.KIND_OBJ, id)
+    } else {
+        work.frames[depth - 1].value
+    }
+    Ok(Invoke(work.replacer, holder, [work.key, work.value]))
 }
 
 fn json_encode(mut vm: Vm, mut work: JsonWriteWork) -> Result[CallbackNext, u64] {
@@ -194,6 +247,8 @@ fn json_value_body(mut vm: Vm, mut work: JsonWriteWork) -> Result[(), u64] {
     }
     let width = if array {
         list.len(vm.h.arrs[oid].elems)
+    } else if val.is_kind(work.replacer, val.KIND_ARR) {
+        list.len(work.names)
     } else {
         list.len(vm.h.shapes[shape].props)
     }
@@ -245,20 +300,25 @@ fn json_next(mut vm: Vm, mut work: JsonWriteWork) -> Result[CallbackNext, u64] {
         work.key = index_key(mut vm, cursor)?
         work.value = array_slot(vm, target, cursor)
     } else {
-        let shape = work.frames[at].shape
-        let prop = vm.h.shapes[shape].props[cursor]
-        if !prop.enumerable || heap.key_is_sym(prop.key) {
-            return Ok(Continue)
+        let key = if val.is_kind(work.replacer, val.KIND_ARR) {
+            val.unbox_str(work.names[cursor])
+        } else {
+            let shape = work.frames[at].shape
+            let prop = vm.h.shapes[shape].props[cursor]
+            if !prop.enumerable || heap.key_is_sym(prop.key) {
+                return Ok(Continue)
+            }
+            prop.key
         }
         let hidden = {
-            let raw = str_js.raw_bytes(vm.h.strs, prop.key)
+            let raw = str_js.raw_bytes(vm.h.strs, key)
             (list.len(raw) != 0 && raw[0] == 0) || raw == b"__super__"
         }
         if hidden {
             return Ok(Continue)
         }
-        work.key = val.box_str(prop.key)
-        match read_prop(mut vm, target, prop.key)? {
+        work.key = val.box_str(key)
+        match read_prop(mut vm, target, key)? {
             Value(v) => {
                 work.value = v
             },
@@ -278,9 +338,48 @@ pkg fn json_write_step(
     reply: Option[u64],
 ) -> Result[CallbackNext, u64] {
     match work.phase {
+        ReadNames => {
+            if work.next_name == work.name_count {
+                work.phase = Visit
+                return Ok(Continue)
+            }
+            let item = array_slot(vm, work.replacer, work.next_name)
+            work.next_name += 1
+            if val.is_number(item) || val.is_str(item) {
+                json_name(mut vm, mut work, item)?
+            } else if val.is_kind(item, val.KIND_OBJ) {
+                let kind = vm.h.objs[int.widen(val.unbox_handle(item))].sub_kind
+                if kind == heap.SUB_NUMBER || kind == heap.SUB_STRING_PROTO {
+                    work.phase = ConvertName
+                    work.convert = coerce_start(item, true)
+                }
+            }
+        },
+        ConvertName | ConvertBox => {
+            let value = match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(v) => v,
+                take pending => return Ok(take pending),
+            }
+            if val.is_kind(value, val.KIND_SYMBOL) {
+                return Err_type(mut vm, "cannot convert a Symbol")
+            }
+            let text = work.convert.string_hint
+            work.convert = coerce_start(val.UNDEFINED, false)
+            if let ConvertName = work.phase {
+                json_name(mut vm, mut work, value)?
+                work.phase = ReadNames
+            } else {
+                work.value = if text {
+                    to_str_val(mut vm, value)?
+                } else {
+                    val.box_num(to_number(mut vm, value)?)
+                }
+                return json_encode(mut vm, mut work)
+            }
+        },
         Visit => {
             let v = work.value
-            if val.is_kind(v, val.KIND_OBJ) {
+            if iter_object(v) || val.is_kind(v, val.KIND_BIGINT) {
                 match read_prop(mut vm, v, work.hook)? {
                     Value(method) => return Ok(json_hook(mut work, method)),
                     Getter(g) => {
@@ -289,16 +388,34 @@ pkg fn json_write_step(
                     },
                 }
             }
-            work.phase = Encode
+            work.phase = ReplaceValue
         },
         ReadHook => return Ok(json_hook(mut work, option.unwrap(reply))),
         ReadValue => {
             work.value = option.unwrap(reply)
             work.phase = Visit
         },
+        ReplaceValue => {
+            if let Some(value) = reply {
+                work.value = value
+            }
+            return json_replace(mut vm, mut work)
+        },
         Encode => {
             if let Some(value) = reply {
                 work.value = value
+            }
+            if val.is_kind(work.value, val.KIND_OBJ) {
+                let id: u64 = int.widen(val.unbox_handle(work.value))
+                let kind = vm.h.objs[id].sub_kind
+                if kind == heap.SUB_NUMBER || kind == heap.SUB_STRING_PROTO {
+                    work.convert = coerce_start(work.value, kind == heap.SUB_STRING_PROTO)
+                    work.phase = ConvertBox
+                    return Ok(Continue)
+                }
+                if kind == heap.SUB_BOOLEAN || kind == heap.SUB_BIGINT {
+                    work.value = vm.h.objs[id].boxed
+                }
             }
             return json_encode(mut vm, mut work)
         },

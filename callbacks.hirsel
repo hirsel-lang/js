@@ -853,6 +853,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         JsonWrite(w) => {
             heap.root(mut roots, w.value)
             heap.root(mut roots, w.key)
+            heap.root(mut roots, w.replacer)
+            heap.root(mut roots, w.root_value)
+            heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
+            heap.root_list(mut roots, w.names)
             heap.root(mut roots, val.box_str(w.hook))
             if let Quote(text, _, _) = w.phase {
                 heap.root(mut roots, val.box_str(text))

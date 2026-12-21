@@ -48,7 +48,8 @@ type FnCompiler: send {
     next_reg: u32,
     max_regs: u32,
     loops: List[LoopCtx],
-    class_id: u32 // >0 when compiling inside a class (for #private name mangling)
+    field_initializer: bool,
+    derived_constructor: bool
 }
 
 scoped type Compiler {
@@ -57,6 +58,7 @@ scoped type Compiler {
     protos: List[bc.FnProto],
     stack: List[FnCompiler],
     next_class_id: u32,
+    private_scopes: List[(u32, u32)],
     has_arguments_reference: bool
 }
 
@@ -65,7 +67,8 @@ fn new_fn_comp(
     is_async: bool,
     is_gen: bool,
     is_arrow: bool,
-    class_id: u32,
+    field_initializer: bool,
+    derived_constructor: bool,
 ) -> FnCompiler {
     FnCompiler(
         name: take name,
@@ -87,7 +90,8 @@ fn new_fn_comp(
         next_reg: 0u32,
         max_regs: 0u32,
         loops: list.new(),
-        class_id: class_id,
+        field_initializer,
+        derived_constructor,
     )
 }
 
@@ -219,12 +223,26 @@ fn add_ic(mut c: Compiler, take prop_bytes: Bytes) -> Option[u32] {
     Some(int.narrow(n))
 }
 
-fn mangle_priv(c: Compiler, name: String) -> String {
-    let mut out = string.from("\u{0}#")
-    string.push(mut out, "\(c.stack[cur_idx(c)].class_id)")
-    string.push(mut out, "_")
-    string.push(mut out, name)
-    take out
+fn mangle_priv(mut c: Compiler, name: String, sp: val.Span) -> Result[String, val.Diagnostic] {
+    // Private names are lexical, allow forward references and shadow
+    // outer names for the entire class body, including nested functions.
+    let mut i = list.len(c.private_scopes)
+    while i > 0 {
+        i -= 1
+        let (index, id) = c.private_scopes[i]
+        for member in c.tree.classes[int.widen(index)].members {
+            val.compile_charge(mut c.meter, 1, 0)
+            let found = match member {
+                CField(_, KPriv(n), _) => n == name,
+                CMethod(_, _, KPriv(n), _) => n == name,
+                _ => false,
+            }
+            if found {
+                return Ok("\u{0}#\(id)_\(name)")
+            }
+        }
+    }
+    Error(comp_err(c, sp, string.from("undeclared private name")))
 }
 
 // ---- Scopes & Variable Resolution ----
@@ -643,7 +661,7 @@ fn compile_main(mut c: Compiler) -> Result[(), val.Diagnostic] {
         ),
     )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, 0u32))
+    list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, false, false))
     let top: List[u32] = clone(c.tree.body)
     let zero_sp = val.Span(start: 0u32, end: 0u32)
     hoist_block(mut c, top, zero_sp)?
@@ -712,6 +730,7 @@ pkg fn compile(
         protos: list.new(),
         stack: list.new(),
         next_class_id: 1u32,
+        private_scopes: list.new(),
         has_arguments_reference,
     )
     let built = compile_main(mut c)
@@ -758,8 +777,66 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
     )
 }
 
+// Cells and every nested function are strict. Duplicate bound names are
+// early errors even when only one branch of a pattern supplies the name.
+fn validate_parameters(mut c: Compiler, f: ast.FnDef) -> Result[(), val.Diagnostic] {
+    let mut names: List[String] = list.new()
+    let mut simple = true
+    for param in f.params {
+        let ident = match c.tree.pats[int.widen(param.pat)].kind {
+            PIdent(_) => true,
+            _ => false,
+        }
+        if !ident || param.is_rest || param.default_val != None {
+            simple = false
+        }
+        collect_pat_names(c.tree, param.pat, mut names)
+    }
+    let mut seen: Map[String, bool] = map.new()
+    let mut retained = 0u64
+    for name in names {
+        if name == "eval" || name == "arguments" || map.get(seen, name) != None {
+            return Error(comp_err(c, f.span, string.from("invalid strict parameter name")))
+        }
+        let size = 2 * (bytes[String] + string.byte_len(name)) + bytes[bool]
+        val.compile_charge(mut c.meter, 1, size)
+        retained += size
+        map.insert(mut seen, clone(name), true)
+    }
+    val.compile_refund(mut c.meter, retained)
+    if !simple {
+        if let BBlock(stmts) = f.body {
+            for sid in stmts {
+                let stmt = view c.tree.stmts[int.widen(sid)]
+                let SExpr(e) = stmt.kind else {
+                    break
+                }
+                let EStr(s) = c.tree.exprs[int.widen(e)].kind else {
+                    break
+                }
+                let start: u64 = int.widen(stmt.span.start)
+                let raw = view c.tree.source
+                if raw[start] != b'"' && raw[start] != b'\'' {
+                    break
+                }
+                if s == b"use strict"
+                    && start + 12 <= list.len(raw)
+                    && list.slice(raw, start + 1, start + 11) == b"use strict" {
+                    return Error(comp_err(
+                        c,
+                        stmt.span,
+                        string.from("strict directive with non-simple parameters"),
+                    ))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, val.Diagnostic] {
     let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
+    validate_parameters(mut c, fdef)?
     let pid: u32 = int.narrow(list.len(c.protos))
     let fname: String = match fdef.name {
         Some(s) => clone(s),
@@ -783,11 +860,12 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
             ics: list.new(),
         ),
     )
-    let parent_cid = c.stack[cur_idx(c)].class_id
+    let field = fdef.is_arrow && c.stack[cur_idx(c)].field_initializer
+    let derived = fdef.is_arrow && c.stack[cur_idx(c)].derived_constructor
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(
         mut c.stack,
-        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, parent_cid),
+        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, field, derived),
     )
     // Allocate registers 0..param_count for incoming arguments
     let mut fixed_params: u32 = 0u32
@@ -1555,7 +1633,7 @@ fn compile_prop_key_reg(
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
         },
         KPriv(take s) => {
-            let mangled = mangle_priv(c, s)
+            let mangled = mangle_priv(mut c, s, sp)?
             let cid = add_str_const_s(mut c, mangled)
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
         },
@@ -1697,7 +1775,7 @@ fn emit_store_lhs_expr(
         EPrivMember(obj_e, prop, false) => {
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
-            let mp = mangle_priv(c, prop)
+            let mp = mangle_priv(mut c, prop, sp)?
             emit_set_prop_name(mut c, or, mp, src, sp)?
             free_to(mut c, base)
         },
@@ -1720,8 +1798,8 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     let sp = cdef.span
     let my_cid = c.next_class_id
     c.next_class_id += 1u32
-    let saved_cid = c.stack[cur_idx(c)].class_id
-    c.stack[cur_idx(c)].class_id = my_cid
+    val.compile_charge(mut c.meter, 1, bytes[(u32, u32)])
+    list.push(mut c.private_scopes, (cidx, my_cid))
     // Find constructor (or synthesize default constructor)
     let mut ctor_fn: Option[u32] = None
     let mut inst_fields: List[(ast.PropKey, Option[u32])] = list.new()
@@ -1751,7 +1829,9 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     if let Some(sup_e) = cdef.super_expr {
         let sup_r = alloc_reg(mut c, sp)?
         let sup_proto_r = alloc_reg(mut c, sp)?
+        let _ = list.pop(mut c.private_scopes)
         compile_expr_into(mut c, sup_e, sup_r)?
+        list.push(mut c.private_scopes, (cidx, my_cid))
         emit_get_prop_name(mut c, sup_proto_r, sup_r, string.from("prototype"), sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, proto_r, sup_proto_r, 0u32), sp)
         // Store super constructor on `__super__` of constructor for `super(...)` calls
@@ -1789,7 +1869,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
             },
             CField(true, k, init_opt) => {
                 if let Some(ie) = init_opt {
-                    compile_expr_into(mut c, ie, tmp_r)?
+                    compile_field(mut c, ie, tmp_r)?
                 } else {
                     let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp_r, 0u32), sp)
                 }
@@ -1801,7 +1881,17 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         }
     }
     free_to(mut c, base)
-    c.stack[cur_idx(c)].class_id = saved_cid
+    let _ = list.pop(mut c.private_scopes)
+    val.compile_refund(mut c.meter, bytes[(u32, u32)])
+    Ok(())
+}
+
+fn compile_field(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diagnostic] {
+    let index = cur_idx(c)
+    let saved = c.stack[index].field_initializer
+    c.stack[index].field_initializer = true
+    compile_expr_into(mut c, eid, dst)?
+    c.stack[index].field_initializer = saved
     Ok(())
 }
 
@@ -1836,9 +1926,8 @@ fn compile_class_ctor(
             ics: list.new(),
         ),
     )
-    let cid = c.stack[cur_idx(c)].class_id
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack, new_fn_comp(take cname, false, false, false, cid))
+    list.push(mut c.stack, new_fn_comp(take cname, false, false, false, false, has_super))
     // Emit instance field initializers on `this` before body (for non-derived classes; for derived, also safe because `new` creates `this` upfront!)
     let this_r = alloc_reg(mut c, sp)?
     let mut param_regs: List[u32] = list.new()
@@ -1846,6 +1935,7 @@ fn compile_class_ctor(
         // Reclaim reg 0 for params first!
         free_to(mut c, 0u32)
         let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
+        validate_parameters(mut c, fdef)?
         let mut fixed: u32 = 0u32
         for pm in fdef.params {
             if pm.is_rest {
@@ -1887,7 +1977,7 @@ fn compile_class_ctor(
         let ftmp = alloc_reg(mut c, sp)?
         for (fk, finit) in inst_fields {
             if let Some(ie) = finit {
-                compile_expr_into(mut c, ie, ftmp)?
+                compile_field(mut c, ie, ftmp)?
             } else {
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
             }
@@ -1923,7 +2013,7 @@ fn compile_class_ctor(
         let ftmp = alloc_reg(mut c, sp)?
         for (fk, finit) in inst_fields {
             if let Some(ie) = finit {
-                compile_expr_into(mut c, ie, ftmp)?
+                compile_field(mut c, ie, ftmp)?
             } else {
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
             }
@@ -2030,6 +2120,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, dst, 0u32, 0u32), sp)
         },
         EIdent(name) => {
+            if name == "arguments" && c.stack[cur_idx(c)].field_initializer {
+                return Error(comp_err(c, sp, string.from("arguments in class field initializer")))
+            }
             if name == "undefined" && resolve_local_in(c.stack[cur_idx(c)], name) == None {
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
             } else {
@@ -2337,7 +2430,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         EPrivMember(obj_e, prop, optional) => {
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
-            let mangled = mangle_priv(c, prop)
+            let mangled = mangle_priv(mut c, prop, sp)?
             if optional {
                 let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
                 emit_get_prop_name(mut c, dst, or, mangled, sp)?
@@ -2442,6 +2535,14 @@ fn compile_call(
     if !is_new {
         match callee_kind {
             ESuper => {
+                if !c.stack[cur_idx(c)].derived_constructor
+                    || c.stack[cur_idx(c)].field_initializer {
+                    return Error(comp_err(
+                        c,
+                        sp,
+                        string.from("super call outside derived constructor"),
+                    ))
+                }
                 is_method = true
                 let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, fn_r, 0u32, 0u32), sp)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
@@ -2473,7 +2574,7 @@ fn compile_call(
                 if opt_m {
                     j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
                 }
-                let mp = mangle_priv(c, prop)
+                let mp = mangle_priv(mut c, prop, sp)?
                 emit_get_prop_name(mut c, fn_r, this_r, mp, sp)?
             },
             EIndex(obj_e, idx_e, opt_m) => {

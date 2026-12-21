@@ -1171,6 +1171,9 @@ fn parse_params(mut p: Parser, is_ctor: bool) -> Result[List[ast.Param], val.Dia
                 prop_assign: take prop_assign,
             ),
         )
+        if is_rest && cur_kind(p) == Comma {
+            return Error(err_here(p, string.from("rest parameter must be last")))
+        }
         if !eat(mut p, Comma) {
             break
         }
@@ -1207,6 +1210,9 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
     }
     let _ = expect(mut p, LBrace, string.from("expected '{' in class"))?
     let mut members: List[ast.ClassMember] = list.new()
+    let mut has_constructor = false
+    let mut private_names: Map[String, (bool, ast.PropKind)] = map.new()
+    let mut retained = 0u64
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         if eat(mut p, Semi) {
             continue
@@ -1221,7 +1227,13 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
         let mut type_only = false
         loop {
             let ck = cur_kind(p)
-            if ck == KwStatic {
+            if ck == KwStatic
+                && !is_static
+                && peek_at(p, 1u64).kind != LParen
+                && peek_at(p, 1u64).kind != Eq
+                && peek_at(p, 1u64).kind != Semi
+                && peek_at(p, 1u64).kind != RBrace
+                && peek_at(p, 1u64).kind != Colon {
                 is_static = true;
                 let _ = advance(mut p)
             } else if (ck == KwAbstract || ck == KwDeclare) && starts_member_after_modifier(p) {
@@ -1268,10 +1280,42 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
         if eat(mut p, Star) {
             is_gen = true
         }
-        let key = parse_prop_key(mut p)?
+        let parsed = parse_prop_key(mut p)?
+        // Literal constructor and prototype names have the same restrictions
+        // whether quoted or not. A computed key is evaluated at run time.
+        let key: ast.PropKey = match parsed {
+            KStr(bs) if bs == b"constructor" => KIdent(string.from("constructor")),
+            KStr(bs) if bs == b"prototype" => KIdent(string.from("prototype")),
+            _ => clone(parsed),
+        }
         let _ = eat(mut p, Question)
         let _ = eat(mut p, Bang)
         let _ = skip_ts_type_params(mut p)
+        if let KPriv(name) = key {
+            if name == "constructor" {
+                return Error(err_at(p, msp, string.from("invalid private name #constructor")))
+            }
+            let mut kind = pkind
+            if let Some((was_static, previous)) = map.get(private_names, name) {
+                let pair = (previous == PGet && kind == PSet) || (previous == PSet && kind == PGet)
+                if was_static != is_static || !pair {
+                    return Error(err_at(p, msp, string.from("duplicate private name")))
+                }
+                kind = PMethod
+            }
+            let size = string.byte_len(name) + bytes[String] + bytes[ast.PropKind] + bytes[bool]
+            val.compile_charge(mut p.meter, 1, size)
+            retained += size
+            map.insert(mut private_names, clone(name), (is_static, kind))
+        }
+        if let KIdent(name) = key {
+            if is_static && name == "prototype" {
+                return Error(err_at(p, msp, string.from("invalid static prototype")))
+            }
+            if name == "constructor" && cur_kind(p) != LParen {
+                return Error(err_at(p, msp, string.from("invalid constructor field")))
+            }
+        }
         if cur_kind(p) == LParen {
             let is_ctor = !is_static
                 && match key {
@@ -1285,6 +1329,16 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             if eat(mut p, Semi) || type_only {
                 // TS overload or abstract signature: erased
                 continue
+            }
+            if is_ctor {
+                if has_constructor || is_async || is_gen || pkind != PMethod {
+                    return Error(err_at(p, msp, string.from("invalid class constructor")))
+                }
+                has_constructor = true
+            }
+            if (pkind == PGet && list.len(params) != 0)
+                || (pkind == PSet && (list.len(params) != 1 || params[0u64].is_rest)) {
+                return Error(err_at(p, msp, string.from("invalid accessor parameters")))
             }
             let body = parse_block_stmts(mut p)?
             let fidx = add_fn(
@@ -1309,13 +1363,16 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             } else {
                 None
             }
-            eat_semi(mut p)
+            if !eat(mut p, Semi) && cur_kind(p) != RBrace && !cur(p).line_before {
+                return Error(err_here(p, string.from("expected separator after field")))
+            }
             if !type_only {
                 list.push(mut members, CField(is_static, take key, init))
             }
         }
     }
     let _ = expect(mut p, RBrace, string.from("expected '}' after class"))?
+    val.compile_refund(mut p.meter, retained)
     Ok(add_class(
         mut p,
         ast.ClassDef(name: take name, super_expr: super_expr, members: take members, span: sp),

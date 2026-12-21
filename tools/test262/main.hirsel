@@ -258,7 +258,7 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     }
     // A changed inventory or a loss of successful executions is a separate
     // regression from a known semantic failure. Only the specified syntax and runtime errors count as negative passes.
-    if cursor != string.byte_len(partition) || total != 54426 || passed < 14989 {
+    if cursor != string.byte_len(partition) || total != 54426 || passed < 15847 {
         return Error(Exit(status: 2))
     }
     if failed {

@@ -127,6 +127,8 @@ pkg type JsObj: send {
 pkg type JsArr: send {
     alive: bool,
     mark: bool,
+    indexed_descriptors: bool,
+    fixed_length: bool,
     // Ordinary names and symbols use the same shapes as objects. Dense
     // elements stay on their fast path and do not allocate a property bag.
     props: u32,
@@ -563,11 +565,28 @@ pkg fn alloc_arr(mut h: JsHeap, take elems: List[u64]) -> Result[u32, String] {
     let id: u32 = if let Some(free) = list.pop(mut h.free_arrs) {
         h.arrs[
             int.widen(free)
-        ] = JsArr(alive: true, mark: mark, props: NO_HANDLE, elems: take elems)
+        ] = JsArr(
+            alive: true,
+            mark: mark,
+            indexed_descriptors: false,
+            fixed_length: false,
+            props: NO_HANDLE,
+            elems: take elems,
+        )
         free
     } else {
         let next: u32 = int.narrow(list.len(h.arrs))
-        list.push(mut h.arrs, JsArr(alive: true, mark: mark, props: NO_HANDLE, elems: take elems))
+        list.push(
+            mut h.arrs,
+            JsArr(
+                alive: true,
+                mark: mark,
+                indexed_descriptors: false,
+                fixed_length: false,
+                props: NO_HANDLE,
+                elems: take elems,
+            ),
+        )
         next
     }
     if h.gc_hold {
@@ -1219,6 +1238,72 @@ pkg fn obj_def_accessor(
             val.UNDEFINED
         },
     )
+    Ok(())
+}
+
+// A changed descriptor always gets a different shape. The shape guard on
+// cached loads and stores therefore needs no descriptor lookup on a hit.
+pkg fn redefine(
+    mut h: JsHeap,
+    id: u32,
+    prop: ShapeProp,
+    first: u64,
+    second: u64,
+) -> Result[(), String] {
+    let oid: u64 = int.widen(id)
+    let sh: u64 = int.widen(h.objs[oid].shape)
+    let at: u64 = int.widen(option.unwrap(map.get(h.shapes[sh].index, prop.key)))
+    let old = h.shapes[sh].props[at]
+    let base: u64 = int.widen(old.slot)
+    let pair = prop.kind == PROP_ACCESSOR
+    if old.kind != prop.kind
+        || old.enumerable != prop.enumerable
+        || old.writable != prop.writable
+        || old.configurable != prop.configurable {
+        charge(mut h, shape_storage(list.len(h.shapes[sh].props)))?
+        let mut props = clone(h.shapes[sh].props)
+        let index = clone(h.shapes[sh].index)
+        props[at] = prop
+        if old.kind != prop.kind {
+            // Preserve enumeration order and keep the slot vector compact.
+            if pair {
+                charge(mut h, bytes[u64])?
+                list.push(mut h.objs[oid].slots, val.UNDEFINED)
+                let mut end = list.len(h.objs[oid].slots) - 1
+                while end > base + 1 {
+                    h.objs[oid].slots[end] = h.objs[oid].slots[end - 1]
+                    end -= 1
+                }
+            } else {
+                let mut i = base + 1
+                while i + 1 < list.len(h.objs[oid].slots) {
+                    h.objs[oid].slots[i] = h.objs[oid].slots[i + 1]
+                    i += 1
+                }
+                let _ = list.pop(mut h.objs[oid].slots)
+                h.heap_bytes -= bytes[u64]
+            }
+            for i in 0u64 .. list.len(props) {
+                if props[i].slot > old.slot {
+                    if pair {
+                        props[i].slot += 1u32
+                    } else {
+                        props[i].slot -= 1u32
+                    }
+                }
+            }
+            gc_rescan(mut h, val.box_obj(val.KIND_OBJ, id))
+        }
+        let size: u32 = int.narrow(list.len(h.objs[oid].slots))
+        let next = new_shape(mut h, take props, take index, size, NO_HANDLE, 0)
+        set_shape(mut h, id, next)
+    }
+    gc_shade(mut h, first)
+    h.objs[oid].slots[base] = first
+    if pair {
+        gc_shade(mut h, second)
+        h.objs[oid].slots[base + 1] = second
+    }
     Ok(())
 }
 

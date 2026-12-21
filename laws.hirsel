@@ -1156,6 +1156,9 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         ),
     )
     list.push(mut table, (11u32, string.from("Object.create(null)")))
+    list.push(mut table, (301u32, string.from("Object.defineProperty({}, 'x', {value:1})")))
+    list.push(mut table, (302u32, string.from("Object.defineProperties({}, {x:{value:1}})")))
+    list.push(mut table, (303u32, string.from("Object.getOwnPropertyDescriptor({x:1}, 'x')")))
     list.push(
         mut table,
         (

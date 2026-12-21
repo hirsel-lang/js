@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 22,072
+859 source-limit cases and 66 execution-limit cases. The floor is 24,485
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -221,3 +221,17 @@ The full run had 3,181 semantic failures (1,421 depend on descriptor APIs), 859 
 
 Rejecting unescaped control characters and Symbol inputs in JSON.parse raised the floor from 22,065 to 22,072.
 The full run had 3,174 semantic failures (1,421 depend on descriptor APIs), 859 source limits and 38 execution limits.
+
+## Property descriptors
+
+Admitting Object.defineProperty, Object.defineProperties, Object.getOwnPropertyDescriptor
+and cases using propertyHelper.js brought 4,594 more IDs into scope. The next
+applicable rule moved 111 other IDs to calendar and 65 to extensions. Of the
+54,426 IDs, 30,737 are now in scope and 23,689 have an outside reason.
+
+Before implementation, 89 of the 4,594 passed. Descriptor conversion,
+redefinition and array length handling raised that to 1,164 and cleared
+1,234 of the earlier 1,421 failures referencing defineProperty or
+defineProperties. The floor rose from 22,072 to 24,485 with no lost passes.
+The run had 2,149 semantic failures, 4,059 source limits and 44 execution
+limits. See the [ordinary property benchmark](../property_access/README.md).

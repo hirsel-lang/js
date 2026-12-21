@@ -144,13 +144,30 @@ pkg fn object_step(
     }
 }
 
-// Object.create holds its new object privately while it walks the snapshot
-// of descriptor keys. Neither the object nor a partially installed descriptor
-// is visible to a getter invoked during ToPropertyDescriptor.
-type CreatePhase: send = NextDescriptor | BeginDescriptor | ReadAttribute | ApplyAttribute
+// Object.defineProperties converts every enumerable entry before touching
+// the target. Each queued group holds the key and six descriptor fields.
+fn uses_descriptors(bid: u32) -> bool {
+    return bid == B_OBJ_CREATE
+        || bid == B_DEFINE_PROPERTY
+        || bid == B_DEFINE_PROPERTIES
+        || bid == B_GET_DESCRIPTOR
+}
+
+type CreatePhase: send =
+    DescriptorKey
+    | NextDescriptor
+    | BeginDescriptor
+    | ReadAttribute
+    | ApplyAttribute
+    | InstallDescriptors
+    | DescriptorResize
 
 type CreateWork: send {
     phase: CreatePhase,
+    bid: u32,
+    convert: CoerceWork,
+    pending: List[u64],
+    resize: Option[ResizeWork],
     object: u64,
     source: u64,
     shape: u32,
@@ -163,28 +180,43 @@ type CreateWork: send {
     result: u64
 }
 
-fn start_create(mut vm: Vm, args: List[u64]) -> Result[CreateWork, u64] {
-    let parent = arg_or(args, 0)
-    if parent != val.NULL && !iter_object(parent) {
-        return Err_type(mut vm, string.from("Object prototype must be an object or null"))
-    }
-    let proto = if parent == val.NULL {
-        heap.NO_HANDLE
-    } else if val.is_kind(parent, val.KIND_OBJ) || val.is_kind(parent, val.KIND_CLOSURE) {
-        member_object(mut vm, parent)?
+fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64] {
+    let target = arg_or(args, 0)
+    let object = if bid == B_OBJ_CREATE {
+        if target != val.NULL && !iter_object(target) {
+            return Err_type(mut vm, "Object prototype must be an object or null")
+        }
+        let proto = if target == val.NULL {
+            heap.NO_HANDLE
+        } else if val.is_kind(target, val.KIND_OBJ)
+            || val.is_kind(target, val.KIND_CLOSURE)
+            || val.is_kind(target, val.KIND_ARR) {
+            member_object(mut vm, target)?
+        } else {
+            vm.h.proto_object
+        }
+        match heap.alloc_obj(mut vm.h, proto) {
+            Ok(id) => val.box_obj(val.KIND_OBJ, id),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
     } else {
-        vm.h.proto_object
+        if nullish(target) || (bid != B_GET_DESCRIPTOR && !iter_object(target)) {
+            return Err_type(mut vm, "Invalid property descriptor target")
+        }
+        target
     }
-    let source = arg_or(args, 1)
-    if source == val.NULL {
-        return Err_type(mut vm, string.from("Cannot convert null to descriptor map"))
+    let single = bid == B_DEFINE_PROPERTY || bid == B_GET_DESCRIPTOR
+    let arg = arg_or(args, 1)
+    let source = if single {
+        val.UNDEFINED
+    } else {
+        arg
+    }
+    if source == val.NULL || (source == val.UNDEFINED && bid == B_DEFINE_PROPERTIES) {
+        return Err_type(mut vm, "Cannot convert null or undefined to descriptor map")
     }
     if val.is_str(source) && str_js.utf16_len(vm.h.strs, val.unbox_str(source)) > 0 {
-        return Err_type(mut vm, string.from("Property descriptor must be an object"))
-    }
-    let oid = match heap.alloc_obj(mut vm.h, proto) {
-        Ok(id) => id,
-        Error(take e) => return Err_range(mut vm, take e),
+        return Err_type(mut vm, "Property descriptor must be an object")
     }
     let index: u64 = int.widen(val.unbox_handle(source))
     let shape = if val.is_kind(source, val.KIND_OBJ) {
@@ -200,14 +232,22 @@ fn start_create(mut vm: Vm, args: List[u64]) -> Result[CreateWork, u64] {
         0u64
     }
     Ok(CreateWork(
-        phase: NextDescriptor,
-        object: val.box_obj(val.KIND_OBJ, oid),
+        phase: if single {
+            DescriptorKey
+        } else {
+            NextDescriptor
+        },
+        bid: bid,
+        convert: coerce_start(arg, true),
+        pending: list.new(),
+        resize: None,
+        object: object,
         source: source,
         shape: shape,
         cursor: 0,
         count: count,
         key: 0u32,
-        descriptor: val.UNDEFINED,
+        descriptor: arg_or(args, 2),
         attribute: 0,
         fields: [val.HOLE; 6],
         result: val.UNDEFINED,
@@ -215,6 +255,9 @@ fn start_create(mut vm: Vm, args: List[u64]) -> Result[CreateWork, u64] {
 }
 
 fn create_roots(w: CreateWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, w.convert.value)
+    heap.root(mut roots, w.convert.method)
+    heap.root_list(mut roots, w.pending)
     heap.root(mut roots, w.object)
     heap.root(mut roots, w.source)
     heap.root(mut roots, heap.shape_value(int.widen(w.shape)))
@@ -244,17 +287,109 @@ fn descriptor_read(
     }
 }
 
-fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
-    let oid = val.unbox_handle(w.object)
-    let enumerable = w.fields[0] != val.HOLE && to_bool(vm, w.fields[0])
-    let configurable = w.fields[1] != val.HOLE && to_bool(vm, w.fields[1])
-    if w.fields[4] != val.HOLE || w.fields[5] != val.HOLE {
-        if w.fields[2] != val.HOLE || w.fields[3] != val.HOLE {
-            return Err_type(mut vm, string.from("Cannot combine data and accessor properties"))
+// Reading a descriptor copies the slots, without invoking the getter.
+fn descriptor_owner(vm: Vm, target: u64) -> u32 {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    if val.is_kind(target, val.KIND_OBJ) {
+        return val.unbox_handle(target)
+    }
+    if val.is_kind(target, val.KIND_ARR) {
+        return vm.h.arrs[id].props
+    }
+    if val.is_kind(target, val.KIND_CLOSURE) {
+        return vm.h.closures[id].static_obj
+    }
+    builtin_props(vm, target)
+}
+
+fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
+    if !has_own_key(vm, target, key) {
+        return Ok(val.UNDEFINED)
+    }
+    let oid = descriptor_owner(vm, target)
+    let prop = if oid == heap.NO_HANDLE {
+        None
+    } else {
+        heap.shape_lookup(vm.h, vm.h.objs[int.widen(oid)].shape, key)
+    }
+    let frozen = iter_object(target) && is_frozen(vm, target)
+    let id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(id) => id,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let (enumerable, configurable) = if let Some(p) = prop {
+        let start: u64 = int.widen(p.slot)
+        let first = vm.h.objs[int.widen(oid)].slots[start]
+        if p.kind == heap.PROP_ACCESSOR {
+            let second = vm.h.objs[int.widen(oid)].slots[start + 1]
+            def_data_prop(mut vm, id, "get", first)?
+            def_data_prop(mut vm, id, "set", second)?
+        } else {
+            def_data_prop(mut vm, id, "value", first)?
+            def_data_prop(mut vm, id, "writable", val.box_bool(p.writable && !frozen))?
         }
-        for i in 4u64 .. 6u64 {
-            let handler = w.fields[i]
-            if handler != val.HOLE {
+        (p.enumerable, p.configurable)
+    } else {
+        let value = get_data_prop_by_key(mut vm, target, key)?
+        let index = option.is_some(key_index(vm, key))
+        let string = val.is_str(unbox_primitive(vm, target))
+        let fixed = key == vm.key_prototype
+            || (val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index)
+        let array = val.is_kind(target, val.KIND_ARR)
+        let writable = !(
+            array
+                && key == vm.key_length
+                && vm.h.arrs[int.widen(val.unbox_handle(target))].fixed_length
+        )
+            && !string
+            && (
+                !is_callable(target)
+                    || (
+                        key != vm.key_name
+                            && key != vm.key_length
+                            && !(key == vm.key_prototype && val.is_kind(target, val.KIND_NATIVE))
+                    )
+            )
+        def_data_prop(mut vm, id, "value", value)?
+        def_data_prop(mut vm, id, "writable", val.box_bool(writable && !frozen))?
+        (index, !string && !fixed && !(array && key == vm.key_length))
+    }
+    def_data_prop(mut vm, id, "enumerable", val.box_bool(enumerable))?
+    def_data_prop(mut vm, id, "configurable", val.box_bool(configurable && !frozen))?
+    Ok(val.box_obj(val.KIND_OBJ, id))
+}
+
+fn descriptor_flag(vm: Vm, field: u64, fallback: bool) -> bool {
+    if field == val.HOLE {
+        fallback
+    } else {
+        to_bool(vm, field)
+    }
+}
+
+fn descriptor_field(field: u64, fallback: u64) -> u64 {
+    if field == val.HOLE {
+        fallback
+    } else {
+        field
+    }
+}
+
+fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
+    let oid = member_object(mut vm, w.object)?
+    let owner: u64 = int.widen(oid)
+    let frozen = is_frozen(vm, w.object)
+    let data = w.fields[2] != val.HOLE || w.fields[3] != val.HOLE
+    let accessor = w.fields[4] != val.HOLE || w.fields[5] != val.HOLE
+    let Some(old) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, w.key) else {
+        if frozen {
+            return Err_type(mut vm, "Cannot define a property on a frozen object")
+        }
+        let enumerable = descriptor_flag(vm, w.fields[0], false)
+        let configurable = descriptor_flag(vm, w.fields[1], false)
+        if accessor {
+            for i in 4u64 .. 6u64 {
+                let handler = element_value(w.fields[i])
                 if let Error(
                     take e,
                 ) = heap.obj_def_accessor(
@@ -269,21 +404,138 @@ fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
                     return Err_range(mut vm, take e)
                 }
             }
+        } else {
+            let writable = descriptor_flag(vm, w.fields[3], false)
+            let value = element_value(w.fields[2])
+            if let Error(
+                take e,
+            ) = heap.obj_def_data(mut vm.h, oid, w.key, value, enumerable, writable, configurable) {
+                return Err_range(mut vm, take e)
+            }
         }
+        return Ok(())
+    }
+    let slot: u64 = int.widen(old.slot)
+    let was_pair = old.kind == heap.PROP_ACCESSOR
+    let pair = accessor || (!data && was_pair)
+    let previous = vm.h.objs[owner].slots[slot]
+    let setter = if was_pair {
+        vm.h.objs[owner].slots[slot + 1]
     } else {
-        let v = if w.fields[2] == val.HOLE {
-            val.UNDEFINED
+        val.UNDEFINED
+    }
+    let first = descriptor_field(
+        if pair {
+            w.fields[4]
         } else {
             w.fields[2]
+        },
+        if pair == was_pair {
+            previous
+        } else {
+            val.UNDEFINED
+        },
+    )
+    let second = descriptor_field(w.fields[5], setter)
+    let enumerable = descriptor_flag(vm, w.fields[0], old.enumerable)
+    let configurable = descriptor_flag(vm, w.fields[1], old.configurable && !frozen)
+    let writable = !pair && descriptor_flag(vm, w.fields[3], old.writable && !frozen)
+    if !old.configurable || frozen {
+        if configurable
+            || enumerable != old.enumerable
+            || pair != was_pair
+            || (pair && (!same_value(vm, previous, first) || !same_value(vm, setter, second)))
+            || (
+                !pair && (!old.writable || frozen) && (writable || !same_value(vm, previous, first))
+            ) {
+            return Err_type(mut vm, "Cannot redefine non-configurable property")
         }
-        let writable = w.fields[3] != val.HOLE && to_bool(vm, w.fields[3])
-        if let Error(
-            take e,
-        ) = heap.obj_def_data(mut vm.h, oid, w.key, v, enumerable, writable, configurable) {
-            return Err_range(mut vm, take e)
+        if frozen {
+            return Ok(())
         }
     }
+    let prop = heap.ShapeProp(
+        key: w.key,
+        slot: old.slot,
+        kind: if pair {
+            heap.PROP_ACCESSOR
+        } else {
+            heap.PROP_DATA
+        },
+        enumerable: enumerable,
+        writable: writable,
+        configurable: configurable,
+    )
+    if let Error(take e) = heap.redefine(mut vm.h, oid, prop, first, second) {
+        return Err_range(mut vm, take e)
+    }
     Ok(())
+}
+
+fn finish_definition(w: CreateWork) -> CallbackNext {
+    if w.bid == B_DEFINE_PROPERTY {
+        Complete(w.object)
+    } else {
+        Continue
+    }
+}
+
+// Use the ordinary resumable resize path, including descending deletion
+// when a non-configurable index blocks a length reduction.
+fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64] {
+    if val.is_kind(w.object, val.KIND_ARR) {
+        let id: u64 = int.widen(val.unbox_handle(w.object))
+        let before = list.len(vm.h.arrs[id].elems)
+        if w.key == vm.key_length {
+            let size = if w.fields[2] == val.HOLE {
+                before
+            } else {
+                let number = to_number(mut vm, w.fields[2])?
+                let size: u64 = int.widen(val.to_uint32(number))
+                if !float.eq(float.from_int(size), number) {
+                    return Err_range(mut vm, "Invalid array length")
+                }
+                size
+            }
+            let fixed = vm.h.arrs[id].fixed_length || is_frozen(vm, w.object)
+            if descriptor_flag(vm, w.fields[1], false)
+                || descriptor_flag(vm, w.fields[0], false)
+                || w.fields[4] != val.HOLE
+                || w.fields[5] != val.HOLE
+                || (fixed && (size != before || descriptor_flag(vm, w.fields[3], false))) {
+                return Err_type(mut vm, "Cannot redefine array length")
+            }
+            if size != before {
+                w.resize = Some(prepare_resize(mut vm, w.object, size, None, val.UNDEFINED)?)
+                w.phase = DescriptorResize
+                return Ok(Continue)
+            }
+            if !descriptor_flag(vm, w.fields[3], true) {
+                vm.h.arrs[id].fixed_length = true
+            }
+            return Ok(finish_definition(w))
+        }
+        if let Some(i) = key_index(vm, w.key) {
+            if i >= before {
+                w.resize = Some(prepare_resize(mut vm, w.object, i + 1, None, val.UNDEFINED)?)
+                w.phase = DescriptorResize
+                return Ok(Continue)
+            }
+            let props = array_props(mut vm, w.object)?
+            let value = vm.h.arrs[id].elems[i]
+            if value != val.HOLE {
+                if let Error(
+                    take e,
+                ) = heap.obj_def_data(mut vm.h, props, w.key, value, true, true, true) {
+                    return Err_range(mut vm, take e)
+                }
+                vm.h.arrs[id].elems[i] = val.HOLE
+            }
+            vm.h.arrs[id].indexed_descriptors = true
+        }
+    }
+    define_descriptor(mut vm, w)?
+    Ok(finish_definition(w))
 }
 
 fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
@@ -292,9 +544,59 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
         None => w.result
     }
     match w.phase {
+        DescriptorKey => {
+            match coerce_step(mut vm, mut w.convert, reply)? {
+                Complete(primitive) => {
+                    w.key = to_prop_key(mut vm, primitive)?
+                },
+                take pending => return Ok(take pending),
+            }
+            if w.bid == B_GET_DESCRIPTOR {
+                return Ok(Complete(get_descriptor(mut vm, w.object, w.key)?))
+            }
+            w.result = w.descriptor
+            w.phase = BeginDescriptor
+            Ok(Continue)
+        },
+        DescriptorResize => {
+            let Some(mut resize) = w.resize else {
+                fail("missing array resize")
+            }
+            let result = resize_step(mut vm, mut resize)
+            if let Ok(Continue) = result {
+                return Ok(Continue)
+            }
+            w.resize = None
+            w.phase = InstallDescriptors
+            if w.key == vm.key_length {
+                if !descriptor_flag(vm, w.fields[3], true) {
+                    vm.h.arrs[int.widen(val.unbox_handle(w.object))].fixed_length = true
+                }
+                let _ = result?
+                return Ok(finish_definition(w))
+            }
+            let _ = result?
+            install_descriptor(mut vm, mut w)
+        },
+        InstallDescriptors => {
+            if w.cursor == list.len(w.pending) {
+                return Ok(Complete(w.object))
+            }
+            w.key = to_prop_key(mut vm, w.pending[w.cursor])?
+            for i in 0u64 .. 6u64 {
+                w.fields[i] = w.pending[w.cursor + 1 + i]
+            }
+            w.cursor += 7
+            install_descriptor(mut vm, mut w)
+        },
         NextDescriptor => {
             if w.cursor == w.count {
-                return Ok(Complete(w.object))
+                if list.len(w.pending) == 0 {
+                    return Ok(Complete(w.object))
+                }
+                w.phase = InstallDescriptors
+                w.cursor = 0
+                return Ok(Continue)
             }
             let pos = w.cursor
             w.cursor += 1
@@ -331,7 +633,20 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
         },
         ReadAttribute => {
             if w.attribute == 6 {
-                define_descriptor(mut vm, w)?
+                if (w.fields[4] != val.HOLE || w.fields[5] != val.HOLE)
+                    && (w.fields[2] != val.HOLE || w.fields[3] != val.HOLE) {
+                    return Err_type(mut vm, "Cannot combine data and accessor properties")
+                }
+                if w.bid == B_DEFINE_PROPERTY {
+                    return install_descriptor(mut vm, mut w)
+                }
+                if let Error(_) = heap.charge(mut vm.h, 7 * bytes[u64]) {
+                    return Error(val.UNDEFINED)
+                }
+                list.push(mut w.pending, heap.key_value(w.key))
+                for i in 0u64 .. 6u64 {
+                    list.push(mut w.pending, w.fields[i])
+                }
                 w.phase = NextDescriptor
                 return Ok(Continue)
             }

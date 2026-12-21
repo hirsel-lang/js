@@ -678,15 +678,52 @@ fn property_result(
     }
 }
 
-fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
+fn array_descriptor(vm: Vm, target: u64, key: u32) -> Option[(u32, heap.ShapeProp)] {
     let own = vm.h.arrs[int.widen(val.unbox_handle(target))].props
     let props = if own != heap.NO_HANDLE {
         own
     } else {
         vm.h.arrs[int.widen(vm.h.proto_array)].props
     }
-    let (owner, prop) = heap.obj_find(vm.h, props, key)?
+    heap.obj_find(vm.h, props, key)
+}
+
+fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
+    let (owner, prop) = array_descriptor(vm, target, key)?
     Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)])
+}
+
+fn array_descriptor_read(vm: Vm, owner: u32, prop: heap.ShapeProp) -> PropertyRead {
+    let value = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)]
+    if prop.kind == heap.PROP_DATA {
+        return Value(value)
+    }
+    if is_callable(value) {
+        Getter(value)
+    } else {
+        Value(val.UNDEFINED)
+    }
+}
+
+fn array_special(vm: Vm, id: u64) -> bool {
+    vm.h.arrs[id].indexed_descriptors || vm.h.arrs[int.widen(vm.h.proto_array)].indexed_descriptors
+}
+
+fn array_read_index(mut vm: Vm, target: u64, i: u64) -> Result[Option[PropertyRead], u64] {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    if array_special(vm, id)
+        && (i >= list.len(vm.h.arrs[id].elems) || vm.h.arrs[id].elems[i] == val.HOLE) {
+        let key = val.unbox_str(index_key(mut vm, i)?)
+        if let Some((owner, prop)) = array_descriptor(vm, target, key) {
+            return Ok(Some(array_descriptor_read(vm, owner, prop)))
+        }
+    }
+    let value = array_property(vm, id, i)
+    if value == val.HOLE {
+        Ok(None)
+    } else {
+        Ok(Some(Value(value)))
+    }
 }
 
 // An array's named-property object also represents the array in a chain
@@ -825,6 +862,12 @@ fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
         }
         if let Some(i) = key_index(vm, key) {
             let id: u64 = int.widen(val.unbox_handle(target))
+            if vm.h.arrs[id].indexed_descriptors {
+                let props = vm.h.arrs[id].props
+                if !heap.obj_delete(mut vm.h, props, key) {
+                    return false
+                }
+            }
             if i < list.len(vm.h.arrs[id].elems) {
                 vm.h.arrs[id].elems[i] = val.HOLE
             }
@@ -1050,10 +1093,13 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 .narrow(list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)))))
         }
         if let Some(idx) = key_index(vm, key) {
-            return Ok(Value(array_slot(vm, target, idx)))
+            return match array_read_index(mut vm, target, idx)? {
+                Some(read) => Ok(read),
+                None => Ok(Value(val.UNDEFINED))
+            }
         }
-        if let Some(value) = array_named(vm, target, key) {
-            return Ok(Value(value))
+        if let Some((owner, prop)) = array_descriptor(vm, target, key) {
+            return Ok(array_descriptor_read(vm, owner, prop))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
@@ -1196,6 +1242,34 @@ fn write_prop(
             Error(take e) => Err_range(mut vm, take e),
         }
     } else if val.is_kind(target, val.KIND_ARR) {
+        let id: u64 = int.widen(val.unbox_handle(target))
+        let dense = if let Some(i) = key_index(vm, key) {
+            i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
+        } else {
+            false
+        }
+        if !dense {
+            if let Some((owner, prop)) = array_descriptor(vm, target, key) {
+                if prop.kind == heap.PROP_ACCESSOR {
+                    let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
+                    let Some(out) = destination else {
+                        return Err_type(mut vm, "Cannot invoke array setter")
+                    }
+                    if !is_callable(setter) {
+                        return Err_type(mut vm, "Missing array setter")
+                    }
+                    return dispatch_call(mut vm, setter, target, [value], false, out)
+                }
+                if !prop.writable || vm.h.objs[int.widen(owner)].frozen {
+                    return Err_type(mut vm, "Cannot assign to read-only array property")
+                }
+                if owner == vm.h.arrs[id].props {
+                    heap.gc_shade(mut vm.h, value)
+                    vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)] = value
+                    return Ok(())
+                }
+            }
+        }
         if let Some(take work) = array_resize(mut vm, target, key, value)? {
             return write_resize(mut vm, take work, destination)
         }
@@ -1226,7 +1300,10 @@ fn read_elem(mut vm: Vm, target: u64, idx_val: u64) -> Result[PropertyRead, u64]
         if i >= 0i32 {
             let iu: u64 = int.narrow(val.widen_i64(i))
             if val.is_kind(target, val.KIND_ARR) {
-                return Ok(Value(array_slot(vm, target, iu)))
+                return match array_read_index(mut vm, target, iu)? {
+                    Some(read) => Ok(read),
+                    None => Ok(Value(val.UNDEFINED))
+                }
             }
             if val.is_kind(target, val.KIND_BYTES) {
                 let bid: u64 = int.widen(val.unbox_handle(target))
@@ -1265,6 +1342,10 @@ fn write_elem(
         if i >= 0i32 {
             let iu: u64 = int.narrow(val.widen_i64(i))
             if val.is_kind(target, val.KIND_ARR) {
+                if array_special(vm, int.widen(val.unbox_handle(target))) {
+                    let key = val.unbox_str(index_key(mut vm, iu)?)
+                    return write_prop(mut vm, target, key, value, destination)
+                }
                 let work = prepare_resize(mut vm, target, iu + 1, Some(iu), value)?
                 return write_resize(mut vm, take work, destination)
             }

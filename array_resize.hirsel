@@ -42,6 +42,9 @@ fn prepare_resize(
         return Err_type(mut vm, "cannot resize or write a frozen array")
     }
     let before = list.len(vm.h.arrs[aid].elems)
+    if vm.h.arrs[aid].fixed_length && (option.is_none(index) || size > before) {
+        return Err_type(mut vm, "Cannot assign to read-only array length")
+    }
     let unfilled = int.saturating_sub(size, before) * bytes[u64]
     if let Error(_) = heap.charge(mut vm.h, unfilled) {
         return Error(val.UNDEFINED)
@@ -83,6 +86,18 @@ fn resize_step(mut vm: Vm, mut work: ResizeWork) -> Result[CallbackNext, u64] {
         heap.gc_shade(mut vm.h, work.value)
         vm.h.arrs[id].elems[index] = work.value
     } else if current > work.size {
+        if vm.h.arrs[id].indexed_descriptors {
+            // ArraySetLength deletes from the highest index down. If a
+            // deletion fails the array ends just above the protected key.
+            let key = val.unbox_str(index_key(mut vm, current - 1)?)
+            let props = vm.h.arrs[id].props
+            if !heap.obj_delete(mut vm.h, props, key) {
+                return Err_type(mut vm, "Cannot delete array element")
+            }
+            let _ = list.pop(mut vm.h.arrs[id].elems)
+            vm.h.heap_bytes -= bytes[u64]
+            return Ok(Continue)
+        }
         list.truncate(mut vm.h.arrs[id].elems, work.size)
         vm.h.heap_bytes -= (current - work.size) * bytes[u64]
     }

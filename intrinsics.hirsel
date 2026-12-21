@@ -354,6 +354,9 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("is", B_OBJ_IS),
         ("groupBy", B_OBJ_GROUP_BY),
         ("create", B_OBJ_CREATE),
+        ("defineProperty", B_DEFINE_PROPERTY),
+        ("defineProperties", B_DEFINE_PROPERTIES),
+        ("getOwnPropertyDescriptor", B_GET_DESCRIPTOR),
     ] {
         def_method(mut vm, statics1, string.from(name), bid)?
     }
@@ -545,7 +548,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
     if bid == B_DATE_CTOR {
         return 7
     }
-    if bid == B_JSON_STRINGIFY || bid == B_U8_CTOR {
+    if bid == B_JSON_STRINGIFY || bid == B_U8_CTOR || bid == B_DEFINE_PROPERTY {
         return 3
     }
     if bid == B_OBJ_ASSIGN
@@ -553,6 +556,8 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_OBJ_IS
         || bid == B_OBJ_GROUP_BY
         || bid == B_OBJ_CREATE
+        || bid == B_DEFINE_PROPERTIES
+        || bid == B_GET_DESCRIPTOR
         || bid == B_ARR_SLICE
         || bid == B_ARR_SPLICE
         || bid == B_ARR_WITH

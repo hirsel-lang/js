@@ -1046,6 +1046,12 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
             return props != heap.NO_HANDLE
                 && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key))
         }
+        if vm.h.arrs[id].indexed_descriptors {
+            let props = vm.h.arrs[id].props
+            if option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key)) {
+                return true
+            }
+        }
         return i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
     }
     if val.is_str(receiver) {
@@ -3067,8 +3073,14 @@ const B_FINALLY_VALUE: u32 = 299u32
 
 const B_FINALLY_THROW: u32 = 300u32
 
+const B_DEFINE_PROPERTY: u32 = 301u32
+
+const B_DEFINE_PROPERTIES: u32 = 302u32
+
+const B_GET_DESCRIPTOR: u32 = 303u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 301u32
+pkg const BUILTIN_END: u32 = 304u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

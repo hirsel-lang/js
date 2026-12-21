@@ -1,0 +1,27 @@
+fn cell_limits() -> js.CellLimits {
+    js.CellLimits(
+        steps: 20000000,
+        charged_bytes: 4194304,
+        source_bytes: 8192,
+        depth: 64,
+        calls: 8,
+        wire_bytes: 16384,
+        result_bytes: 16384,
+        log_bytes: 8192,
+        log_count: 64,
+        diagnostic_bytes: 4096,
+        diagnostic_frames: 12,
+    )
+}
+
+pub fn main(clock: Clock, out: Stdout) -> Result[(), Exit] waits {
+    let source =
+        "let o={x:1,y:2};let sum=0;for(let i=0;i<100000;i++){o.x=i;sum+=o.x+o.y;}return sum;"
+    let start = host.mono_ns(clock)
+    let outcome = js.evaluate(source, cell_limits())
+    let elapsed = host.mono_ns(clock) - start
+    assert(option.is_none(outcome.error))
+    assert(outcome.value_json == Some(clone(b"5000150000")))
+    result.unwrap(stdout.write(out, "\(elapsed)\n"))
+    Ok(())
+}

@@ -122,7 +122,6 @@ tag	promise-try	extensions
 tag	Math.sumPrecise	extensions
 tag	String.prototype.isWellFormed	extensions
 tag	String.prototype.toWellFormed	extensions
-include	propertyHelper.js	meta
 include	realm.js	realm
 include	detachArrayBuffer.js	realm
 include	testTypedArray.js	binary
@@ -130,9 +129,6 @@ include	testBigIntTypedArray.js	binary
 include	dynamicImport.js	modules
 include	testIntl.js	internationalization
 marker	$262	realm
-path	test/built-ins/Object/defineProperty/	meta
-path	test/built-ins/Object/defineProperties/	meta
-path	test/built-ins/Object/getOwnPropertyDescriptor/	meta
 path	test/built-ins/Object/getOwnPropertyDescriptors/	meta
 path	test/built-ins/Object/getOwnPropertyNames/	meta
 path	test/built-ins/Object/getOwnPropertySymbols/	meta

@@ -43,7 +43,8 @@ the VM has no general API for inspecting or replacing intrinsic prototypes.
 
 - Object literals, property reads and writes, accessors, deletion, membership,
   hasOwnProperty and toString. Object statics are create, keys, values,
-  entries, fromEntries, assign, freeze, isFrozen, hasOwn, is and groupBy.
+  entries, fromEntries, assign, freeze, isFrozen, hasOwn, is, groupBy,
+  defineProperty, defineProperties and getOwnPropertyDescriptor.
   Callables have call, apply and bind.
 - Array statics are isArray, of and from. Operations are push, pop, shift,
   unshift, slice, splice, concat, join, indexOf, lastIndexOf, includes, at,
@@ -98,7 +99,7 @@ limit never selects an exclusion.
 | modules | No module linking, import, export, resolution or imported fixtures. |
 | dynamic | No eval, source constructors or exposed constructors for generator and async function types. |
 | realm | No global script realm, raw host scripts, ShadowRealm or $262 host hooks. |
-| meta | No Proxy, Reflect, prototype mutation, descriptor reflection or propertyHelper descriptor checks. |
+| meta | No Proxy, Reflect, prototype mutation or bulk descriptor reflection (getOwnPropertyDescriptors). |
 | weak | No weak collections, weak references or finalization callbacks. |
 | binary | No general typed-array hierarchy, shared buffers, DataView, atomics or byte-array base64 extensions. |
 | resource | No explicit resource management stacks, using declarations or SuppressedError. |

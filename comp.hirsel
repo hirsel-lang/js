@@ -2429,6 +2429,9 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                 let mpid = compile_fn_def(mut c, fidx, false)?
                 let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, tmp_r, mpid), sp)
                 let kr = compile_prop_key_reg(mut c, clone(k), sp)?
+                if let KComputed(_) = k {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
+                }
                 match pkind {
                     PGet => {
                         let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, target, kr, tmp_r), sp)
@@ -2858,37 +2861,28 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
                             _ => false,
                         }
-                        compile_expr_into(mut c, val_e, vr)?
-                        match pk {
-                            PGet => {
-                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
-                                let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, dst, kr, vr), sp)
-                                free_to(mut c, kr)
-                            },
-                            PSet => {
-                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
-                                let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, dst, kr, vr), sp)
-                                free_to(mut c, kr)
-                            },
-                            _ if infer => {
-                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
-                                let op = if pk == PMethod {
-                                    bc.OP_OBJECT_METHOD
-                                } else {
-                                    bc.OP_NAMED_VALUE
-                                }
-                                let _ = emit(mut c, bc.enc_abc(op, dst, kr, vr), sp)
-                                free_to(mut c, kr)
-                            },
-                            _ => match key {
-                                KIdent(name) => emit_set_prop_name(mut c, dst, name, vr, sp)?,
-                                other => {
-                                    let kr = compile_prop_key_reg(mut c, clone(other), sp)?
-                                    let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, dst, kr, vr), sp)
-                                    free_to(mut c, kr)
-                                },
-                            },
+                        if let KIdent(name) = key {
+                            if pk == PInit && !infer {
+                                compile_expr_into(mut c, val_e, vr)?
+                                emit_set_prop_name(mut c, dst, name, vr, sp)?
+                                continue
+                            }
                         }
+                        // Compute and coerce the property key before the value.
+                        let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        if let KComputed(_) = key {
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
+                        }
+                        compile_expr_into(mut c, val_e, vr)?
+                        let op = match pk {
+                            PGet => bc.OP_DEF_GETTER,
+                            PSet => bc.OP_DEF_SETTER,
+                            PMethod => bc.OP_OBJECT_METHOD,
+                            PInit if infer => bc.OP_NAMED_VALUE,
+                            PInit => bc.OP_SET_ELEM,
+                        }
+                        let _ = emit(mut c, bc.enc_abc(op, dst, kr, vr), sp)
+                        free_to(mut c, kr)
                     },
                 }
             }

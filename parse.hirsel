@@ -1329,6 +1329,8 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             let _ = advance(mut p)
         }
         if cur_kind(p) == KwGet
+            && peek_at(p, 1).kind != Star
+            && peek_at(p, 1).kind != RBrace
             && peek_at(p, 1u64).kind != LParen
             && peek_at(p, 1u64).kind != Eq
             && peek_at(p, 1u64).kind != Semi
@@ -1336,6 +1338,8 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             pkind = PGet
             let _ = advance(mut p)
         } else if cur_kind(p) == KwSet
+            && peek_at(p, 1).kind != Star
+            && peek_at(p, 1).kind != RBrace
             && peek_at(p, 1u64).kind != LParen
             && peek_at(p, 1u64).kind != Eq
             && peek_at(p, 1u64).kind != Semi

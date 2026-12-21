@@ -187,6 +187,12 @@ pkg const OP_ITER_CLOSE: u32 = 85u32 // Close r[b] if still open, r[a] scratch.
 
 pkg const OP_ITER_RESULT: u32 = 86u32 // Split a guest iterator result after any await.
 
+pkg const OP_CLASS_METHOD: u32 = 87u32 // Define a non-enumerable method.
+
+pkg const OP_OBJECT_METHOD: u32 = 88u32 // Define an enumerable named closure.
+
+pkg const OP_SUPER_GET: u32 = 89u32 // Read from the home object's parent with this as receiver.
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

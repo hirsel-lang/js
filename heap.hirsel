@@ -113,7 +113,7 @@ pkg type JsClosure: send {
     proto_idx: u32,
     upvals: List[u32],
     bound_this: u64, // UNDEFINED unless arrow captured `this`
-    super_proto: u32, // NO_HANDLE or parent class prototype object handle
+    home: u64, // [[HomeObject]] for super property references
     class_proto: u32, // NO_HANDLE or own `.prototype` object handle
     static_obj: u32, // NO_HANDLE or backing object for static fields/methods on classes
     name: String
@@ -511,7 +511,7 @@ fn gc_born(mut h: JsHeap, kind: u8, id: u32) -> u32 {
 }
 
 pkg fn alloc_closure(mut h: JsHeap, take c: JsClosure) -> Result[u32, String] {
-    charge(mut h, CLOSURE_BYTES + list.len(c.upvals) * 4u64)?
+    charge(mut h, CLOSURE_BYTES + list.len(c.upvals) * 4u64 + string.byte_len(c.name))?
     c.alive = true
     c.mark = gc_new_mark(h)
     let id = place(mut h.closures, mut h.free_closures, take c)
@@ -1447,7 +1447,7 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
         let closure = view h.closures[id]
         return match at {
             0 => closure.bound_this,
-            1 => handle_value(val.KIND_OBJ, closure.super_proto),
+            1 => closure.home,
             2 => handle_value(val.KIND_OBJ, closure.class_proto),
             3 => handle_value(val.KIND_OBJ, closure.static_obj),
             _ => val.box_obj(KIND_UPVAL, closure.upvals[at - 4]),
@@ -1779,7 +1779,9 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             PROMISE_BYTES
         },
         4u8 => {
-            let freed = CLOSURE_BYTES + list.len(h.closures[i].upvals) * 4u64
+            let freed = CLOSURE_BYTES
+                + list.len(h.closures[i].upvals) * 4u64
+                + string.byte_len(h.closures[i].name)
             h.closures[
                 i
             ] = JsClosure(
@@ -1788,7 +1790,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 proto_idx: 0u32,
                 upvals: list.new(),
                 bound_this: val.UNDEFINED,
-                super_proto: NO_HANDLE,
+                home: val.UNDEFINED,
                 class_proto: NO_HANDLE,
                 static_obj: NO_HANDLE,
                 name: string.new(),

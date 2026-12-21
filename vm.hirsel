@@ -306,7 +306,7 @@ pkg fn start(
             proto_idx: 0u32,
             upvals: list.new(),
             bound_this: val.UNDEFINED,
-            super_proto: heap.NO_HANDLE,
+            home: val.UNDEFINED,
             class_proto: heap.NO_HANDLE,
             static_obj: heap.NO_HANDLE,
             name: string.from("<main>"),
@@ -767,7 +767,20 @@ fn write_prop(
             vm.h.closures[int.widen(cid)].static_obj = st_obj
         }
         match heap.obj_set_data(mut vm.h, st_obj, key, value, true) {
-            Ok(_) => Ok(()),
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                if let Some((owner, prop)) = heap.obj_find(vm.h, st_obj, key) {
+                    if prop.kind == heap.PROP_ACCESSOR {
+                        let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
+                        if let Some(out) = destination {
+                            if is_callable(setter) {
+                                return dispatch_call(mut vm, setter, target, [value], false, out)
+                            }
+                        }
+                    }
+                }
+                Err_type(mut vm, string.from("Cannot write static property"))
+            },
             Error(take e) => Err_range(mut vm, take e),
         }
     } else if val.is_kind(target, val.KIND_ARR) {
@@ -1926,6 +1939,28 @@ fn exec_op(
             vm.regs[base + a] = val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
             Ok(None)
         },
+        89u32 => {
+            let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
+            let receiver = vm.frames[fidx].this_val
+            let parent = if val.is_kind(home, val.KIND_CLOSURE) {
+                get_prop_by_str(mut vm, home, string.from("__super__"))?
+            } else if val.is_kind(home, val.KIND_OBJ) {
+                let proto = vm.h.objs[int.widen(val.unbox_handle(home))].proto
+                if proto == heap.NO_HANDLE {
+                    val.NULL
+                } else {
+                    val.box_obj(val.KIND_OBJ, proto)
+                }
+            } else {
+                let ctor = get_prop_by_str(mut vm, receiver, string.from("constructor"))?
+                let sup = get_prop_by_str(mut vm, ctor, string.from("__super__"))?
+                get_prop_by_str(mut vm, sup, string.from("prototype"))?
+            }
+            let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            let read = read_prop(mut vm, parent, val.unbox_str(kv))?
+            property_result(mut vm, receiver, read, base + a)?
+            Ok(None)
+        },
         79u32 => {
             let cid: u64 = int.widen(vm.frames[fidx].closure)
             let st_obj = vm.h.closures[cid].static_obj
@@ -2162,6 +2197,24 @@ fn exec_op(
         },
         52u32 => exec_def_accessor(mut vm, false, p_idx, base, a, ins),
         53u32 => exec_def_accessor(mut vm, true, p_idx, base, a, ins),
+        87u32 | 88u32 => {
+            let target = vm.regs[base + a]
+            let kv = vm.regs[base + bc.dec_b(ins)]
+            let method = vm.regs[base + bc.dec_c(ins)]
+            let enumerable = op == bc.OP_OBJECT_METHOD
+            if converts_on_driver(vm, kv) {
+                let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
+                queue_callback_op(
+                    mut vm,
+                    Keyed(start_keyed(DefineMethod(enumerable), target, kv, method, scratch)),
+                    scratch,
+                )?
+            } else {
+                let key = to_prop_key(mut vm, kv)?
+                define_method(mut vm, target, key, method, enumerable)?
+            }
+            Ok(None)
+        },
         54u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
             let ic_idx = bc.dec_c(ins)
@@ -2325,6 +2378,11 @@ fn exec_op(
                 val.UNDEFINED
             }
             let cname: String = clone(vm.prog.protos[int.widen(child_pid)].name)
+            let home = if vm.prog.protos[int.widen(child_pid)].is_arrow {
+                vm.h.closures[int.widen(vm.frames[fidx].closure)].home
+            } else {
+                val.UNDEFINED
+            }
             let cid = match heap.alloc_closure(
                 mut vm.h,
                 heap.JsClosure(
@@ -2333,7 +2391,7 @@ fn exec_op(
                     proto_idx: child_pid,
                     upvals: take uvs,
                     bound_this: bthis,
-                    super_proto: heap.NO_HANDLE,
+                    home: home,
                     class_proto: heap.NO_HANDLE,
                     static_obj: heap.NO_HANDLE,
                     name: take cname,
@@ -3484,15 +3542,9 @@ fn nullish(value: u64) -> bool {
     value == val.UNDEFINED || value == val.NULL || value == val.HOLE
 }
 
-fn define_accessor(
-    mut vm: Vm,
-    target: u64,
-    key: u32,
-    is_setter: bool,
-    fn_v: u64,
-) -> Result[(), u64] {
-    let oid = if val.is_kind(target, val.KIND_OBJ) {
-        val.unbox_handle(target)
+fn member_object(mut vm: Vm, target: u64) -> Result[u32, u64] {
+    if val.is_kind(target, val.KIND_OBJ) {
+        Ok(val.unbox_handle(target))
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         if vm.h.closures[int.widen(cid)].static_obj == heap.NO_HANDLE {
@@ -3503,10 +3555,79 @@ fn define_accessor(
             heap.gc_shade_obj(mut vm.h, s)
             vm.h.closures[int.widen(cid)].static_obj = s
         }
-        vm.h.closures[int.widen(cid)].static_obj
+        Ok(vm.h.closures[int.widen(cid)].static_obj)
     } else {
+        Err_type(mut vm, string.from("Invalid method target"))
+    }
+}
+
+fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> Result[(), u64] {
+    if !val.is_kind(fn_v, val.KIND_CLOSURE) {
         return Ok(())
     }
+    let id: u64 = int.widen(val.unbox_handle(fn_v))
+    let mut name = string.from(prefix)
+    if heap.key_is_sym(key) {
+        let desc = view vm.h.symbols[int.widen(heap.key_sym_id(key))].desc
+        if string.byte_len(desc) != 0 {
+            string.push(mut name, "[")
+            string.push(mut name, desc)
+            string.push(mut name, "]")
+        }
+    } else {
+        let raw = str_js.to_utf8_string(vm.h.strs, key)
+        if string.starts_with(raw, "\u{0}#") {
+            if let Some(at) = std.string.find(raw, 2, "_") {
+                string.push(mut name, "#")
+                string.push(mut name, string.slice(raw, at + 1, string.byte_len(raw)))
+            }
+        } else {
+            string.push(mut name, raw)
+        }
+    }
+    let old = string.byte_len(vm.h.closures[id].name)
+    let size = string.byte_len(name)
+    if let Error(take e) = heap.charge(mut vm.h, int.saturating_sub(size, old)) {
+        return Err_range(mut vm, take e)
+    }
+    vm.h.heap_bytes -= int.saturating_sub(old, size)
+    vm.h.closures[id].name = take name
+    if !vm.prog.protos[int.widen(vm.h.closures[id].proto_idx)].is_arrow {
+        heap.gc_shade(mut vm.h, target)
+        vm.h.closures[id].home = target
+    }
+    Ok(())
+}
+
+fn define_method(
+    mut vm: Vm,
+    target: u64,
+    key: u32,
+    method: u64,
+    enumerable: bool,
+) -> Result[(), u64] {
+    let oid = member_object(mut vm, target)?
+    name_member(mut vm, target, method, key, "")?
+    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, key, method, enumerable) {
+        return Err_range(mut vm, take e)
+    }
+    Ok(())
+}
+
+fn define_accessor(
+    mut vm: Vm,
+    target: u64,
+    key: u32,
+    is_setter: bool,
+    fn_v: u64,
+) -> Result[(), u64] {
+    let oid = member_object(mut vm, target)?
+    let prefix = if is_setter {
+        "set "
+    } else {
+        "get "
+    }
+    name_member(mut vm, target, fn_v, key, prefix)?
     if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v) {
         return Err_range(mut vm, take e)
     }

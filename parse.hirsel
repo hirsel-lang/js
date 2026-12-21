@@ -913,14 +913,32 @@ fn parse_var_decl(
     Ok(take items)
 }
 
+fn parse_statement_body(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    let id = parse_stmt(mut p)?
+    match p.stmts[int.widen(id)].kind {
+        SFn(_)
+            | SClass(_)
+            | SVar(VLet, _)
+            | SVar(
+                VConst,
+                _,
+            ) => Error(err_at(
+            p,
+            p.stmts[int.widen(id)].span,
+            string.from("declaration requires a block"),
+        )),
+        _ => Ok(id),
+    }
+}
+
 fn parse_if(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let sp = advance(mut p).span
     let _ = expect(mut p, LParen, string.from("expected '(' after if"))?
     let test = parse_expr(mut p)?
     let _ = expect(mut p, RParen, string.from("expected ')' after if condition"))?
-    let cons = parse_stmt(mut p)?
+    let cons = parse_statement_body(mut p)?
     let alt = if eat(mut p, KwElse) {
-        Some(parse_stmt(mut p)?)
+        Some(parse_statement_body(mut p)?)
     } else {
         None
     }
@@ -932,13 +950,13 @@ fn parse_while(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let _ = expect(mut p, LParen, string.from("expected '(' after while"))?
     let test = parse_expr(mut p)?
     let _ = expect(mut p, RParen, string.from("expected ')' after while condition"))?
-    let body = parse_stmt(mut p)?
+    let body = parse_statement_body(mut p)?
     Ok(add_stmt(mut p, SWhile(test, body), sp))
 }
 
 fn parse_do_while(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let sp = advance(mut p).span
-    let body = parse_stmt(mut p)?
+    let body = parse_statement_body(mut p)?
     let _ = expect(mut p, KwWhile, string.from("expected 'while' after do body"))?
     let _ = expect(mut p, LParen, string.from("expected '('"))?
     let test = parse_expr(mut p)?
@@ -972,13 +990,13 @@ fn parse_for(mut p: Parser) -> Result[u32, val.Diagnostic] {
         if eat(mut p, KwOf) {
             let rhs = parse_assign(mut p)?
             let _ = expect(mut p, RParen, string.from("expected ')' in for..of"))?
-            let body = parse_stmt(mut p)?
+            let body = parse_statement_body(mut p)?
             return Ok(add_stmt(mut p, SForOf(is_await, Some(kind), pat, rhs, body), sp))
         }
         if eat(mut p, KwIn) {
             let rhs = parse_expr(mut p)?
             let _ = expect(mut p, RParen, string.from("expected ')' in for..in"))?
-            let body = parse_stmt(mut p)?
+            let body = parse_statement_body(mut p)?
             return Ok(add_stmt(mut p, SForIn(Some(kind), pat, rhs, body), sp))
         }
         // Standard C-style for loop with var decl
@@ -993,14 +1011,14 @@ fn parse_for(mut p: Parser) -> Result[u32, val.Diagnostic] {
         let pat = expr_to_pat(mut p, e)?
         let rhs = parse_assign(mut p)?
         let _ = expect(mut p, RParen, string.from("expected ')' in for..of"))?
-        let body = parse_stmt(mut p)?
+        let body = parse_statement_body(mut p)?
         return Ok(add_stmt(mut p, SForOf(is_await, None, pat, rhs, body), sp))
     }
     if eat(mut p, KwIn) {
         let pat = expr_to_pat(mut p, e)?
         let rhs = parse_expr(mut p)?
         let _ = expect(mut p, RParen, string.from("expected ')' in for..in"))?
-        let body = parse_stmt(mut p)?
+        let body = parse_statement_body(mut p)?
         return Ok(add_stmt(mut p, SForIn(None, pat, rhs, body), sp))
     }
     let _ = expect(mut p, Semi, string.from("expected ';' in for header"))?
@@ -1024,7 +1042,7 @@ fn parse_for_rest(
         Some(parse_expr(mut p)?)
     }
     let _ = expect(mut p, RParen, string.from("expected ')' after for header"))?
-    let body = parse_stmt(mut p)?
+    let body = parse_statement_body(mut p)?
     Ok(add_stmt(mut p, SFor(take init, test, update, body), sp))
 }
 

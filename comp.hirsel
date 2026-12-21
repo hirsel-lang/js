@@ -467,43 +467,37 @@ fn collect_pat_names(tree: ast.Ast, pid: u32, mut out: List[String]) {
     }
 }
 
-fn collect_hoisted_vars(
-    tree: ast.Ast,
-    stmts: List[u32],
-    mut vars: List[String],
-    mut fns: List[u32],
-) {
+fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String]) {
     for sid in stmts {
         match tree.stmts[int.widen(sid)].kind {
             SVar(VVar, items) => for it in items {
                 collect_pat_names(tree, it.pat, mut vars)
             },
-            SFn(fidx) => list.push(mut fns, fidx),
-            SBlock(inner) => collect_hoisted_vars(tree, inner, mut vars, mut fns),
+            SBlock(inner) => collect_hoisted_vars(tree, inner, mut vars),
             SIf(_, cons, alt) => {
                 let mut a: List[u32] = list.new();
                 list.push(mut a, cons)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
                 if let Some(al) = alt {
                     let mut b: List[u32] = list.new();
                     list.push(mut b, al)
-                    collect_hoisted_vars(tree, b, mut vars, mut fns)
+                    collect_hoisted_vars(tree, b, mut vars)
                 }
             },
             SWhile(_, body) => {
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SDoWhile(body, _) => {
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SLabeled(_, body) => {
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SFor(init, _, _, body) => {
                 if let FVar(VVar, items) = init {
@@ -513,7 +507,7 @@ fn collect_hoisted_vars(
                 }
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SForOf(_, opt_vk, pat, _, body) => {
                 if let Some(VVar) = opt_vk {
@@ -521,7 +515,7 @@ fn collect_hoisted_vars(
                 }
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SForIn(opt_vk, pat, _, body) => {
                 if let Some(VVar) = opt_vk {
@@ -529,18 +523,18 @@ fn collect_hoisted_vars(
                 }
                 let mut a: List[u32] = list.new();
                 list.push(mut a, body)
-                collect_hoisted_vars(tree, a, mut vars, mut fns)
+                collect_hoisted_vars(tree, a, mut vars)
             },
             SSwitch(_, cases) => for cs in cases {
-                collect_hoisted_vars(tree, cs.body, mut vars, mut fns)
+                collect_hoisted_vars(tree, cs.body, mut vars)
             },
             STry(tb, cc, fc) => {
-                collect_hoisted_vars(tree, tb, mut vars, mut fns)
+                collect_hoisted_vars(tree, tb, mut vars)
                 if let Some((_, cb)) = cc {
-                    collect_hoisted_vars(tree, cb, mut vars, mut fns)
+                    collect_hoisted_vars(tree, cb, mut vars)
                 }
                 if let Some(fb) = fc {
-                    collect_hoisted_vars(tree, fb, mut vars, mut fns)
+                    collect_hoisted_vars(tree, fb, mut vars)
                 }
             },
             _ => (),
@@ -552,8 +546,7 @@ fn collect_hoisted_vars(
 // of the same name. Check all branches, including unreachable ones.
 fn check_var_names(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
     let mut vars: List[String] = list.new()
-    let mut fns: List[u32] = list.new()
-    collect_hoisted_vars(c.tree, stmts, mut vars, mut fns)
+    collect_hoisted_vars(c.tree, stmts, mut vars)
     for name in vars {
         val.compile_charge(mut c.meter, 1, 0)
         if local_in_scope(c.stack[cur_idx(c)], name) != None {
@@ -563,11 +556,20 @@ fn check_var_names(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[()
     Ok(())
 }
 
-fn prepare_block_lexicals(mut c: Compiler, stmts: List[u32]) -> Result[(), val.Diagnostic] {
+fn prepare_block_lexicals(
+    mut c: Compiler,
+    stmts: List[u32],
+    block: bool,
+) -> Result[(), val.Diagnostic] {
     for sid in stmts {
         let node: ast.StmtNode = clone(c.tree.stmts[int.widen(sid)])
         let ast.StmtNode(kind: take kind, span: sp) = take node
         match take kind {
+            SFn(fidx) if block => {
+                if let Some(take name) = clone(c.tree.fns[int.widen(fidx)].name) {
+                    predeclare_lexical(mut c, name, false, sp)?
+                }
+            },
             SVar(vk, items) => {
                 if vk == VVar {
                     continue
@@ -594,23 +596,53 @@ fn prepare_block_lexicals(mut c: Compiler, stmts: List[u32]) -> Result[(), val.D
 
 fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
     let mut vars: List[String] = list.new()
-    let mut fns: List[u32] = list.new()
-    collect_hoisted_vars(c.tree, stmts, mut vars, mut fns)
+    collect_hoisted_vars(c.tree, stmts, mut vars)
     for v in vars {
         let reg = declare_local(mut c, clone(v), false, sp)?
         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, 0u32), sp)
     }
     // Lexical bindings of this body are visible to its hoisted functions from the start and stay
     // uninitialised (ECMA-262 §9.1.1.1) until their declaration runs.
-    prepare_block_lexicals(mut c, stmts)?
+    prepare_block_lexicals(mut c, stmts, false)?
+    initialize_functions(mut c, stmts, false)
+}
+
+fn prepare_nested_block(
+    mut c: Compiler,
+    stmts: List[u32],
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    prepare_block_lexicals(mut c, stmts, true)?
+    check_var_names(mut c, stmts, sp)?
+    initialize_functions(mut c, stmts, true)
+}
+
+fn initialize_functions(
+    mut c: Compiler,
+    stmts: List[u32],
+    block: bool,
+) -> Result[(), val.Diagnostic] {
     // Every hoisted function name is bound before any of their bodies compile, so each body sees
     // the functions declared after it (ECMA-262 §16.1.7 GlobalDeclarationInstantiation).
     let mut hoisted: List[(u32, u32, val.Span)] = list.new()
-    for fidx in fns {
+    for sid in stmts {
+        let SFn(fidx) = c.tree.stmts[int.widen(sid)].kind else {
+            continue
+        }
         let f_span = c.tree.fns[int.widen(fidx)].span
         let name: Option[String] = clone(c.tree.fns[int.widen(fidx)].name)
         if let Some(take fname) = take name {
+            if !block {
+                if let Some((_, _, _, true)) = resolve_local_in(c.stack[cur_idx(c)], fname) {
+                    return Error(comp_err(
+                        c,
+                        f_span,
+                        string.from("function conflicts with lexical declaration"),
+                    ))
+                }
+            }
             let reg = declare_local(mut c, take fname, false, f_span)?
+            settle_local(mut c, reg)
             list.push(mut hoisted, (fidx, reg, f_span))
         }
     }
@@ -961,8 +993,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         },
         SBlock(stmts) => {
             begin_scope(mut c)
-            prepare_block_lexicals(mut c, stmts)?
-            check_var_names(mut c, stmts, sp)?
+            prepare_nested_block(mut c, stmts, sp)?
             for s in stmts {
                 compile_stmt(mut c, s)?
             }
@@ -1104,6 +1135,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
             let exc_reg = alloc_reg(mut c, sp)?
             let try_start = cur_pc(c)
             begin_scope(mut c)
+            prepare_nested_block(mut c, tbody, sp)?
             for s in tbody {
                 compile_stmt(mut c, s)?
             }
@@ -1118,6 +1150,8 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                     if let Some(pat) = pat_opt {
                         bind_pattern(mut c, pat, exc_reg, false, true)?
                     }
+                    prepare_block_lexicals(mut c, cbody, true)?
+                    initialize_functions(mut c, cbody, true)?
                     for s in cbody {
                         compile_stmt(mut c, s)?
                     }
@@ -1131,6 +1165,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                 Some(fbody) => {
                     let fpc = cur_pc(c)
                     begin_scope(mut c)
+                    prepare_nested_block(mut c, fbody, sp)?
                     for s in fbody {
                         compile_stmt(mut c, s)?
                     }
@@ -1446,10 +1481,11 @@ fn compile_switch_labeled(
     let disc_r = alloc_reg(mut c, sp)?
     compile_expr_into(mut c, disc, disc_r)?
     for cs in cases {
-        prepare_block_lexicals(mut c, cs.body)?
+        prepare_block_lexicals(mut c, cs.body, true)?
     }
     for cs in cases {
         check_var_names(mut c, cs.body, sp)?
+        initialize_functions(mut c, cs.body, true)?
     }
     push_loop(mut c, take lbl, None, true)
     let n = list.len(cases)
@@ -1653,7 +1689,9 @@ fn compile_prop_key_reg(
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
         },
         KNum(take s) => {
-            let cid = add_str_const_s(mut c, s)
+            // ToPropertyKey uses the value, not the number's source spelling.
+            let f = parse_js_num_lit(s) ?=> |take e| comp_err(c, sp, take e)
+            let cid = add_const(mut c, CF64(f))
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
         },
         KComputed(eid) => compile_expr_into(mut c, eid, r)?,
@@ -1733,6 +1771,9 @@ fn emit_store_name(
     src: u32,
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
+    if name == "eval" || name == "arguments" {
+        return Error(comp_err(c, sp, string.from("invalid strict assignment target")))
+    }
     match resolve_binding(mut c, name) {
         BLocal(reg, is_const, tdz) => {
             if tdz {
@@ -1873,7 +1914,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                         let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, target, kr, tmp_r), sp)
                     },
                     _ => {
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, target, kr, tmp_r), sp)
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_METHOD, target, kr, tmp_r), sp)
                     },
                 }
                 free_to(mut c, kr)
@@ -2176,6 +2217,11 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         let _ = emit(mut c, bc.enc_abc(bc.OP_OBJ_SPREAD, dst, vr, 0u32), sp)
                     },
                     PField(pk, key, val_e) => {
+                        let infer = match c.tree.exprs[int.widen(val_e)].kind {
+                            EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+                            EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+                            _ => false,
+                        }
                         compile_expr_into(mut c, val_e, vr)?
                         match pk {
                             PGet => {
@@ -2186,6 +2232,15 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             PSet => {
                                 let kr = compile_prop_key_reg(mut c, clone(key), sp)?
                                 let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, dst, kr, vr), sp)
+                                free_to(mut c, kr)
+                            },
+                            _ if infer => {
+                                let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                                let _ = emit(
+                                    mut c,
+                                    bc.enc_abc(bc.OP_OBJECT_METHOD, dst, kr, vr),
+                                    sp,
+                                )
                                 free_to(mut c, kr)
                             },
                             _ => match key {
@@ -2225,6 +2280,13 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 UTypeof => {
                     let sub_k: ast.ExprKind = clone(c.tree.exprs[int.widen(sub)].kind)
                     if let EIdent(name) = take sub_k {
+                        if name == "arguments" && c.stack[cur_idx(c)].field_initializer {
+                            return Error(comp_err(
+                                c,
+                                sp,
+                                string.from("arguments in field initializer"),
+                            ))
+                        }
                         if let BGlobal(gname) = resolve_binding(mut c, name) {
                             let cid = add_str_const_s(mut c, gname)
                             let _ = emit(mut c, bc.enc_abx(bc.OP_TYPEOF_GLOBAL, dst, cid), sp)
@@ -2237,6 +2299,14 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 UDelete => {
                     let del_k: ast.ExprKind = clone(c.tree.exprs[int.widen(sub)].kind)
                     match take del_k {
+                        EPrivMember(_, _, _)
+                            | EIdent(
+                                _,
+                            ) => return Error(comp_err(
+                            c,
+                            sp,
+                            string.from("invalid strict delete target"),
+                        )),
                         EMember(oe, prop, _) => {
                             let or = alloc_reg(mut c, sp)?
                             let kr = alloc_reg(mut c, sp)?
@@ -2424,6 +2494,11 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
         },
         EMember(obj_e, prop, optional) => {
+            if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
+                let cid = add_str_const_s(mut c, prop)
+                let _ = emit(mut c, bc.enc_abx(bc.OP_SUPER_GET, dst, cid), sp)
+                return Ok(())
+            }
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
             if optional {
@@ -2586,12 +2661,9 @@ fn compile_call(
                     _ => false
                 }
                 if is_super_obj {
-                    let sp_r = alloc_reg(mut c, sp)?
-                    let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, sp_r, 0u32, 0u32), sp)
-                    emit_get_prop_name(mut c, sp_r, sp_r, string.from("prototype"), sp)?
-                    emit_get_prop_name(mut c, fn_r, sp_r, prop, sp)?
+                    let cid = add_str_const_s(mut c, prop)
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_SUPER_GET, fn_r, cid), sp)
                     let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, this_r, 0u32, 0u32), sp)
-                    free_to(mut c, sp_r)
                 } else {
                     compile_expr_into(mut c, obj_e, this_r)?
                     if opt_m {

@@ -279,7 +279,13 @@ fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[C
 // (a typed array element, an array `length`, a RegExp `lastIndex`) whose key or value conversion
 // can run guest code. The instruction queues it before it does anything, and the continuation
 // performs the operation once with the primitives.
-pkg type KeyedOp: send = ElemGet | ElemSet | ElemDelete | DefineGetter | DefineSetter
+pkg type KeyedOp: send =
+    ElemGet
+    | ElemSet
+    | ElemDelete
+    | DefineGetter
+    | DefineSetter
+    | DefineMethod(bool)
 
 pkg type KeyedPhase: send = KeyedKey | KeyedValue | KeyedApply | KeyedGetter
 
@@ -393,6 +399,10 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
         },
         DefineSetter => {
             define_accessor(mut vm, target, key, true, work.value)?
+            Ok(Complete(val.UNDEFINED))
+        },
+        DefineMethod(enumerable) => {
+            define_method(mut vm, target, key, work.value, enumerable)?
             Ok(Complete(val.UNDEFINED))
         },
     }

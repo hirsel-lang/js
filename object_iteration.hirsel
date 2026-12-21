@@ -18,8 +18,11 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     let target = arg_or(args, 0)
     let oid: u64 = int.widen(val.unbox_handle(target))
     let array = val.is_kind(target, val.KIND_ARR)
+    let text = unbox_primitive(vm, target)
     let elements = if array {
         list.len(vm.h.arrs[oid].elems)
+    } else if val.is_str(text) {
+        int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text)))
     } else {
         0u64
     }
@@ -85,6 +88,18 @@ pkg fn object_step(
     let target = work.target
     let oid: u64 = int.widen(val.unbox_handle(target))
     if at < work.elements {
+        let text = unbox_primitive(vm, target)
+        if val.is_str(text) {
+            if work.bid != B_OBJ_VALUES {
+                work.key = index_key(mut vm, at)?
+            }
+            let value = if work.bid == B_OBJ_KEYS {
+                val.UNDEFINED
+            } else {
+                str_slice(mut vm, val.unbox_str(text), int.narrow(at), int.narrow(at + 1))?
+            }
+            return push_object_item(mut vm, mut work, value)
+        }
         if at >= list.len(vm.h.arrs[oid].elems) || vm.h.arrs[oid].elems[at] == val.HOLE {
             return Ok(Continue)
         }

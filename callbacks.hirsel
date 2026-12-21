@@ -729,7 +729,7 @@ fn prepare_callback_op(
         )))
     }
     if uses_entries_work(bid) {
-        return Ok(Entries(start_entries_work(mut vm, bid, args)?))
+        return Ok(Entries(start_entries_work(mut vm, bid, args, destination)?))
     }
     if bid == B_PROM_CTOR {
         return Ok(Settle(start_promise_executor(mut vm, args)?))
@@ -808,6 +808,9 @@ fn prepare_callback_op(
         return Ok(ObjectTag(recv))
     }
     if uses_object_work(bid) {
+        if nullish(arg_or(args, 0)) {
+            return Err_type(mut vm, "object enumeration requires a value")
+        }
         return Ok(Object(start_object_work(vm, bid, args)))
     }
     if bid == B_OBJ_CREATE {
@@ -1157,7 +1160,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         ErrorText(w) => {
             heap.root(mut roots, w.name)
-            heap.root(mut roots, w.message)
+            heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
         },

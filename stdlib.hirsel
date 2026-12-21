@@ -837,6 +837,17 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
 
 pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     let mut out: List[u64] = list.new()
+    let mut seen: Map[u32, bool] = map.new()
+    let text = unbox_primitive(vm, target)
+    if val.is_str(text) {
+        let n: u64 = int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text)))
+        admit_bulk(mut vm, n)?
+        for i in 0 .. n {
+            let key = intern_or_throw(mut vm, "\(i)")?
+            map.insert(mut seen, key, true)
+            list.push(mut out, val.box_str(key))
+        }
+    }
     if val.is_kind(target, val.KIND_ARR) {
         let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
         admit_bulk(mut vm, n)?
@@ -872,20 +883,22 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         }
         admit_bulk(mut vm, walked)?
         let mut cur = val.unbox_handle(target)
-        let mut seen: Map[u32, bool] = map.new()
         let mut hops: u32 = 0u32
         while cur != heap.NO_HANDLE && hops < 32u32 {
             let sh = vm.h.objs[int.widen(cur)].shape
             let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
             for pr in props {
-                if !pr.enumerable || heap.key_is_sym(pr.key) || map.contains(seen, pr.key) {
+                if heap.key_is_sym(pr.key) || map.contains(seen, pr.key) {
+                    continue
+                }
+                map.insert(mut seen, pr.key, true)
+                if !pr.enumerable {
                     continue
                 }
                 let kstr = str_js.to_utf8_string(vm.h.strs, pr.key)
                 if string.byte_len(kstr) > 0u64 && string.as_bytes(kstr)[0u64] == 0u8 {
                     continue
                 }
-                map.insert(mut seen, pr.key, true)
                 list.push(mut out, val.box_str(pr.key))
             }
             cur = vm.h.objs[int.widen(cur)].proto
@@ -2574,6 +2587,9 @@ fn invoke_builtin(
             } else {
                 string.from("Error")
             }
+            if val.is_kind(arg_or(args, 0), val.KIND_SYMBOL) {
+                return Err_type(mut vm, "cannot convert a Symbol to a string")
+            }
             let msg = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 to_string_native(mut vm, args[0u64])?
             } else {
@@ -3027,8 +3043,10 @@ const B_FINALLY_ERR: u32 = 296u32
 
 const B_PROM_CAPABILITY: u32 = 297u32
 
+const B_ERROR_TEXT: u32 = 298u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 298u32
+pkg const BUILTIN_END: u32 = 299u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

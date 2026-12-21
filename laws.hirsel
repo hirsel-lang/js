@@ -2374,6 +2374,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         ),
     )
     list.push(mut table, (278u32, string.from("Function.prototype()")))
+    list.push(
+        mut table,
+        (
+            298u32,
+            string.from(
+                "Error.prototype.toString.call({get name(){return 'N'},get message(){return 'M'}})",
+            ),
+        ),
+    )
     list.push(mut table, (283u32, string.from("new Set([1]).values().next()")))
     list.push(mut table, (284u32, string.from("[1].keys()[Symbol.iterator]()")))
     list.push(mut table, (116u32, string.from("Object(1n).valueOf()")))

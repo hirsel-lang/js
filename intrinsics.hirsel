@@ -327,7 +327,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     ] {
         def_method(mut vm, CLS_URLP, string.from(name), bid)?
     }
-    def_method(mut vm, CLS_ERROR, string.from("toString"), B_OBJ_PROTO_TO_STR)?
+    let error_proto = vm.h.proto_error
+    def_obj_native(mut vm, error_proto, "toString", B_ERROR_TEXT)?
     for (name, bid) in [("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJECT_TAG)] {
         def_method(mut vm, CLS_OBJECT, string.from(name), bid)?
     }
@@ -584,6 +585,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_SYMBOL_TEXT
         || bid == B_BIGINT_VALUE
         || bid == B_OBJ_PROTO_TO_STR
+        || bid == B_ERROR_TEXT
         || bid == B_OBJECT_TAG
         || bid == B_STRING_VALUE
         || bid == B_NUMBER_VALUE

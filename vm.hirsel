@@ -3519,6 +3519,9 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            if bid == B_OBJ_HAS_OWN && nullish(arg_or(args, 0)) {
+                return Err_type(mut vm, "Object.hasOwn requires an object")
+            }
             if is_new && (bid == B_BIGINT_CTOR || bid == B_SYM_CTOR || bid == B_OBJ_ASSIGN) {
                 return Err_type(mut vm, "value is not a constructor")
             }
@@ -3637,7 +3640,7 @@ fn dispatch_call(
                 && !is_array_callback(bid) {
                 return Err_type(mut vm, string.from("incompatible array receiver"))
             }
-            if bid == B_OBJ_PROTO_TO_STR && is_error(vm, target) && converts_on_driver(vm, target) {
+            if bid == B_ERROR_TEXT {
                 let work = start_error_text(mut vm, target)?
                 return queue_callback_op(mut vm, ErrorText(work), ret_reg)
             }

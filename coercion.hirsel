@@ -115,67 +115,30 @@ fn converts_on_driver(vm: Vm, value: u64) -> bool {
         || kind == heap.SUB_BIGINT
         || kind == heap.SUB_SYMBOL
         || kind == heap.SUB_STRING_PROTO
-        || (
-            kind == heap.SUB_ERROR
-                && (
-                    error_part_converts(vm, value, "name")
-                        || error_part_converts(vm, value, "message")
-                )
-        )
+        || kind == heap.SUB_ERROR
 }
 
-fn is_error(vm: Vm, value: u64) -> bool {
-    val.is_kind(value, val.KIND_OBJ)
-        && vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind == heap.SUB_ERROR
-}
+// Error.prototype.toString reads and converts name before getting message.
+// Either property can be an accessor on an arbitrary object.
+type ErrorTextPhase: send = ReadErrorPart | GotErrorPart | ConvertErrorPart
 
-/// An error's `name` or `message` value, own or inherited.
-fn error_part(vm: Vm, error: u64, part: String) -> Option[u64] {
-    let Some(id) = map.get(vm.h.strs.intern, string.as_bytes(part)) else {
-        return None
-    }
-    match heap.obj_find(vm.h, val.unbox_handle(error), heap.key_from_str(id)) {
-        Some((owner, prop)) => Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)]),
-        None => None,
-    }
-}
-
-// A nested error counts without looking inside it, so an error that names itself ends here.
-fn error_part_converts(vm: Vm, error: u64, part: String) -> bool {
-    match error_part(vm, error, part) {
-        Some(value) => {
-            if val.is_kind(value, val.KIND_ARR) {
-                return true
-            }
-            if !val.is_kind(value, val.KIND_OBJ) {
-                return false
-            }
-            let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
-            kind == heap.SUB_PLAIN || kind == heap.SUB_ERROR
-        },
-        None => false,
-    }
-}
-
-// Error.prototype.toString (ECMA-262 §20.5.3.4) for an error whose `name` or `message` converts
-// on the driver: the name converts first, then the message.
 pkg type ErrorTextWork: send {
+    receiver: u64,
     name: u64,
-    message: u64,
-    named: bool,
+    phase: ErrorTextPhase,
     convert: CoerceWork
 }
 
 fn start_error_text(mut vm: Vm, error: u64) -> Result[ErrorTextWork, u64] {
-    let name = match error_part(vm, error, "name") {
-        Some(value) => value,
-        None => val.box_str(intern_or_throw(mut vm, string.from("Error"))?),
+    if !iter_object(error) {
+        return Err_type(mut vm, "Error.prototype.toString requires an object")
     }
-    let message = match error_part(vm, error, "message") {
-        Some(value) => value,
-        None => val.box_str(intern_or_throw(mut vm, string.new())?),
-    }
-    Ok(ErrorTextWork(name: name, message: message, named: false, convert: coerce_start(name, true)))
+    Ok(ErrorTextWork(
+        receiver: error,
+        name: val.UNDEFINED,
+        phase: ReadErrorPart,
+        convert: coerce_start(val.UNDEFINED, true),
+    ))
 }
 
 fn error_text_step(
@@ -183,23 +146,66 @@ fn error_text_step(
     mut work: ErrorTextWork,
     reply: Option[u64],
 ) -> Result[CallbackNext, u64] {
+    let first = work.name == val.UNDEFINED
+    if let ReadErrorPart | GotErrorPart = work.phase {
+        let value = if let Some(v) = reply {
+            v
+        } else {
+            let key = if first {
+                vm.key_name
+            } else {
+                intern_or_throw(mut vm, "message")?
+            }
+            match read_prop(mut vm, work.receiver, key)? {
+                Value(v) => v,
+                Getter(get) => {
+                    work.phase = GotErrorPart
+                    return Ok(Invoke(get, work.receiver, list.new()))
+                },
+            }
+        }
+        let part = if value == val.UNDEFINED {
+            val.box_str(
+                intern_or_throw(
+                    mut vm,
+                    if first {
+                        "Error"
+                    } else {
+                        ""
+                    },
+                )?,
+            )
+        } else {
+            value
+        }
+        work.convert = coerce_start(part, true)
+        work.phase = ConvertErrorPart
+        return Ok(Continue)
+    }
     let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
         Complete(value) => value,
         take pending => return Ok(take pending),
     }
-    if !work.named {
-        work.name = primitive
-        work.named = true
-        work.convert = coerce_start(work.message, true)
+    if val.is_kind(primitive, val.KIND_SYMBOL) {
+        return Err_type(mut vm, "cannot convert a Symbol to a string")
+    }
+    let text = to_str_val(mut vm, primitive)?
+    if first {
+        work.name = text
+        work.phase = ReadErrorPart
         return Ok(Continue)
     }
-    let mut text = to_string_native(mut vm, work.name)?
-    let message = to_string_native(mut vm, primitive)?
-    if string.byte_len(message) != 0 {
-        string.push(mut text, ": ")
-        string.push(mut text, message)
+    let name = val.unbox_str(work.name)
+    let message = val.unbox_str(text)
+    if str_js.utf16_len(vm.h.strs, name) == 0 {
+        return Ok(Complete(text))
     }
-    Ok(Complete(alloc_str_val(mut vm, take text)?))
+    if str_js.utf16_len(vm.h.strs, message) == 0 {
+        return Ok(Complete(work.name))
+    }
+    let sep = intern_or_throw(mut vm, ": ")?
+    let prefix = str_concat(mut vm, name, sep)?
+    Ok(Complete(val.box_str(str_concat(mut vm, prefix, message)?)))
 }
 
 fn coerce_primitive(value: u64) -> bool {

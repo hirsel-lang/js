@@ -54,7 +54,7 @@ pkg fn parse_flags(s: String) -> Result[Flags, String] {
             } else {
                 f.unicode = true
             },
-            b'd' => (), // indices flag ignored cleanly
+            b'd' => return Error(string.from("regex match indices are not supported")),
             b'v' => return Error(string.from(
                 "regex flag 'v' (unicodeSets) is not supported; use 'u'",
             )),
@@ -546,7 +546,7 @@ fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
 }
 
 pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
-    let f = parse_flags(flags_str)?
+    let f = validate(pat, flags_str)?
     let std_pat = to_std_pattern(pat, f)
     match regex.new(std_pat) {
         Ok(take re) => {

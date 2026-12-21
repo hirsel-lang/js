@@ -1,7 +1,9 @@
 # JS for Hirsel
 
 `hirsel.ai/js@1` is a JavaScript and TypeScript bytecode VM written in Hirsel.
-It depends on `std@1` and `hirsel.ai/regex@2`. See the [normative Code Mode scope](SCOPE.md)
+It depends on `std@1`, `hirsel.ai/regex@2` and `hirsel.ai/unicode@1`.
+Regex property names use the exact spellings from the [Unicode 18 alias data](https://www.unicode.org/Public/18.0.0/ucd/PropertyValueAliases.txt)
+under the [Unicode License](UNICODE-LICENSE). See the [normative Code Mode scope](SCOPE.md)
 and the [Test262 corpus](tools/test262/README.md).
 
 The laws exercise closures, destructuring, classes and accessors, generators,

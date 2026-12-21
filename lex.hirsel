@@ -664,14 +664,22 @@ fn identifier_property(
     mut meter: val.CompileMeter,
 ) -> bool {
     if list.len(ranges) == 0 {
-        let mut alias = ucd.PropertyAlias(letters: [0; 64], len: 0)
-        for b in string.as_bytes(name) {
-            alias.letters[alias.len] = b
-            alias.len += 1
-        }
-        ucd.append_property_ranges(mut ranges, option.unwrap(ucd.property(alias)))
+        load_identifier_property(mut ranges, name)
         val.compile_charge(mut meter, list.len(ranges), list.len(ranges) * bytes[u32])
     }
+    in_identifier_property(ranges, cp)
+}
+
+pkg fn load_identifier_property(mut ranges: List[u32], name: String) {
+    let mut alias = ucd.PropertyAlias(letters: [0; 64], len: 0)
+    for b in string.as_bytes(name) {
+        alias.letters[alias.len] = b
+        alias.len += 1
+    }
+    ucd.append_property_ranges(mut ranges, option.unwrap(ucd.property(alias)))
+}
+
+pkg fn in_identifier_property(ranges: List[u32], cp: u32) -> bool {
     let mut lo = 0u64
     let mut hi = list.len(ranges) / 2
     while lo < hi {
@@ -885,102 +893,100 @@ fn read_regex(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
     Ok(Regex(take pstr, take fstr))
 }
 
+// Consume exactly one digit sequence. A separator must have a digit of
+// the same radix on both sides, including at a prefix or exponent boundary.
+fn number_digits(mut lx: Lexer, mut raw: Bytes, radix: u32) -> Result[(), val.Diagnostic] {
+    let n = list.len(lx.src)
+    let start = lx.pos
+    while lx.pos < n {
+        if lx.src[lx.pos] == b'_' {
+            if lx.pos == start
+                || lx.pos + 1 == n
+                || int.ascii_digit(lx.src[lx.pos + 1], radix) == None {
+                return Error(lex_err(lx.src, lx.pos, string.from("misplaced numeric separator")))
+            }
+            lx.pos += 1
+        }
+        let c = lx.src[lx.pos]
+        if int.ascii_digit(c, radix) == None {
+            break
+        }
+        list.push(mut raw, c)
+        lx.pos += 1
+    }
+    if start == lx.pos {
+        return Error(lex_err(lx.src, start, string.from("expected a digit")))
+    }
+    Ok(())
+}
+
 fn read_number(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
     let start = lx.pos
     let n = list.len(lx.src)
     let mut raw: Bytes = list.new()
-    if lx.src[lx.pos] == b'0' && lx.pos + 1u64 < n {
-        let c1 = lx.src[lx.pos + 1u64]
-        if c1 == b'x' || c1 == b'X' || c1 == b'b' || c1 == b'B' || c1 == b'o' || c1 == b'O' {
+    let mut radix = 10u32
+    if lx.src[start] == b'0' && start + 1 < n {
+        let c = lx.src[start + 1]
+        if c == b'_' || int.is_ascii_digit(c) {
+            return Error(lex_err(
+                lx.src,
+                start,
+                string.from("leading zero in strict numeric literal"),
+            ))
+        }
+        radix = match c {
+            b'x' | b'X' => 16u32,
+            b'b' | b'B' => 2u32,
+            b'o' | b'O' => 8u32,
+            _ => 10u32,
+        }
+        if radix != 10u32 {
             list.push(mut raw, b'0')
-            list.push(mut raw, c1)
-            lx.pos += 2u64
-            while lx.pos < n {
-                let ch = lx.src[lx.pos]
-                if ch == b'_' {
-                    lx.pos += 1u64;
-                    continue
-                }
-                if (ch >= b'0' && ch <= b'9')
-                    || (ch >= b'a' && ch <= b'f')
-                    || (ch >= b'A' && ch <= b'F') {
-                    list.push(mut raw, ch)
-                    lx.pos += 1u64
-                } else {
-                    break
-                }
-            }
-            let s = result.unwrap(string.from_utf8(take raw))
-            if lx.pos < n && lx.src[lx.pos] == b'n' {
-                lx.pos += 1u64
-                return Ok(BigIntLit(take s))
-            }
-            return Ok(Num(take s))
+            list.push(mut raw, c)
+            lx.pos += 2
         }
     }
-    while lx.pos < n {
-        let ch = lx.src[lx.pos]
-        if ch == b'_' {
-            lx.pos += 1u64;
-            continue
-        }
-        if ch >= b'0' && ch <= b'9' {
-            list.push(mut raw, ch)
-            lx.pos += 1u64
+    if lx.src[start] == b'.' {
+        list.push(mut raw, b'0')
+    } else {
+        number_digits(mut lx, mut raw, radix)?
+    }
+    let mut integer = true
+    if radix == 10u32 && lx.pos < n && lx.src[lx.pos] == b'.' {
+        integer = false
+        list.push(mut raw, b'.')
+        lx.pos += 1
+        if lx.pos < n && int.is_ascii_digit(lx.src[lx.pos]) {
+            number_digits(mut lx, mut raw, radix)?
         } else {
-            break
+            list.push(mut raw, b'0')
         }
     }
-    let mut is_float = false
-    if lx.pos < n && lx.src[lx.pos] == b'.' {
-        // Avoid eating `..` or `...`
-        if lx.pos + 1u64 >= n || lx.src[lx.pos + 1u64] != b'.' {
-            is_float = true
-            list.push(mut raw, b'.')
-            lx.pos += 1u64
-            while lx.pos < n {
-                let ch = lx.src[lx.pos]
-                if ch == b'_' {
-                    lx.pos += 1u64;
-                    continue
-                }
-                if ch >= b'0' && ch <= b'9' {
-                    list.push(mut raw, ch)
-                    lx.pos += 1u64
-                } else {
-                    break
-                }
-            }
-        }
-    }
-    if lx.pos < n && (lx.src[lx.pos] == b'e' || lx.src[lx.pos] == b'E') {
-        is_float = true
+    if radix == 10u32 && lx.pos < n && (lx.src[lx.pos] == b'e' || lx.src[lx.pos] == b'E') {
+        integer = false
         list.push(mut raw, b'e')
-        lx.pos += 1u64
+        lx.pos += 1
         if lx.pos < n && (lx.src[lx.pos] == b'+' || lx.src[lx.pos] == b'-') {
             list.push(mut raw, lx.src[lx.pos])
-            lx.pos += 1u64
+            lx.pos += 1
         }
-        while lx.pos < n {
-            let ch = lx.src[lx.pos]
-            if ch == b'_' {
-                lx.pos += 1u64;
-                continue
-            }
-            if ch >= b'0' && ch <= b'9' {
-                list.push(mut raw, ch)
-                lx.pos += 1u64
-            } else {
-                break
-            }
-        }
+        number_digits(mut lx, mut raw, radix)?
+    }
+    let big = integer && lx.pos < n && lx.src[lx.pos] == b'n'
+    if big {
+        lx.pos += 1
+    }
+    if lx.pos < n
+        && (
+            lx.src[lx.pos] == b'\\'
+                || (is_ident_part(lx.src[lx.pos]) && space_width(lx.src, lx.pos) == 0)
+        ) {
+        return Error(lex_err(lx.src, lx.pos, string.from("invalid numeric literal suffix")))
     }
     let s = result.unwrap(string.from_utf8(take raw))
-    if !is_float && lx.pos < n && lx.src[lx.pos] == b'n' {
-        lx.pos += 1u64
+    if big {
         return Ok(BigIntLit(take s))
     }
-    let _ = start
     Ok(Num(take s))
 }
 

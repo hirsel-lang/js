@@ -38,7 +38,9 @@ pkg type ShapeProp: send {
     key: u32,
     slot: u32,
     kind: u8, // PROP_DATA or PROP_ACCESSOR (accessor occupies 2 slots: getter, setter)
-    enumerable: bool
+    enumerable: bool,
+    writable: bool,
+    configurable: bool
 }
 
 pkg type Shape: send {
@@ -46,7 +48,7 @@ pkg type Shape: send {
     mark: bool,
     props: List[ShapeProp],
     index: Map[u32, u32], // prop key -> index into props
-    // (key, enumerable) -> next shape id for data props. The entries are weak: the collector
+    // (key, descriptor flags) -> next shape id for data props. The entries are weak: the collector
     // removes the entry of a shape it frees.
     transitions: Map[u64, u32],
     slot_count: u32,
@@ -865,9 +867,30 @@ fn set_shape(mut h: JsHeap, obj_id: u32, shape: u32) {
 // Every data property add is a cached transition, enumerable or not, so objects built alike share
 // shapes. The cache does not keep a shape alive. During a sweep a cached shape that is unmarked
 // is about to be freed, so it counts as absent and a new one takes its entry.
-fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> Result[u32, String] {
+fn shape_add_data(
+    mut h: JsHeap,
+    shape_id: u32,
+    key: u32,
+    enumerable: bool,
+    writable: bool,
+    configurable: bool,
+) -> Result[u32, String] {
     let wide: u64 = int.widen(key)
     let edge: u64 = wide
+        | (
+            if writable {
+                0x200000000u64
+            } else {
+                0u64
+            }
+        )
+        | (
+            if configurable {
+                0x400000000u64
+            } else {
+                0u64
+            }
+        )
         | (
             if enumerable {
                 0x100000000u64
@@ -890,7 +913,14 @@ fn shape_add_data(mut h: JsHeap, shape_id: u32, key: u32, enumerable: bool) -> R
         mut props,
         mut index,
         at,
-        ShapeProp(key: key, slot: slot, kind: PROP_DATA, enumerable: enumerable),
+        ShapeProp(
+            key: key,
+            slot: slot,
+            kind: PROP_DATA,
+            enumerable: enumerable,
+            writable: writable,
+            configurable: configurable,
+        ),
     )
     let next_id = new_shape(mut h, take props, take index, slot + 1u32, shape_id, edge)
     map.insert(mut h.shapes[int.widen(shape_id)].transitions, edge, next_id)
@@ -951,7 +981,14 @@ pkg fn object_member(
         mut obj.props,
         mut obj.index,
         at,
-        ShapeProp(key: key, slot: slot, kind: PROP_DATA, enumerable: true),
+        ShapeProp(
+            key: key,
+            slot: slot,
+            kind: PROP_DATA,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        ),
     )
     list.push(mut obj.slots, value)
     Ok(cost)
@@ -975,12 +1012,24 @@ pkg fn obj_set_data(
     value: u64,
     enumerable: bool,
 ) -> Result[bool, String] {
+    obj_def_data(mut h, obj_id, key, value, enumerable, true, true)
+}
+
+pkg fn obj_def_data(
+    mut h: JsHeap,
+    obj_id: u32,
+    key: u32,
+    value: u64,
+    enumerable: bool,
+    writable: bool,
+    configurable: bool,
+) -> Result[bool, String] {
     if h.objs[int.widen(obj_id)].frozen {
         return Ok(false)
     }
     let sh_id = h.objs[int.widen(obj_id)].shape
     if let Some(sp) = shape_lookup(h, sh_id, key) {
-        if sp.kind == PROP_DATA {
+        if sp.kind == PROP_DATA && sp.writable {
             gc_shade(mut h, value)
             h.objs[int.widen(obj_id)].slots[int.widen(sp.slot)] = value
             return Ok(true)
@@ -988,7 +1037,7 @@ pkg fn obj_set_data(
         return Ok(false) // caller handles setter invocation!
     }
     charge(mut h, bytes[u64])?
-    let next_sh = shape_add_data(mut h, sh_id, key, enumerable)?
+    let next_sh = shape_add_data(mut h, sh_id, key, enumerable, writable, configurable)?
     set_shape(mut h, obj_id, next_sh)
     gc_shade(mut h, value)
     list.push(mut h.objs[int.widen(obj_id)].slots, value)
@@ -1001,6 +1050,8 @@ pkg fn obj_def_accessor(
     key: u32,
     is_setter: bool,
     fn_val: u64,
+    enumerable: bool,
+    configurable: bool,
 ) -> Result[(), String] {
     if h.objs[int.widen(obj_id)].frozen {
         return Ok(())
@@ -1032,7 +1083,14 @@ pkg fn obj_def_accessor(
         mut props,
         mut index,
         at,
-        ShapeProp(key: key, slot: slot, kind: PROP_ACCESSOR, enumerable: true),
+        ShapeProp(
+            key: key,
+            slot: slot,
+            kind: PROP_ACCESSOR,
+            enumerable: enumerable,
+            writable: false,
+            configurable: configurable,
+        ),
     )
     let next_id = new_shape(mut h, take props, take index, slot + 2u32, NO_HANDLE, 0)
     set_shape(mut h, obj_id, next_id)
@@ -1056,12 +1114,12 @@ pkg fn obj_def_accessor(
 }
 
 pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
-    if h.objs[int.widen(obj_id)].frozen {
-        return false
-    }
     let sh_id = h.objs[int.widen(obj_id)].shape
     let Some(sp) = shape_lookup(h, sh_id, key) else {
         return true
+    }
+    if h.objs[int.widen(obj_id)].frozen || !sp.configurable {
+        return false
     }
     let slot_count = list.len(h.objs[int.widen(obj_id)].slots)
     let prop_count = list.len(h.shapes[int.widen(sh_id)].props)
@@ -1093,7 +1151,14 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
         map.insert(mut new_index, p.key, pidx)
         list.push(
             mut new_props,
-            ShapeProp(key: p.key, slot: slot, kind: p.kind, enumerable: p.enumerable),
+            ShapeProp(
+                key: p.key,
+                slot: slot,
+                kind: p.kind,
+                enumerable: p.enumerable,
+                writable: p.writable,
+                configurable: p.configurable,
+            ),
         )
         list.push(mut new_slots, old_slots[int.widen(p.slot)])
         if p.kind == PROP_ACCESSOR {

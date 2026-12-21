@@ -36,6 +36,7 @@ pkg type CallbackOp: send =
     | From(FromWork)
     | BulkArray(BulkArrayWork)
     | Object(ObjectWork)
+    | Create(CreateWork)
     | Resize(ResizeWork)
     | ArrayEdit(ArrayEditWork)
     | Regex(RegexWork)
@@ -418,6 +419,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || uses_regex_work(bid, args)
         || uses_collection_scan(bid)
         || uses_object_work(bid)
+        || bid == B_OBJ_CREATE
         || bid == B_JSON_STRINGIFY
         || bid == B_JSON_PARSE
         || uses_entries_work(bid)
@@ -567,6 +569,9 @@ fn prepare_callback_op(
     if uses_object_work(bid) {
         return Ok(Object(start_object_work(vm, bid, args)))
     }
+    if bid == B_OBJ_CREATE {
+        return Ok(Create(start_create(mut vm, args)?))
+    }
     Ok(Array(start_array_work(mut vm, bid, recv, args)?))
 }
 
@@ -582,6 +587,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         From(mut work) => from_step(mut vm, mut work, reply),
         BulkArray(mut work) => bulk_array_step(mut vm, mut work),
         Object(mut work) => object_step(mut vm, mut work, reply),
+        Create(mut work) => create_step(mut vm, mut work, reply),
         Resize(mut work) => resize_step(mut vm, mut work),
         ArrayEdit(mut work) => array_edit_step(mut vm, mut work),
         Regex(mut work) => regex_step(mut vm, mut work, reply),
@@ -617,6 +623,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         From(w) => w.reserved,
         BulkArray(w) => w.reserved,
         Object(w) => w.reserved,
+        Create(_) => 0,
         Resize(w) => w.unfilled,
         ArrayEdit(w) => w.reserved,
         Regex(w) => w.reserved + w.match_reservation,
@@ -771,6 +778,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.value)
             heap.root_list(mut roots, w.out)
         },
+        Create(w) => create_roots(w, mut roots),
         Object(w) => {
             heap.root(mut roots, w.target)
             heap.root(mut roots, heap.shape_value(w.shape))

@@ -110,3 +110,223 @@ pkg fn object_step(
         Getter(g) => Ok(Invoke(g, target, list.new())),
     }
 }
+
+// Object.create holds its new object privately while it walks the snapshot
+// of descriptor keys. Neither the object nor a partially installed descriptor
+// is visible to a getter invoked during ToPropertyDescriptor.
+type CreatePhase: send = NextDescriptor | BeginDescriptor | ReadAttribute | ApplyAttribute
+
+type CreateWork: send {
+    phase: CreatePhase,
+    object: u64,
+    source: u64,
+    shape: u32,
+    cursor: u64,
+    count: u64,
+    key: u32,
+    descriptor: u64,
+    attribute: u64,
+    fields: Inline[u64, 6],
+    result: u64
+}
+
+fn start_create(mut vm: Vm, args: List[u64]) -> Result[CreateWork, u64] {
+    let parent = arg_or(args, 0)
+    if parent != val.NULL && !iter_object(parent) {
+        return Err_type(mut vm, string.from("Object prototype must be an object or null"))
+    }
+    let proto = if parent == val.NULL {
+        heap.NO_HANDLE
+    } else if val.is_kind(parent, val.KIND_OBJ) || val.is_kind(parent, val.KIND_CLOSURE) {
+        member_object(mut vm, parent)?
+    } else {
+        vm.h.proto_object
+    }
+    let source = arg_or(args, 1)
+    if source == val.NULL {
+        return Err_type(mut vm, string.from("Cannot convert null to descriptor map"))
+    }
+    if val.is_str(source) && str_js.utf16_len(vm.h.strs, val.unbox_str(source)) > 0 {
+        return Err_type(mut vm, string.from("Property descriptor must be an object"))
+    }
+    let oid = match heap.alloc_obj(mut vm.h, proto) {
+        Ok(id) => id,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let index: u64 = int.widen(val.unbox_handle(source))
+    let shape = if val.is_kind(source, val.KIND_OBJ) {
+        vm.h.objs[index].shape
+    } else {
+        0u32
+    }
+    let count = if val.is_kind(source, val.KIND_ARR) {
+        list.len(vm.h.arrs[index].elems)
+    } else if val.is_kind(source, val.KIND_OBJ) {
+        list.len(vm.h.shapes[int.widen(shape)].props)
+    } else {
+        0u64
+    }
+    Ok(CreateWork(
+        phase: NextDescriptor,
+        object: val.box_obj(val.KIND_OBJ, oid),
+        source: source,
+        shape: shape,
+        cursor: 0,
+        count: count,
+        key: 0u32,
+        descriptor: val.UNDEFINED,
+        attribute: 0,
+        fields: [val.HOLE; 6],
+        result: val.UNDEFINED,
+    ))
+}
+
+fn create_roots(w: CreateWork, mut roots: heap.RootWindow) {
+    heap.root(mut roots, w.object)
+    heap.root(mut roots, w.source)
+    heap.root(mut roots, heap.shape_value(int.widen(w.shape)))
+    heap.root(mut roots, heap.key_value(w.key))
+    heap.root(mut roots, w.descriptor)
+    heap.root(mut roots, w.result)
+    for i in 0u64 .. 6u64 {
+        heap.root(mut roots, w.fields[i])
+    }
+}
+
+fn descriptor_read(
+    mut vm: Vm,
+    mut w: CreateWork,
+    receiver: u64,
+    key: u32,
+    next: CreatePhase,
+) -> Result[CallbackNext, u64] {
+    let read = read_prop(mut vm, receiver, key)?
+    w.phase = next
+    match read {
+        Getter(g) => Ok(Invoke(g, receiver, list.new())),
+        Value(v) => {
+            w.result = v;
+            Ok(Continue)
+        },
+    }
+}
+
+fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
+    let oid = val.unbox_handle(w.object)
+    let enumerable = w.fields[0] != val.HOLE && to_bool(vm, w.fields[0])
+    let configurable = w.fields[1] != val.HOLE && to_bool(vm, w.fields[1])
+    if w.fields[4] != val.HOLE || w.fields[5] != val.HOLE {
+        if w.fields[2] != val.HOLE || w.fields[3] != val.HOLE {
+            return Err_type(mut vm, string.from("Cannot combine data and accessor properties"))
+        }
+        for i in 4u64 .. 6u64 {
+            let handler = w.fields[i]
+            if handler != val.HOLE {
+                if let Error(
+                    take e,
+                ) = heap.obj_def_accessor(
+                    mut vm.h,
+                    oid,
+                    w.key,
+                    i == 5,
+                    handler,
+                    enumerable,
+                    configurable,
+                ) {
+                    return Err_range(mut vm, take e)
+                }
+            }
+        }
+    } else {
+        let v = if w.fields[2] == val.HOLE {
+            val.UNDEFINED
+        } else {
+            w.fields[2]
+        }
+        let writable = w.fields[3] != val.HOLE && to_bool(vm, w.fields[3])
+        if let Error(
+            take e,
+        ) = heap.obj_def_data(mut vm.h, oid, w.key, v, enumerable, writable, configurable) {
+            return Err_range(mut vm, take e)
+        }
+    }
+    Ok(())
+}
+
+fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let v = match reply {
+        Some(r) => r,
+        None => w.result
+    }
+    match w.phase {
+        NextDescriptor => {
+            if w.cursor == w.count {
+                return Ok(Complete(w.object))
+            }
+            let pos = w.cursor
+            w.cursor += 1
+            let src = w.source
+            if val.is_kind(src, val.KIND_ARR) {
+                let idx: u64 = int.widen(val.unbox_handle(src))
+                if pos >= list.len(vm.h.arrs[idx].elems) {
+                    return Ok(Continue)
+                }
+                w.key = val.unbox_str(index_key(mut vm, pos)?)
+            } else {
+                let key = vm.h.shapes[int.widen(w.shape)].props[pos].key
+                let current = vm.h.objs[int.widen(val.unbox_handle(src))].shape
+                let Some(prop) = heap.shape_lookup(vm.h, current, key) else {
+                    return Ok(Continue)
+                }
+                if !prop.enumerable {
+                    return Ok(Continue)
+                }
+                w.key = key
+            }
+            let key = w.key
+            descriptor_read(mut vm, mut w, src, key, BeginDescriptor)
+        },
+        BeginDescriptor => {
+            if !iter_object(v) {
+                return Err_type(mut vm, string.from("Property descriptor must be an object"))
+            }
+            w.descriptor = v
+            w.fields = [val.HOLE; 6]
+            w.attribute = 0
+            w.phase = ReadAttribute
+            Ok(Continue)
+        },
+        ReadAttribute => {
+            if w.attribute == 6 {
+                define_descriptor(mut vm, w)?
+                w.phase = NextDescriptor
+                return Ok(Continue)
+            }
+            let names = ["enumerable", "configurable", "value", "writable", "get", "set"]
+            let key = intern_or_throw(mut vm, string.from(names[w.attribute]))?
+            let desc = w.descriptor
+            let present = if val.is_kind(desc, val.KIND_OBJ) {
+                option.is_some(heap.obj_find(vm.h, val.unbox_handle(desc), key))
+            } else {
+                has_own_key(vm, desc, key)
+            }
+            if !present {
+                w.attribute += 1;
+                return Ok(Continue)
+            }
+            descriptor_read(mut vm, mut w, desc, key, ApplyAttribute)
+        },
+        ApplyAttribute => {
+            if w.attribute >= 4 && v != val.UNDEFINED && !is_callable(v) {
+                return Err_type(
+                    mut vm,
+                    string.from("Property accessor must be callable or undefined"),
+                )
+            }
+            w.fields[w.attribute] = v
+            w.attribute += 1
+            w.phase = ReadAttribute
+            Ok(Continue)
+        },
+    }
+}

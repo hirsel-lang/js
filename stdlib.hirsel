@@ -27,6 +27,8 @@ const B_OBJ_PROTO_TO_STR: u32 = 12u32
 
 const B_OBJ_PROTO_HAS_OWN: u32 = 13u32
 
+const B_OBJ_CTOR: u32 = 14u32
+
 const B_ARR_CTOR: u32 = 20u32
 
 const B_ARR_IS_ARRAY: u32 = 21u32
@@ -496,7 +498,7 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("encodeURI"), B_ENCODE_URI_COMP)?
     def_global_native(mut vm, string.from("decodeURI"), B_DECODE_URI_COMP)?
     // Constructors; their statics are intrinsics (intrinsics.hirsel)
-    def_global_native(mut vm, string.from("Object"), B_OBJ_CREATE)?
+    def_global_native(mut vm, string.from("Object"), B_OBJ_CTOR)?
     def_global_native(mut vm, string.from("Array"), B_ARR_CTOR)?
     def_global_native(mut vm, string.from("String"), B_STR_CTOR)?
     def_global_native(mut vm, string.from("Number"), B_NUM_CTOR)?
@@ -991,17 +993,13 @@ fn invoke_builtin(
             Ok(val.box_bool(same_value(vm, arg_or(args, 0u64), arg_or(args, 1u64))))
         }
     }
-    if bid == B_OBJ_CREATE {
+    if bid == B_OBJ_CTOR {
         return {
-            let proto_v = arg_or(args, 0u64)
-            let proto = if proto_v == val.NULL {
-                heap.NO_HANDLE
-            } else if val.is_kind(proto_v, val.KIND_OBJ) {
-                val.unbox_handle(proto_v)
-            } else {
-                vm.h.proto_object
+            let value = arg_or(args, 0)
+            if iter_object(value) {
+                return Ok(value)
             }
-            let oid = match heap.alloc_obj(mut vm.h, proto) {
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }
@@ -2778,7 +2776,7 @@ pkg const BUILTIN_END: u32 = 297u32
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a
 /// builtin added past the bound or on a free id cannot run without one.
 pkg fn builtin_registered(bid: u32) -> bool {
-    (bid >= 1u32 && bid <= 13u32)
+    (bid >= 1u32 && bid <= B_OBJ_CTOR)
         || (bid >= 20u32 && bid <= 58u32)
         || (bid >= 60u32 && bid <= 89u32)
         || (bid >= 100u32 && bid <= 115u32)

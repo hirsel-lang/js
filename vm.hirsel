@@ -739,6 +739,9 @@ fn write_prop(
                 }
                 return Err_type(mut vm, string.from("Cannot set property which has only a getter"))
             }
+            if !sp.writable || vm.h.objs[int.widen(owner)].frozen {
+                return Err_type(mut vm, string.from("Cannot assign to read-only property"))
+            }
         }
         match heap.obj_set_data(mut vm.h, oid, key, value, true) {
             Ok(true) => Ok(()),
@@ -2280,7 +2283,7 @@ fn exec_op(
                 let oid: u64 = int.widen(val.unbox_handle(target))
                 let sh = vm.h.objs[oid].shape
                 if let Some(sp) = heap.shape_lookup(vm.h, sh, key) {
-                    if sp.kind == heap.PROP_DATA {
+                    if sp.kind == heap.PROP_DATA && sp.writable {
                         vm.ics[p_idx][
                             ic_idx
                         ] = heap.IcSlot(shape: sh, slot: sp.slot, kind: heap.PROP_DATA)
@@ -2342,7 +2345,10 @@ fn exec_op(
             } else {
                 true
             }
-            vm.regs[base + a] = val.box_bool(ok)
+            if !ok {
+                return Err_type(mut vm, string.from("Cannot delete non-configurable property"))
+            }
+            vm.regs[base + a] = val.TRUE
             Ok(None)
         },
         59u32 => {
@@ -3628,7 +3634,7 @@ fn define_accessor(
         "get "
     }
     name_member(mut vm, target, fn_v, key, prefix)?
-    if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v) {
+    if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, true, true) {
         return Err_range(mut vm, take e)
     }
     Ok(())

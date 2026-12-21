@@ -1164,6 +1164,7 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    list.push(mut table, (14u32, string.from("Object()")))
     list.push(mut table, (20u32, string.from("Array(1000)")))
     list.push(
         mut table,

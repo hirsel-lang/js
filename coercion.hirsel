@@ -391,7 +391,10 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
             } else {
                 true
             }
-            Ok(Complete(val.box_bool(deleted)))
+            if !deleted {
+                return Err_type(mut vm, string.from("Cannot delete non-configurable property"))
+            }
+            Ok(Complete(val.TRUE))
         },
         DefineGetter => {
             define_accessor(mut vm, target, key, false, work.value)?

@@ -223,6 +223,7 @@ pkg type MapEntry: send {
 pkg type JsCollection: send {
     alive: bool,
     mark: bool,
+    props: u32,
     cleared: u64,
     entries: List[MapEntry],
     size: u32,
@@ -236,6 +237,7 @@ fn new_collection(alive: bool, mark: bool) -> JsCollection {
     JsCollection(
         alive: alive,
         mark: mark,
+        props: NO_HANDLE,
         cleared: 0,
         entries: list.new(),
         size: 0u32,
@@ -249,6 +251,7 @@ fn new_collection(alive: bool, mark: bool) -> JsCollection {
 pkg type JsRegex: send {
     alive: bool,
     mark: bool,
+    props: u32,
     compiled: re_js.Compiled,
     last_index: u32
 }
@@ -637,9 +640,9 @@ const CLOSURE_BYTES: u64 = 64
 
 const BOUND_BYTES: u64 = 64
 
-const COLLECTION_BYTES: u64 = 72
+const COLLECTION_BYTES: u64 = 72 + bytes[u32]
 
-const REGEX_BYTES: u64 = 256
+const REGEX_BYTES: u64 = 256 + bytes[u32]
 
 const PROMISE_BYTES: u64 = 68
 
@@ -738,13 +741,19 @@ pkg fn clear_collection(mut h: JsHeap, is_map: bool, id: u64) {
     let freed = if is_map {
         let held = collection_bytes(h.maps[id])
         let cleared = h.maps[id].cleared + list.len(h.maps[id].entries)
+        let props = h.maps[id].props
         h.maps[id] = new_collection(true, mark)
+        h.maps[id].props = props
+        gc_shade_obj(mut h, props)
         h.maps[id].cleared = cleared
         held
     } else {
         let held = collection_bytes(h.sets[id])
         let cleared = h.sets[id].cleared + list.len(h.sets[id].entries)
+        let props = h.sets[id].props
         h.sets[id] = new_collection(true, mark)
+        h.sets[id].props = props
+        gc_shade_obj(mut h, props)
         h.sets[id].cleared = cleared
         held
     }
@@ -756,6 +765,7 @@ pkg fn alloc_regex(mut h: JsHeap, take compiled: re_js.Compiled) -> Result[u32, 
     let regex = JsRegex(
         alive: true,
         mark: gc_new_mark(h),
+        props: NO_HANDLE,
         compiled: take compiled,
         last_index: 0u32,
     )
@@ -1283,7 +1293,7 @@ pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
 // A record is marked when its `mark` equals `gc_bit`. `gc_begin` flips the bit, so every survivor
 // of the previous cycle starts unmarked without a clearing pass. A marked record that holds
 // references is gray while it waits in `gc_gray` (or is the container in `gc_scan`), and black
-// once they have been read. Strings, regular expressions, BigInts, symbols and byte arrays hold
+// once they have been read. Strings, BigInts, symbols and byte arrays hold
 // none and are never gray.
 //
 // Invariant while `gc_phase` is `GC_MARK`: no black record, and no root behind the VM's cursor,
@@ -1427,8 +1437,9 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
             h.symbols[id].mark = bit
         }
     } else if kind == val.KIND_REGEX {
-        if id < list.len(h.regexes) {
+        if id < list.len(h.regexes) && h.regexes[id].mark != bit {
             h.regexes[id].mark = bit
+            return true
         }
     } else if kind == val.KIND_BIGINT {
         if id < list.len(h.bigints) {
@@ -1673,6 +1684,21 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
                 }
                 used += 1
                 continue
+            }
+            if next_kind == val.KIND_REGEX {
+                let props = h.regexes[at].props
+                gc_shade_obj(mut h, props)
+                used += 1
+                continue
+            }
+            if next_kind == val.KIND_MAP || next_kind == val.KIND_SET {
+                let props = if next_kind == val.KIND_MAP {
+                    h.maps[at].props
+                } else {
+                    h.sets[at].props
+                }
+                gc_shade_obj(mut h, props)
+                used += 1
             }
             h.gc_scan = next
             h.gc_scan_at = 0
@@ -1999,7 +2025,13 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
         9u8 => {
             h.regexes[
                 i
-            ] = JsRegex(alive: false, mark: bit, compiled: re_js.vacant(), last_index: 0u32)
+            ] = JsRegex(
+                alive: false,
+                mark: bit,
+                props: NO_HANDLE,
+                compiled: re_js.vacant(),
+                last_index: 0u32,
+            )
             list.push(mut h.free_regexes, id)
             REGEX_BYTES
         },

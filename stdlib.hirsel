@@ -951,6 +951,11 @@ fn forward_call(mut vm: Vm, args: List[u64]) -> Result[(u64, List[u64]), u64] {
 
 fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
     let id: u64 = int.widen(val.unbox_handle(receiver))
+    let extra = builtin_props(vm, receiver)
+    if extra != heap.NO_HANDLE
+        && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(extra)].shape, key)) {
+        return true
+    }
     if val.is_kind(receiver, val.KIND_OBJ) {
         if vm.h.objs[id].sub_kind == heap.SUB_STRING_PROTO
             && has_own_key(vm, vm.h.objs[id].boxed, key) {

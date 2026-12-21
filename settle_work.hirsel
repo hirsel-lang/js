@@ -306,7 +306,7 @@ fn append_combination(mut vm: Vm, mut w: PromiseIterWork, item: u64) -> Result[C
 }
 
 fn resolved_item(mut vm: Vm, mut w: PromiseIterWork, item: u64) -> Result[CallbackNext, u64] {
-    if val.is_kind(item, val.KIND_PROMISE) && promise_props(vm, item) == heap.NO_HANDLE {
+    if val.is_kind(item, val.KIND_PROMISE) && builtin_props(vm, item) == heap.NO_HANDLE {
         return append_combination(mut vm, mut w, item)
     }
     if nullish(item) {

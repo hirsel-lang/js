@@ -727,6 +727,13 @@ fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
 }
 
 fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
+    if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
+        return false
+    }
+    let extra = builtin_props(vm, target)
+    if extra != heap.NO_HANDLE {
+        return heap.obj_delete(mut vm.h, extra, key)
+    }
     if val.is_kind(target, val.KIND_OBJ) {
         let oid: u64 = int.widen(val.unbox_handle(target))
         if vm.h.objs[oid].sub_kind == heap.SUB_STRING_PROTO
@@ -794,13 +801,37 @@ fn native_is(vm: Vm, value: u64, bid: u32) -> bool {
     false
 }
 
-fn promise_props(vm: Vm, target: u64) -> u32 {
+fn builtin_props(vm: Vm, target: u64) -> u32 {
     if val.is_kind(target, val.KIND_PROMISE) {
         vm.h.promises[int.widen(val.unbox_handle(target))].props
+    } else if val.is_kind(target, val.KIND_MAP) {
+        vm.h.maps[int.widen(val.unbox_handle(target))].props
+    } else if val.is_kind(target, val.KIND_SET) {
+        vm.h.sets[int.widen(val.unbox_handle(target))].props
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        vm.h.regexes[int.widen(val.unbox_handle(target))].props
     } else if native_is(vm, target, B_PROM_CTOR) {
         vm.promise_statics
     } else {
         heap.NO_HANDLE
+    }
+}
+
+fn set_builtin_props(mut vm: Vm, target: u64, props: u32) {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    heap.gc_shade_obj(mut vm.h, props)
+    if val.is_kind(target, val.KIND_PROMISE) {
+        vm.h.promises[id].props = props
+    } else if val.is_kind(target, val.KIND_MAP) {
+        vm.h.maps[id].props = props
+    } else if val.is_kind(target, val.KIND_SET) {
+        vm.h.sets[id].props = props
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        vm.h.regexes[id].props = props
+    } else if val.is_kind(target, val.KIND_ARR) {
+        vm.h.arrs[id].props = props
+    } else {
+        vm.promise_statics = props
     }
 }
 
@@ -847,9 +878,16 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
-    let props = promise_props(vm, target)
+    let props = builtin_props(vm, target)
     if props != heap.NO_HANDLE {
         if let Some((owner, sp)) = heap.obj_find(vm.h, props, key) {
+            if sp.kind == heap.PROP_ACCESSOR {
+                let getter = vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]
+                if is_callable(getter) {
+                    return Ok(Getter(getter))
+                }
+                return Ok(Value(val.UNDEFINED))
+            }
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
     }
@@ -962,19 +1000,19 @@ fn write_prop(
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
     }
-    if val.is_kind(target, val.KIND_PROMISE) || native_is(vm, target, B_PROM_CTOR) {
-        let mut props = promise_props(vm, target)
+    if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
+        let nf = to_number(mut vm, value)?
+        vm.h.regexes[int.widen(val.unbox_handle(target))].last_index = val.to_uint32(nf)
+        return Ok(())
+    }
+    if builtin_parent(vm, target) != heap.NO_HANDLE || native_is(vm, target, B_PROM_CTOR) {
+        let mut props = builtin_props(vm, target)
         if props == heap.NO_HANDLE {
             props = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            heap.gc_shade_obj(mut vm.h, props)
-            if val.is_kind(target, val.KIND_PROMISE) {
-                vm.h.promises[int.widen(val.unbox_handle(target))].props = props
-            } else {
-                vm.promise_statics = props
-            }
+            set_builtin_props(mut vm, target, props)
         }
         if let Error(take e) = heap.obj_set_data(mut vm.h, props, key, value, true) {
             return Err_range(mut vm, take e)
@@ -1080,12 +1118,6 @@ fn write_prop(
             Ok(false) => Err_type(mut vm, string.from("Cannot write array property")),
             Error(take e) => Err_range(mut vm, take e),
         }
-    } else if val.is_kind(target, val.KIND_REGEX) {
-        if key == vm.key_last_index {
-            let nf = to_number(mut vm, value)?
-            vm.h.regexes[int.widen(val.unbox_handle(target))].last_index = val.to_uint32(nf)
-        }
-        Ok(())
     } else if val.is_kind(target, val.KIND_BYTES) {
         if let Some(idx) = key_index(vm, key) {
             let bid: u64 = int.widen(val.unbox_handle(target))
@@ -2564,7 +2596,7 @@ fn exec_op(
         52u32 => exec_def_accessor(mut vm, false, p_idx, base, a, ins),
         53u32 => exec_def_accessor(mut vm, true, p_idx, base, a, ins),
         92u32 => {
-            let result = vm.regs[base + bc.dec_b(ins)]
+            let raw = vm.regs[base + bc.dec_b(ins)]
             let parent = vm.regs[base + bc.dec_c(ins)]
             let binding = vm.frames[fidx].this_val
             let id: u64 = int.widen(val.unbox_handle(binding))
@@ -2572,23 +2604,25 @@ fn exec_op(
                 return Err_ref(mut vm, "super() has already initialized this")
             }
             let receiver = vm.h.objs[id].boxed
+            let result = if native_is(vm, parent, B_NUM_CTOR)
+                || native_is(vm, parent, B_STR_CTOR)
+                || native_is(vm, parent, B_BOOL_CTOR) {
+                box_primitive(mut vm, raw)?
+            } else {
+                raw
+            }
             if iter_object(result) && !native_is(vm, parent, B_OBJ_CTOR) {
-                // Native Error constructors allocate their own object. During
-                // super construction it takes the derived prototype. An
-                // object explicitly returned by guest code keeps its own.
-                if native_is(vm, parent, B_PROM_CTOR)
-                    && val.is_kind(receiver, val.KIND_OBJ)
-                    && val.is_kind(result, val.KIND_PROMISE) {
-                    heap.gc_shade(mut vm.h, receiver)
-                    vm.h.promises[int.widen(val.unbox_handle(result))]
-                        .props = val.unbox_handle(receiver)
-                }
-                if val.is_kind(parent, val.KIND_NATIVE)
-                    && val.is_kind(receiver, val.KIND_OBJ)
-                    && val.is_kind(result, val.KIND_OBJ)
-                    && vm.h.objs[int.widen(val.unbox_handle(result))].sub_kind == heap.SUB_ERROR {
-                    let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
-                    vm.h.objs[int.widen(val.unbox_handle(result))].proto = proto
+                // Native constructors retain the derived prototype alongside
+                // their internal slots. Guest return overrides keep their own.
+                if val.is_kind(parent, val.KIND_NATIVE) && val.is_kind(receiver, val.KIND_OBJ) {
+                    if val.is_kind(result, val.KIND_OBJ) {
+                        let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
+                        heap.gc_shade_obj(mut vm.h, proto)
+                        vm.h.objs[int.widen(val.unbox_handle(result))].proto = proto
+                    } else if builtin_parent(vm, result) != heap.NO_HANDLE
+                        || val.is_kind(result, val.KIND_ARR) {
+                        set_builtin_props(mut vm, result, val.unbox_handle(receiver))
+                    }
                 }
                 heap.gc_shade(mut vm.h, result)
                 vm.h.objs[id].boxed = result
@@ -3594,12 +3628,12 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         }
         proto
     }
-    let object = if val.is_kind(lhs, val.KIND_PROMISE) {
-        promise_props(vm, lhs)
+    let object = if val.is_kind(lhs, val.KIND_ARR) {
+        vm.h.arrs[int.widen(val.unbox_handle(lhs))].props
     } else if val.is_kind(lhs, val.KIND_OBJ) {
         val.unbox_handle(lhs)
     } else {
-        heap.NO_HANDLE
+        builtin_props(vm, lhs)
     }
     if object == heap.NO_HANDLE {
         return Ok(target_proto == vm.h.proto_object)
@@ -4200,6 +4234,19 @@ fn nullish(value: u64) -> bool {
 fn member_object(mut vm: Vm, target: u64) -> Result[u32, u64] {
     if val.is_kind(target, val.KIND_OBJ) {
         Ok(val.unbox_handle(target))
+    } else if val.is_kind(target, val.KIND_ARR) {
+        array_props(mut vm, target)
+    } else if builtin_parent(vm, target) != heap.NO_HANDLE {
+        let props = builtin_props(vm, target)
+        if props != heap.NO_HANDLE {
+            return Ok(props)
+        }
+        let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        set_builtin_props(mut vm, target, id)
+        Ok(id)
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         if vm.h.closures[int.widen(cid)].static_obj == heap.NO_HANDLE {

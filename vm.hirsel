@@ -486,7 +486,7 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
     if vm.h.promises[idx].state != heap.PROM_PENDING {
         return
     }
-    // Flatten thenable/promise resolution
+    // Even genuine promises can override then. Only self-resolution skips Get.
     if val.is_kind(value, val.KIND_PROMISE) {
         let inner_id = val.unbox_handle(value)
         if inner_id == pid {
@@ -498,29 +498,6 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
             reject_promise(mut vm, pid, err_v)
             return
         }
-        let st = vm.h.promises[int.widen(inner_id)].state
-        if st == heap.PROM_FULFILLED {
-            resolve_promise(mut vm, pid, vm.h.promises[int.widen(inner_id)].result)
-            return
-        }
-        if st == heap.PROM_REJECTED {
-            let reason = vm.h.promises[int.widen(inner_id)].result
-            use_rejection(mut vm, inner_id, reason)
-            reject_promise(mut vm, pid, reason)
-            return
-        }
-        vm.h.promises[int.widen(inner_id)].handled = true
-        heap.push_reaction(
-            mut vm.h,
-            inner_id,
-            heap.PromReaction(
-                on_fulfill: val.UNDEFINED,
-                on_reject: val.UNDEFINED,
-                target_prom: pid,
-                resume_frame: heap.NO_HANDLE,
-            ),
-        )
-        return
     }
     if iter_object(value) {
         let key = match intern_or_throw(mut vm, "then") {

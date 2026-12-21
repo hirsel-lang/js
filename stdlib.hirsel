@@ -2224,6 +2224,10 @@ fn invoke_builtin(
         if !val.is_kind(recv, val.KIND_PROMISE) {
             return Err_type(mut vm, string.from("incompatible promise receiver"))
         }
+        let ctor = get_prop_by_str(mut vm, recv, "constructor")?
+        if ctor != val.UNDEFINED && !iter_object(ctor) {
+            return Err_type(mut vm, "invalid promise constructor")
+        }
         return {
             let pid = val.unbox_handle(recv)
             let t = attach_promise_then(mut vm, pid, arg_or(args, 0u64), arg_or(args, 1u64))?

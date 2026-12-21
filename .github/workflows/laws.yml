@@ -76,9 +76,9 @@ jobs:
           hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg > consumer/JS.pack
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage JS
           hirsel lock consumer --offline
-          hirsel build consumer --frozen --grant Stdout --grant LaunchReadOnlyDir=cases -o corpus
+          hirsel build consumer --frozen --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
-      - run: ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" -- ids > results.tsv
+      - run: ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" --hirsel-dir=scope "$GITHUB_WORKSPACE/source/tools/test262" -- ids > results.tsv
       - uses: actions/upload-artifact@v4
         if: always()
         with:

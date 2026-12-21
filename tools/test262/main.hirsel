@@ -39,43 +39,123 @@ fn field(header: String, key: String) -> String {
     ""
 }
 
-fn run_case(root: Dir, harness: String, path: String) -> String waits {
+type Rule {
+    kind: String,
+    pattern: String,
+    reason: String
+}
+
+fn rules(table: String) -> List[Rule] {
+    let mut result_rows: List[Rule] = list.new()
+    let mut at = 0u64
+    while let Some((line, next)) = string.next_line(table, at) {
+        at = next
+        let Some((kind, tail)) = string.split_once(line, "\t") else {
+            fail("missing scope rule")
+        }
+        let Some((pattern, reason)) = string.split_once(tail, "\t") else {
+            fail("missing refusal reason")
+        }
+        assert(pattern != "" && reason != "")
+        list.push(
+            mut result_rows,
+            Rule(
+                kind: string.from(kind),
+                pattern: string.from(pattern),
+                reason: string.from(reason),
+            ),
+        )
+    }
+    take result_rows
+}
+
+// Both flow lists and indented block sequences occur in the pinned front matter.
+fn tags(meta: String, key: String) -> List[String] {
+    let mut items: List[String] = list.new()
+    let mut block = false
+    let mut at = 0u64
+    while let Some((line, next)) = string.next_line(meta, at) {
+        at = next
+        if block {
+            let item = string.trim_ascii(line)
+            if !string.starts_with(item, "- ") {
+                break
+            }
+            list.push(
+                mut items,
+                string.from(string.trim_ascii(string.slice(item, 2, string.byte_len(item)))),
+            )
+        } else if string.starts_with(line, key) {
+            let value = string
+                .trim_ascii(string.slice(line, string.byte_len(key), string.byte_len(line)))
+            if value == "" {
+                block = true
+            } else {
+                assert(string.starts_with(value, "[") && string.ends_with(value, "]"))
+                let stop = string.byte_len(value) - 1
+                let mut start = 1u64
+                while start < stop {
+                    let end = match string.find(value, start, ",") {
+                        Some(i) => i,
+                        None => stop
+                    }
+                    list.push(
+                        mut items,
+                        string.from(string.trim_ascii(string.slice(value, start, end))),
+                    )
+                    start = end + 1
+                }
+                break
+            }
+        }
+    }
+    take items
+}
+
+fn has(items: List[String], key: String) -> bool {
+    for item in items {
+        if key == item {
+            return true
+        }
+    }
+    false
+}
+
+fn run_case(root: Dir, harness: String, path: String, profile: List[Rule]) -> String waits {
     if string.contains(path, "_FIXTURE") {
-        return "skip:module-fixture"
+        return "outside:modules"
     }
     let file = read(root, path)
     let Some((_, rest)) = string.split_once(file, "/*---") else {
-        return "skip:no-metadata"
+        return "fail:metadata"
     }
     let Some((meta, body)) = string.split_once(rest, "---*/") else {
         return "fail:metadata"
     }
-    let flags = field(meta, "flags:")
-    if string.contains(meta, "\nflags:") && !string.starts_with(flags, "[") {
-        return "skip:block-flags"
+    let flags = tags(meta, "flags:")
+    let features = tags(meta, "features:")
+    let required = tags(meta, "includes:")
+    for row in profile {
+        let excluded = match row.kind {
+            "path" => string.starts_with(path, row.pattern),
+            "tag" => has(features, row.pattern),
+            "flag" => has(flags, row.pattern),
+            "include" => has(required, row.pattern),
+            "marker" => string.contains(body, row.pattern),
+            _ => fail("invalid scope selector"),
+        }
+        if excluded {
+            return "outside:\(row.reason)"
+        }
     }
-    if string.contains(flags, "module") {
-        return "skip:module"
-    }
-    if string.contains(flags, "async") {
-        return "skip:async-host"
-    }
-    if string.contains(flags, "noStrict") {
-        return "skip:sloppy"
-    }
-    if string.contains(flags, "raw") {
-        return "skip:raw-script"
-    }
-    if string.contains(body, "$262") {
-        return "skip:host-hooks"
-    }
+    let asynchronous = has(flags, "async")
     let phase = field(meta, "phase:")
     let expected = field(meta, "type:")
     if string.contains(meta, "\nnegative:") && (phase == "" || expected == "") {
         return "fail:negative-metadata"
     }
     if phase == "resolution" {
-        return "skip:resolution"
+        return "outside:modules"
     }
     // Parse errors must occur before harness installation and never execute guest code.
     if phase == "parse" || phase == "early" {
@@ -86,31 +166,27 @@ fn run_case(root: Dir, harness: String, path: String) -> String waits {
         }
     }
     let mut source = string.from(harness)
-    let includes = field(meta, "includes:")
-    if string.contains(meta, "\nincludes:") {
-        if !string.starts_with(includes, "[") || !string.ends_with(includes, "]") {
-            return "skip:block-includes"
+    for name in required {
+        if !std.path.is_valid(name) {
+            return "fail:include"
         }
-        let names = string.slice(includes, 1, string.byte_len(includes) - 1)
-        let mut start = 0u64
-        while start < string.byte_len(names) {
-            let end = match string.find(names, start, ",") {
-                Some(i) => i,
-                None => string.byte_len(names)
-            }
-            let name = string.trim_ascii(string.slice(names, start, end))
-            if !std.path.is_valid(name) {
-                return "fail:include"
-            }
-            string.push(mut source, read(root, "harness/\(name)"))
-            string.push(mut source, "\n")
-            start = end + 1
-        }
+        string.push(mut source, read(root, "harness/\(name)"))
+        string.push(mut source, "\n")
+    }
+    if asynchronous {
+        string.push(
+            mut source,
+            "let $DONE; const __test262completion = new Promise((ok,bad)=>{$DONE=(e)=>{if(e)bad(e);else ok(true);};});\n",
+        )
     }
     string.push(mut source, body)
-    string.push(mut source, "\n;return true;")
+    if asynchronous {
+        string.push(mut source, "\n;return await __test262completion;")
+    } else {
+        string.push(mut source, "\n;return true;")
+    }
     if string.byte_len(source) > cell_limits().source_bytes {
-        return "skip:source-budget"
+        return "limit:source-budget"
     }
     let result = match isolate(
         fn() -> js.CellOutcome {
@@ -139,9 +215,12 @@ fn run_case(root: Dir, harness: String, path: String) -> String waits {
     "pass"
 }
 
-pub fn main(argv: Args, root: Dir, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] waits {
     let path = option.unwrap(args.get(argv, 0))
     let ids = read(root, path)
+    let profile = rules(read(scope, "scope.tsv"))
+    let partition = read(scope, "partition.tsv")
+    let mut cursor = 0u64
     let mut harness = string.from(
         "class Test262Error extends Error { static thrower(message) { throw new Test262Error(message); } } function $DONOTEVALUATE() { throw 'Test262: This statement should not be evaluated.'; }",
     )
@@ -154,9 +233,22 @@ pub fn main(argv: Args, root: Dir, out: Stdout) -> Result[(), Exit] waits {
     let mut at = 0u64
     while let Some((id, next)) = string.next_line(ids, at) {
         at = next
-        let verdict = run_case(root, harness, id)
+        let verdict = run_case(root, harness, id, profile)
+        let Some((line, after)) = string.next_line(partition, cursor) else {
+            fail("missing partition row")
+        }
+        cursor = after
+        let Some((expected, reason)) = string.split_once(line, "\t") else {
+            fail("bad partition row")
+        }
+        assert(id == expected)
+        if reason == "in" {
+            assert(!string.starts_with(verdict, "outside:"))
+        } else {
+            assert(verdict == "outside:\(reason)")
+        }
         total += 1
-        if verdict == "pass" {
+        if verdict == "pass" || string.starts_with(verdict, "refused:") {
             passed += 1
         }
         result.unwrap(stdout.write(out, "\(verdict)\t\(id)\n"))
@@ -165,8 +257,8 @@ pub fn main(argv: Args, root: Dir, out: Stdout) -> Result[(), Exit] waits {
         }
     }
     // A changed inventory or a loss of successful executions is a separate
-    // regression from a known semantic failure. Refusals never count as passes.
-    if total != 54426 || passed < 7396 {
+    // regression from a known semantic failure. Only the specified syntax and runtime errors count as negative passes.
+    if cursor != string.byte_len(partition) || total != 54426 || passed < 10316 {
         return Error(Exit(status: 2))
     }
     if failed {

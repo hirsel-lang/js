@@ -1,7 +1,8 @@
 # JS for Hirsel
 
 `hirsel.ai/js@1` is a JavaScript and TypeScript bytecode VM written in Hirsel.
-It depends on `std@1`.
+It depends on `std@1` and `hirsel.ai/regex@2`. See the [normative Code Mode scope](SCOPE.md)
+and the [Test262 corpus](tools/test262/README.md).
 
 The laws exercise closures, destructuring, classes and accessors, generators,
 async/await and Promise combinators, UTF-16 strings, BigInt, and selected
@@ -199,7 +200,7 @@ within 130 million steps.
 ## Wasm compute export
 
 Build the TypeScript bindings and wasm32 module with
-`hirsel sdk ts . --target wasm32 --frozen --output js-sdk`. The binding
+`hirsel sdk ts . --target wasm32-unknown-unknown --entry hirsel.ai/js@1/js/evaluate --frozen --package-store vendor --output js-sdk`. The binding
 exposes `call.js.evaluate(source, cellLimits, invocationLimits)`. It runs
 the Code Mode profile with seed and logical time zero and an empty tool list.
 It returns a cell outcome with JSON value bytes or a typed error, leveled

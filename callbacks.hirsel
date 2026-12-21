@@ -64,6 +64,7 @@ pkg type CallbackOp: send =
     | Cursor(CursorWork)
     | DateJson(DateJsonWork)
     | PromiseIter(PromiseIterWork)
+    | ResolveElement(u32, u64, u64)
     | Collect(CollectWork)
     | Settle(SettleWork)
     | InvokeThen(ThenWork)
@@ -733,6 +734,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Cursor(mut work) => cursor_step(mut vm, mut work, reply),
         DateJson(mut work) => date_json_step(mut vm, mut work, reply),
         PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
+        ResolveElement(bid, cell, value) => resolve_element(mut vm, bid, cell, value, reply),
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
         InvokeThen(mut work) => then_step(mut vm, mut work, reply),
@@ -772,7 +774,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         GuestIter(_) => 0,
         Cursor(_) => 0,
         DateJson(_) => 0,
-        PromiseIter(w) => w.reserved,
+        PromiseIter(_) | ResolveElement(_, _, _) => 0,
         Collect(w) => w.reserved,
         Settle(_) => 0,
         InvokeThen(_) => 0,
@@ -1009,7 +1011,10 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.iter.record)
             heap.root(mut roots, w.iter.receiver)
             heap.root(mut roots, w.iter.result)
-            heap.root_list(mut roots, w.items)
+        },
+        ResolveElement(_, cell, value) => {
+            heap.root(mut roots, cell)
+            heap.root(mut roots, value)
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),
@@ -1148,6 +1153,7 @@ fn launch_call(
                 destination,
                 request,
                 returning,
+                heap.NO_HANDLE,
             )
             // A throw that escaped the resumed frame already released this work.
             if list.len(vm.callback_work) < depth {

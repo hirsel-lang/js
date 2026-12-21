@@ -81,6 +81,93 @@ fn async_request(op: CallbackOp) -> bool {
     }
 }
 
+// Keep requests issued during an await in a FIFO. Each private record is
+// charged and traced as an ordinary null-prototype object. Only the head
+// is scheduled when the previous request yields or completes.
+fn queue_request(mut vm: Vm, work: GenStepWork) -> Result[CallbackNext, u64] {
+    let i: u64 = int.widen(work.gid)
+    let pid = match heap.alloc_promise(mut vm.h) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let promise = heap.promise_value(pid)
+    def_data_prop(mut vm, id, "promise", promise)?
+    def_data_prop(mut vm, id, "value", work.send)?
+    vm.h.objs[int.widen(id)].aux_i64 = if work.is_throw {
+        1
+    } else if work.returning {
+        2
+    } else {
+        0
+    }
+    let last = vm.h.gens[i].last_request
+    heap.gc_shade_obj(mut vm.h, id)
+    if last == heap.NO_HANDLE {
+        vm.h.gens[i].first_request = id
+    } else {
+        def_data_prop(mut vm, last, "next", val.box_obj(val.KIND_OBJ, id))?
+    }
+    vm.h.gens[i].last_request = id
+    Ok(Complete(promise))
+}
+
+fn schedule_request(mut vm: Vm, gid: u32) {
+    if vm.h.gens[int.widen(gid)].first_request != heap.NO_HANDLE {
+        enqueue(mut vm, MGenRequest(gid))
+    }
+}
+
+fn run_request(mut vm: Vm, gid: u32) -> Result[(), u64] {
+    let i: u64 = int.widen(gid)
+    let id = vm.h.gens[i].first_request
+    let node = val.box_obj(val.KIND_OBJ, id)
+    let mode = vm.h.objs[int.widen(id)].aux_i64
+    let pid = val.unbox_handle(get_prop_by_str(mut vm, node, "promise")?)
+    let value = get_prop_by_str(mut vm, node, "value")?
+    let next = get_prop_by_str(mut vm, node, "next")?
+    if next == val.UNDEFINED {
+        vm.h.gens[i].first_request = heap.NO_HANDLE
+        vm.h.gens[i].last_request = heap.NO_HANDLE
+    } else {
+        heap.gc_shade(mut vm.h, next)
+        vm.h.gens[i].first_request = val.unbox_handle(next)
+    }
+    if gen_is_completed(vm, gid) {
+        if mode == 1 {
+            reject_promise(mut vm, pid, value)
+        } else {
+            let obj = iter_result(
+                mut vm,
+                if mode == 2 {
+                    value
+                } else {
+                    val.UNDEFINED
+                },
+                true,
+                false,
+            )?
+            resolve_promise(mut vm, pid, obj)
+        }
+        schedule_request(mut vm, gid)
+    } else if let Error(
+        exc,
+    ) = resume_generator(mut vm, gid, value, mode == 1, 1, true, mode == 2, pid) {
+        // A deferred restore made no frame changes. Retry this same request.
+        if vm.deferred_unit {
+            vm.h.gens[i].first_request = id
+            if next == val.UNDEFINED {
+                vm.h.gens[i].last_request = id
+            }
+        }
+        return Error(exc)
+    }
+    Ok(())
+}
+
 pkg fn gen_step(
     mut vm: Vm,
     mut work: GenStepWork,
@@ -90,6 +177,13 @@ pkg fn gen_step(
         work.started = true
         // GeneratorResumeAbrupt completes a fresh generator without entering its frame.
         let index: u64 = int.widen(work.gid)
+        if async_gen_reply(work.reply)
+            && (
+                vm.h.gens[index].state == heap.GEN_EXECUTING
+                    || vm.h.gens[index].first_request != heap.NO_HANDLE
+            ) {
+            return queue_request(mut vm, work)
+        }
         if work.returning && vm.h.gens[index].state != heap.GEN_SUSPENDED_YIELD {
             if vm.h.gens[index].state == heap.GEN_EXECUTING {
                 return Err_type(mut vm, string.from("Generator is already running"))

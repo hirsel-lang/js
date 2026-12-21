@@ -929,12 +929,22 @@ pkg fn invoke_native(
     let kind: heap.NativeId = clone(vm.h.natives[int.widen(nid)].id)
     match take kind {
         NHostTool(take tool_name) => queue_tool(mut vm, take tool_name, args),
-        NPromiseResolve(pid) => {
-            resolve_promise(mut vm, pid, arg_or(args, 0u64))
+        NPromiseResolve(pid, generation) => {
+            if is_new {
+                return Err_type(mut vm, "promise resolve is not a constructor")
+            }
+            if claim_resolution(mut vm, pid, generation) {
+                resolve_promise(mut vm, pid, arg_or(args, 0u64))
+            }
             Ok(val.UNDEFINED)
         },
-        NPromiseReject(pid) => {
-            reject_promise(mut vm, pid, arg_or(args, 0u64))
+        NPromiseReject(pid, generation) => {
+            if is_new {
+                return Err_type(mut vm, "promise reject is not a constructor")
+            }
+            if claim_resolution(mut vm, pid, generation) {
+                reject_promise(mut vm, pid, arg_or(args, 0u64))
+            }
             Ok(val.UNDEFINED)
         },
         NBuiltin(bid) => invoke_builtin(mut vm, bid, recv, take args, is_new),
@@ -2211,7 +2221,7 @@ fn invoke_builtin(
             }
             let res_id = match heap.alloc_native(
                 mut vm.h,
-                NPromiseResolve(pid),
+                NPromiseResolve(pid, 0),
                 string.from("resolve"),
                 val.UNDEFINED,
             ) {
@@ -2220,7 +2230,7 @@ fn invoke_builtin(
             }
             let rej_id = match heap.alloc_native(
                 mut vm.h,
-                NPromiseReject(pid),
+                NPromiseReject(pid, 0),
                 string.from("reject"),
                 val.UNDEFINED,
             ) {
@@ -2250,106 +2260,6 @@ fn invoke_builtin(
             let pid = val.unbox_handle(recv)
             let t = attach_promise_then(mut vm, pid, arg_or(args, 0u64), arg_or(args, 1u64))?
             Ok(val.box_obj(val.KIND_PROMISE, t))
-        }
-    }
-    if bid == B_COMB_ALL_OK {
-        return {
-            let v = arg_or(args, 0u64)
-            let cell_id = val.unbox_handle(recv)
-            let idx: u64 = int.narrow(vm.h.objs[int.widen(cell_id)].aux_i64)
-            let state_v = get_prop_by_str(mut vm, recv, string.from("s"))?
-            let state_id = val.unbox_handle(state_v)
-            let arr_v = get_prop_by_str(mut vm, state_v, string.from("a"))?
-            let arr_id: u64 = int.widen(val.unbox_handle(arr_v))
-            if idx < list.len(vm.h.arrs[arr_id].elems) {
-                heap.gc_shade(mut vm.h, v)
-                vm.h.arrs[arr_id].elems[idx] = v
-            }
-            vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
-            if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
-                let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom = val.unbox_handle(pv)
-                resolve_promise(mut vm, out_prom, arr_v)
-            }
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_COMB_SETTLED_OK || bid == B_COMB_SETTLED_ERR {
-        return {
-            let v = arg_or(args, 0u64)
-            let cell_id = val.unbox_handle(recv)
-            let idx: u64 = int.narrow(vm.h.objs[int.widen(cell_id)].aux_i64)
-            let state_v = get_prop_by_str(mut vm, recv, string.from("s"))?
-            let state_id = val.unbox_handle(state_v)
-            let arr_v = get_prop_by_str(mut vm, state_v, string.from("a"))?
-            let arr_id: u64 = int.widen(val.unbox_handle(arr_v))
-            let entry_id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            if bid == B_COMB_SETTLED_OK {
-                let sv = alloc_str_val(mut vm, string.from("fulfilled"))?
-                def_data_prop(mut vm, entry_id, string.from("status"), sv)?
-                def_data_prop(mut vm, entry_id, string.from("value"), v)?
-            } else {
-                let sv = alloc_str_val(mut vm, string.from("rejected"))?
-                def_data_prop(mut vm, entry_id, string.from("status"), sv)?
-                def_data_prop(mut vm, entry_id, string.from("reason"), v)?
-            }
-            if idx < list.len(vm.h.arrs[arr_id].elems) {
-                heap.gc_shade_obj(mut vm.h, entry_id)
-                vm.h.arrs[arr_id].elems[idx] = val.box_obj(val.KIND_OBJ, entry_id)
-            }
-            vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
-            if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
-                let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom = val.unbox_handle(pv)
-                resolve_promise(mut vm, out_prom, arr_v)
-            }
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_COMB_ANY_ERR {
-        return {
-            let v = arg_or(args, 0u64)
-            let cell_id = val.unbox_handle(recv)
-            let idx: u64 = int.narrow(vm.h.objs[int.widen(cell_id)].aux_i64)
-            let state_v = get_prop_by_str(mut vm, recv, string.from("s"))?
-            let state_id = val.unbox_handle(state_v)
-            let arr_v = get_prop_by_str(mut vm, state_v, string.from("a"))?
-            let arr_id: u64 = int.widen(val.unbox_handle(arr_v))
-            if idx < list.len(vm.h.arrs[arr_id].elems) {
-                heap.gc_shade(mut vm.h, v)
-                vm.h.arrs[arr_id].elems[idx] = v
-            }
-            vm.h.objs[int.widen(state_id)].aux_i64 -= 1i64
-            if vm.h.objs[int.widen(state_id)].aux_i64 == 0i64 {
-                let pv = get_prop_by_str(mut vm, state_v, string.from("p"))?
-                let out_prom = val.unbox_handle(pv)
-                let err_v = make_error_obj(
-                    mut vm,
-                    string.from("AggregateError"),
-                    string.from("All promises were rejected"),
-                )
-                if let Error(
-                    take error,
-                ) = def_obj_prop(mut vm, val.unbox_handle(err_v), string.from("errors"), arr_v) {
-                    return Err_range(mut vm, take error)
-                }
-                reject_promise(mut vm, out_prom, err_v)
-            }
-            Ok(val.UNDEFINED)
-        }
-    }
-    if bid == B_PROM_ALL || bid == B_PROM_ALL_SETTLED || bid == B_PROM_RACE || bid == B_PROM_ANY {
-        return {
-            let items = match collect_iterable(mut vm, arg_or(args, 0u64)) {
-                Ok(take values) => take values,
-                Error(reason) => return rejected_iteration(mut vm, reason),
-            }
-            admit_bulk(mut vm, list.len(items))?
-            promise_combinator(mut vm, bid, take items)
-            // ---- RegExp ----
         }
     }
     if bid == B_RE_CTOR {
@@ -3138,11 +3048,6 @@ fn make_url_obj(mut vm: Vm, raw_url: String, base_opt: Option[String]) -> Result
 }
 
 // ---- Promise.all / allSettled / race / any ----
-// Compiled dynamically using our own VM closures? Even cleaner & zero-overhead:
-// Native state-machine combinator backed by a small JS-visible helper object + native callbacks!
-// Wait: we can run combinators directly via a tiny built-in JS helper closure compiled once OR via a clean
-// shared-state object in the heap! Using a small JsObj holding `{ rem, out, target_prom }` + native reaction
-// handlers requires ZERO extra bytecode and works with `Promise.all` / `allSettled` / `race` / `any` cleanly!
 const B_COMB_ALL_OK: u32 = 290u32
 
 const B_COMB_ALL_ERR: u32 = 291u32
@@ -3183,155 +3088,4 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 275u32 && bid <= B_FN_PROTO)
         || (bid >= 280u32 && bid <= B_ITER_SELF)
         || (bid >= 290u32 && bid < BUILTIN_END)
-}
-
-fn promise_combinator(mut vm: Vm, bid: u32, take items: List[u64]) -> Result[u64, u64] {
-    let out_prom = match heap.alloc_promise(mut vm.h) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    let n = list.len(items)
-    if n == 0u64 {
-        if bid == B_PROM_ALL || bid == B_PROM_ALL_SETTLED {
-            let aid = match heap.alloc_arr(mut vm.h, list.new()) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            resolve_promise(mut vm, out_prom, val.box_obj(val.KIND_ARR, aid))
-        } else if bid == B_PROM_ANY {
-            let err_v = make_error_obj(
-                mut vm,
-                string.from("AggregateError"),
-                string.from("All promises were rejected"),
-            )
-            reject_promise(mut vm, out_prom, err_v)
-        }
-        return Ok(val.box_obj(val.KIND_PROMISE, out_prom))
-    }
-    if bid == B_PROM_RACE {
-        let res_fn = val.box_obj(
-            val.KIND_NATIVE,
-            match heap.alloc_native(
-                mut vm.h,
-                NPromiseResolve(out_prom),
-                string.from("resolve"),
-                val.UNDEFINED,
-            ) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            },
-        )
-        let rej_fn = val.box_obj(
-            val.KIND_NATIVE,
-            match heap.alloc_native(
-                mut vm.h,
-                NPromiseReject(out_prom),
-                string.from("reject"),
-                val.UNDEFINED,
-            ) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            },
-        )
-        for it in items {
-            if val.is_kind(it, val.KIND_PROMISE) {
-                let _ = attach_promise_then(mut vm, val.unbox_handle(it), res_fn, rej_fn)?
-            } else {
-                resolve_promise(mut vm, out_prom, it)
-                break
-            }
-        }
-        return Ok(val.box_obj(val.KIND_PROMISE, out_prom))
-    }
-    // Shared state object for all / allSettled / any:
-    // properties `a` (the result array) and `p` (the out promise); `aux_i64` counts what is left
-    let mut slots: List[u64] = list.with_capacity(n)
-    list.fill(mut slots, n, val.UNDEFINED)
-    let arr_id = match heap.alloc_arr(mut vm.h, take slots) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    let state_id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    vm.h.objs[int.widen(state_id)].aux_i64 = int.narrow(n)
-    if let Error(
-        take error,
-    ) = def_obj_prop(mut vm, state_id, string.from("a"), val.box_obj(val.KIND_ARR, arr_id)) {
-        return Err_range(mut vm, take error)
-    }
-    if let Error(
-        take error,
-    ) = def_obj_prop(mut vm, state_id, string.from("p"), val.box_obj(val.KIND_PROMISE, out_prom)) {
-        return Err_range(mut vm, take error)
-    }
-    let state_v = val.box_obj(val.KIND_OBJ, state_id)
-    let rej_fn = val.box_obj(
-        val.KIND_NATIVE,
-        match heap.alloc_native(
-            mut vm.h,
-            NPromiseReject(out_prom),
-            string.from("reject"),
-            val.UNDEFINED,
-        ) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e)
-        },
-    )
-    let res_fn = val.box_obj(
-        val.KIND_NATIVE,
-        match heap.alloc_native(
-            mut vm.h,
-            NPromiseResolve(out_prom),
-            string.from("resolve"),
-            val.UNDEFINED,
-        ) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e)
-        },
-    )
-    let mut i: u64 = 0u64
-    while i < n {
-        let item = items[i]
-        let p_id = if val.is_kind(item, val.KIND_PROMISE) {
-            val.unbox_handle(item)
-        } else {
-            let pid = match heap.alloc_promise(mut vm.h) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            resolve_promise(mut vm, pid, item)
-            pid
-        }
-        // Pack (state_v, index) into a tiny 2-slot cell object as receiver!
-        let cell_id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-            Ok(x) => x,
-            Error(take e) => return Err_range(mut vm, take e)
-        }
-        vm.h.objs[int.widen(cell_id)].aux_i64 = int.narrow(i)
-        if let Error(take error) = def_obj_prop(mut vm, cell_id, string.from("s"), state_v) {
-            return Err_range(mut vm, take error)
-        }
-        let cell_v = val.box_obj(val.KIND_OBJ, cell_id)
-        if bid == B_PROM_ALL {
-            let on_ok = mk_bound_native(mut vm, B_COMB_ALL_OK, string.from("all_ok"), cell_v)?
-            let _ = attach_promise_then(mut vm, p_id, on_ok, rej_fn)?
-        } else if bid == B_PROM_ALL_SETTLED {
-            let on_ok = mk_bound_native(mut vm, B_COMB_SETTLED_OK, string.from("set_ok"), cell_v)?
-            let on_err = mk_bound_native(
-                mut vm,
-                B_COMB_SETTLED_ERR,
-                string.from("set_err"),
-                cell_v,
-            )?
-            let _ = attach_promise_then(mut vm, p_id, on_ok, on_err)?
-        } else {
-            // Promise.any
-            let on_err = mk_bound_native(mut vm, B_COMB_ANY_ERR, string.from("any_err"), cell_v)?
-            let _ = attach_promise_then(mut vm, p_id, res_fn, on_err)?
-        }
-        i += 1u64
-    }
-    Ok(val.box_obj(val.KIND_PROMISE, out_prom))
 }

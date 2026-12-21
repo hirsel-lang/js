@@ -156,8 +156,8 @@ pkg type JsClosure: send {
 pkg type NativeId: send =
     NHostTool(String)
     | NBuiltin(u32)
-    | NPromiseResolve(u32)
-    | NPromiseReject(u32)
+    | NPromiseResolve(u32, u32)
+    | NPromiseReject(u32, u32)
 
 pkg type JsNative: send {
     frozen: bool,
@@ -199,6 +199,7 @@ pkg type FrameSite: send {
 }
 
 pkg type JsPromise: send {
+    generation: u32, // invalidates both resolving functions on first call
     alive: bool,
     mark: bool,
     state: u8,
@@ -307,6 +308,8 @@ pkg type SavedFrame: send {
 }
 
 pkg type JsGen: send {
+    first_request: u32,
+    last_request: u32,
     frozen: bool,
     alive: bool,
     mark: bool,
@@ -620,8 +623,8 @@ pkg fn alloc_native(
     charge(mut h, NATIVE_BYTES)?
     gc_shade(mut h, receiver)
     match id_kind {
-        NPromiseResolve(pid) => gc_shade(mut h, promise_value(pid)),
-        NPromiseReject(pid) => gc_shade(mut h, promise_value(pid)),
+        NPromiseResolve(pid, _) => gc_shade(mut h, promise_value(pid)),
+        NPromiseReject(pid, _) => gc_shade(mut h, promise_value(pid)),
         _ => (),
     }
     let native = JsNative(
@@ -651,7 +654,7 @@ const COLLECTION_BYTES: u64 = 72 + bytes[u32]
 
 const REGEX_BYTES: u64 = 256 + bytes[u32]
 
-const PROMISE_BYTES: u64 = 68
+const PROMISE_BYTES: u64 = 72
 
 /// A promise handle as a value the collector can trace; `NO_HANDLE` is undefined.
 pkg fn promise_value(pid: u32) -> u64 {
@@ -696,6 +699,7 @@ pkg fn alloc_bound(
 pkg fn alloc_promise(mut h: JsHeap) -> Result[u32, String] {
     charge(mut h, PROMISE_BYTES)?
     let promise = JsPromise(
+        generation: 0,
         alive: true,
         mark: gc_new_mark(h),
         state: PROM_PENDING,
@@ -809,9 +813,11 @@ pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
 }
 
 pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Result[u32, String] {
-    let charged = 128u64 + list.len(frame.regs) * 8u64
+    let charged = 136u64 + list.len(frame.regs) * 8u64
     charge(mut h, charged)?
     let gen = JsGen(
+        first_request: NO_HANDLE,
+        last_request: NO_HANDLE,
         frozen: false,
         alive: true,
         mark: gc_new_mark(h),
@@ -1611,7 +1617,7 @@ fn gc_child_count(h: JsHeap, kind: u8, id: u64) -> u64 {
     } else if kind == val.KIND_BOUND {
         3 + list.len(h.bounds[id].bound_args)
     } else if kind == val.KIND_GEN {
-        4 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
+        6 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
     } else {
         1 + list.len(h.shapes[id].props)
     }
@@ -1645,10 +1651,12 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
             1 => frame.this_val,
             2 => frame.ctor_obj,
             3 => promise_value(frame.result_prom),
-            _ => if at - 4 < regs {
-                frame.regs[at - 4]
+            4 => handle_value(val.KIND_OBJ, h.gens[id].first_request),
+            5 => handle_value(val.KIND_OBJ, h.gens[id].last_request),
+            _ => if at - 6 < regs {
+                frame.regs[at - 6]
             } else {
-                let (_, uid) = frame.saved_upvals[at - 4 - regs]
+                let (_, uid) = frame.saved_upvals[at - 6 - regs]
                 val.box_obj(KIND_UPVAL, uid)
             },
         }
@@ -1677,8 +1685,8 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
                 // A native is read whole: its receiver and the promise it settles.
                 let receiver = h.natives[at].bound_receiver
                 let settles = match view h.natives[at].id {
-                    NPromiseResolve(pid) => promise_value(pid),
-                    NPromiseReject(pid) => promise_value(pid),
+                    NPromiseResolve(pid, _) => promise_value(pid),
+                    NPromiseReject(pid, _) => promise_value(pid),
                     _ => val.UNDEFINED,
                 }
                 gc_shade(mut h, receiver)
@@ -1967,6 +1975,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.promises[
                 i
             ] = JsPromise(
+                generation: 0,
                 alive: false,
                 mark: bit,
                 state: PROM_PENDING,
@@ -2072,6 +2081,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.gens[
                 i
             ] = JsGen(
+                first_request: NO_HANDLE,
+                last_request: NO_HANDLE,
                 frozen: false,
                 alive: false,
                 mark: bit,

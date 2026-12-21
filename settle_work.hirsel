@@ -6,6 +6,7 @@ pkg type SettleWork: send {
     this_arg: u64,
     args: List[u64],
     target: u32,
+    generation: u32,
     adopt: bool,
     result: u64,
     started: bool,
@@ -74,10 +75,26 @@ pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork,
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
+    executor_work(mut vm, exec_fn, val.UNDEFINED, pid)
+}
+
+// Each thenable job receives a fresh resolving pair. Calling either function
+// invalidates both, even if the promise is still waiting for another thenable.
+fn claim_resolution(mut vm: Vm, pid: u32, generation: u32) -> bool {
+    let i: u64 = int.widen(pid)
+    if vm.h.promises[i].generation != generation || vm.h.promises[i].state != heap.PROM_PENDING {
+        return false
+    }
+    vm.h.promises[i].generation += 1
+    true
+}
+
+fn executor_work(mut vm: Vm, exec_fn: u64, receiver: u64, pid: u32) -> Result[SettleWork, u64] {
+    let generation = vm.h.promises[int.widen(pid)].generation
     let res_id = match heap.alloc_native(
         mut vm.h,
-        NPromiseResolve(pid),
-        string.from("resolve"),
+        NPromiseResolve(pid, generation),
+        string.from(""),
         val.UNDEFINED,
     ) {
         Ok(x) => x,
@@ -85,8 +102,8 @@ pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork,
     }
     let rej_id = match heap.alloc_native(
         mut vm.h,
-        NPromiseReject(pid),
-        string.from("reject"),
+        NPromiseReject(pid, generation),
+        string.from(""),
         val.UNDEFINED,
     ) {
         Ok(x) => x,
@@ -95,14 +112,16 @@ pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork,
     let mut ca: List[u64] = list.with_capacity(2)
     list.push(mut ca, val.box_obj(val.KIND_NATIVE, res_id))
     list.push(mut ca, val.box_obj(val.KIND_NATIVE, rej_id))
-    Ok(settle_start(
+    let mut work = settle_start(
         exec_fn,
-        val.UNDEFINED,
+        receiver,
         take ca,
         pid,
         false,
         val.box_obj(val.KIND_PROMISE, pid),
-    ))
+    )
+    work.generation = generation
+    Ok(take work)
 }
 
 pkg fn settle_start(
@@ -118,6 +137,7 @@ pkg fn settle_start(
         this_arg: this_arg,
         args: args,
         target: target,
+        generation: 0,
         adopt: adopt,
         result: result,
         started: false,
@@ -137,7 +157,9 @@ pkg fn settle_step(
     }
     let value = option.unwrap(reply)
     if work.threw {
-        reject_promise(mut vm, work.target, value)
+        if work.adopt || claim_resolution(mut vm, work.target, work.generation) {
+            reject_promise(mut vm, work.target, value)
+        }
     } else if work.adopt {
         resolve_promise(mut vm, work.target, value)
     }
@@ -212,6 +234,8 @@ type CombinationPhase: send =
     | CheckResolve
     | Iterate
     | ResolvedItem
+    | GotThen
+    | FinishCombination
     | ThenReply
     | CloseIterator
     | RejectCombination
@@ -227,20 +251,15 @@ type PromiseIterWork: send {
     pending: u64,
     reason: u64,
     iter: IterWork,
-    items: List[u64],
-    reserved: u64,
+    count: u64,
     threw: bool,
     finished: bool
 }
 
-fn promise_iter(vm: Vm, bid: u32, ctor: u64, source: u64, dst: u64) -> CallbackOp {
+fn promise_iter(bid: u32, ctor: u64, source: u64, dst: u64) -> CallbackOp {
     PromiseIter(PromiseIterWork(
         bid: bid,
-        phase: if native_is(vm, ctor, B_PROM_CTOR) {
-            GetResolve
-        } else {
-            NewCapability
-        },
+        phase: NewCapability,
         ctor: ctor,
         resolver: val.UNDEFINED,
         holder: val.UNDEFINED,
@@ -248,23 +267,10 @@ fn promise_iter(vm: Vm, bid: u32, ctor: u64, source: u64, dst: u64) -> CallbackO
         pending: val.UNDEFINED,
         reason: val.UNDEFINED,
         iter: iterator_work(GetFactory, source, dst, false),
-        items: list.new(),
-        reserved: 0,
+        count: 0,
         threw: false,
         finished: false,
     ))
-}
-
-fn rejected_iteration(mut vm: Vm, reason: u64) -> Result[u64, u64] {
-    if engine_stopped(vm) || vm.deferred_unit {
-        return Error(reason)
-    }
-    let pid = match heap.alloc_promise(mut vm.h) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e),
-    }
-    reject_promise(mut vm, pid, reason)
-    Ok(val.box_obj(val.KIND_PROMISE, pid))
 }
 
 fn fail_combination(
@@ -292,39 +298,113 @@ fn fail_combination(
     Ok(Continue)
 }
 
-fn append_combination(mut vm: Vm, mut w: PromiseIterWork, item: u64) -> Result[CallbackNext, u64] {
-    if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
-        return Error(val.UNDEFINED)
+// The remaining count starts at one for the iterator itself. Custom then
+// methods can call their handlers before we have even seen the next item.
+fn finish_element(mut vm: Vm, holder: u64, rejected: bool) -> Result[CallbackNext, u64] {
+    let values = get_prop_by_str(mut vm, holder, "values")?
+    if rejected {
+        let err = make_error_obj(mut vm, "AggregateError", "All promises were rejected")
+        def_data_prop(mut vm, val.unbox_handle(err), "errors", values)?
+        let reject = get_prop_by_str(mut vm, holder, "reject")?
+        return Ok(Invoke(reject, val.UNDEFINED, [err]))
     }
-    w.reserved += bytes[u64]
-    list.push(mut w.items, item)
-    w.phase = Iterate
-    if val.is_kind(w.iter.record, val.KIND_GEN) {
-        return Ok(Resume(val.unbox_handle(w.iter.record), val.UNDEFINED, false))
-    }
-    Ok(Continue)
+    let resolve = get_prop_by_str(mut vm, holder, "resolve")?
+    Ok(Invoke(resolve, val.UNDEFINED, [values]))
 }
 
-fn resolved_item(mut vm: Vm, mut w: PromiseIterWork, item: u64) -> Result[CallbackNext, u64] {
-    if val.is_kind(item, val.KIND_PROMISE) && builtin_props(vm, item) == heap.NO_HANDLE {
-        return append_combination(mut vm, mut w, item)
+fn resolve_element(
+    mut vm: Vm,
+    bid: u32,
+    cell: u64,
+    value: u64,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
+    if let Some(result) = reply {
+        return Ok(Complete(result))
     }
-    if nullish(item) {
-        let reason = make_error_obj(mut vm, "TypeError", "resolve did not return an object")
-        return fail_combination(mut vm, mut w, reason, true)
+    let id: u64 = int.widen(val.unbox_handle(cell))
+    // The two allSettled callbacks share this cell, including AlreadyCalled.
+    let index = vm.h.objs[id].aux_i64
+    if index < 0 {
+        return Ok(Complete(val.UNDEFINED))
     }
-    let method = get_prop_by_str(mut vm, item, "then")?
-    if native_is(vm, method, B_PROM_THEN) && val.is_kind(item, val.KIND_PROMISE) {
-        return append_combination(mut vm, mut w, item)
+    vm.h.objs[id].aux_i64 = -1
+    let holder = get_prop_by_str(mut vm, cell, "holder")?
+    let values = get_prop_by_str(mut vm, holder, "values")?
+    let item = if bid == B_COMB_SETTLED_OK || bid == B_COMB_SETTLED_ERR {
+        let entry = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        let ok = bid == B_COMB_SETTLED_OK
+        let status = alloc_str_val(
+            mut vm,
+            if ok {
+                "fulfilled"
+            } else {
+                "rejected"
+            },
+        )?
+        def_data_prop(mut vm, entry, "status", status)?
+        def_data_prop(
+            mut vm,
+            entry,
+            if ok {
+                "value"
+            } else {
+                "reason"
+            },
+            value,
+        )?
+        val.box_obj(val.KIND_OBJ, entry)
+    } else {
+        value
     }
+    let aid: u64 = int.widen(val.unbox_handle(values))
+    heap.gc_shade(mut vm.h, item)
+    vm.h.arrs[aid].elems[int.narrow(index)] = item
+    let state: u64 = int.widen(val.unbox_handle(holder))
+    vm.h.objs[state].aux_i64 -= 1
+    if vm.h.objs[state].aux_i64 == 0 {
+        return finish_element(mut vm, holder, bid == B_COMB_ANY_ERR)
+    }
+    Ok(Complete(val.UNDEFINED))
+}
+
+fn invoke_element(mut vm: Vm, mut w: PromiseIterWork, method: u64) -> Result[CallbackNext, u64] {
     if !is_callable(method) {
         let reason = make_error_obj(mut vm, "TypeError", "then is not callable")
         return fail_combination(mut vm, mut w, reason, true)
     }
-    let mut executor = start_promise_executor(mut vm, [method])?
-    w.pending = executor.result
+    let mut ok = get_prop_by_str(mut vm, w.holder, "resolve")?
+    let mut err = get_prop_by_str(mut vm, w.holder, "reject")?
+    if w.bid != B_PROM_RACE {
+        let values = get_prop_by_str(mut vm, w.holder, "values")?
+        let aid: u64 = int.widen(val.unbox_handle(values))
+        if let Error(take e) = heap.charge(mut vm.h, bytes[u64]) {
+            return Err_range(mut vm, take e)
+        }
+        list.push(mut vm.h.arrs[aid].elems, val.UNDEFINED)
+        let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        vm.h.objs[int.widen(id)].aux_i64 = int.narrow(w.count)
+        def_data_prop(mut vm, id, "holder", w.holder)?
+        let cell = val.box_obj(val.KIND_OBJ, id)
+        if w.bid == B_PROM_ALL {
+            ok = mk_bound_native(mut vm, B_COMB_ALL_OK, "", cell)?
+        } else if w.bid == B_PROM_ANY {
+            err = mk_bound_native(mut vm, B_COMB_ANY_ERR, "", cell)?
+        } else {
+            ok = mk_bound_native(mut vm, B_COMB_SETTLED_OK, "", cell)?
+            err = mk_bound_native(mut vm, B_COMB_SETTLED_ERR, "", cell)?
+        }
+        vm.h.objs[int.widen(val.unbox_handle(w.holder))].aux_i64 += 1
+    }
+    w.count += 1
     w.phase = ThenReply
-    Ok(Invoke(method, item, replace(mut executor.args, list.new())))
+    Ok(Invoke(method, w.pending, [ok, err]))
 }
 
 fn promise_iter_step(
@@ -341,7 +421,7 @@ fn promise_iter_step(
                 w.phase = RejectCombination
                 Ok(Continue)
             },
-            ResolvedItem | ThenReply => fail_combination(mut vm, mut w, reason, true),
+            ResolvedItem | GotThen | ThenReply => fail_combination(mut vm, mut w, reason, true),
             _ => fail_combination(mut vm, mut w, reason, false),
         }
     }
@@ -382,6 +462,15 @@ fn promise_iter_step(
                 def_data_prop(mut vm, obj, "reject", reject)?
                 return Ok(Complete(val.box_obj(val.KIND_OBJ, obj)))
             }
+            if w.bid != B_PROM_RACE {
+                let aid = match heap.alloc_arr(mut vm.h, list.new()) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                let id = val.unbox_handle(w.holder)
+                vm.h.objs[int.widen(id)].aux_i64 = 1
+                def_data_prop(mut vm, id, "values", val.box_obj(val.KIND_ARR, aid))?
+            }
             w.phase = GetResolve
             return Ok(Continue)
         },
@@ -404,51 +493,74 @@ fn promise_iter_step(
                 let reason = make_error_obj(mut vm, "TypeError", "resolve is not callable")
                 return fail_combination(mut vm, mut w, reason, false)
             }
+            let source = w.iter.receiver
+            if val.is_str(source)
+                || val.is_kind(source, val.KIND_BYTES)
+                || (
+                    val.is_kind(source, val.KIND_OBJ)
+                        && vm.h.objs[int.widen(val.unbox_handle(source))].sub_kind
+                            == heap.SUB_URL_PARAMS
+                ) {
+                w.iter.record = make_iterator(mut vm, source, false)?
+            }
             w.phase = Iterate
             return Ok(Continue)
         },
-        ResolvedItem => return resolved_item(mut vm, mut w, option.unwrap(reply)),
+        ResolvedItem => {
+            let item = option.unwrap(reply)
+            w.pending = item
+            let key = intern_or_throw(mut vm, "then")?
+            return match read_prop(mut vm, item, key) {
+                Error(reason) => fail_combination(mut vm, mut w, reason, true),
+                Ok(Getter(g)) => {
+                    w.phase = GotThen
+                    Ok(Invoke(g, item, list.new()))
+                },
+                Ok(Value(method)) => invoke_element(mut vm, mut w, method),
+            }
+        },
+        GotThen => return invoke_element(mut vm, mut w, option.unwrap(reply)),
         ThenReply => {
-            let value = w.pending
-            return append_combination(mut vm, mut w, value)
+            w.phase = Iterate
+            if val.is_kind(w.iter.record, val.KIND_GEN) {
+                return Ok(Resume(val.unbox_handle(w.iter.record), val.UNDEFINED, false))
+            }
+            return Ok(Continue)
         },
         CloseIterator => {
             w.phase = RejectCombination
             return Ok(Continue)
         },
         RejectCombination => {
-            if w.holder == val.UNDEFINED {
-                return Ok(Complete(rejected_iteration(mut vm, w.reason)?))
-            }
             w.phase = ReturnCombination
             let reject = get_prop_by_str(mut vm, w.holder, "reject")?
             return Ok(Invoke(reject, val.UNDEFINED, [w.reason]))
         },
-        ReturnCombination => return Ok(Complete(w.result)),
+        FinishCombination | ReturnCombination => return Ok(Complete(w.result)),
         Iterate => (),
     }
     if w.finished {
-        admit_bulk(mut vm, list.len(w.items))?
-        let items = replace(mut w.items, list.new())
-        vm.h.heap_bytes -= w.reserved
-        w.reserved = 0
-        let aggregate = promise_combinator(mut vm, w.bid, take items)?
-        if w.holder == val.UNDEFINED {
-            return Ok(Complete(aggregate))
+        if w.bid != B_PROM_RACE {
+            let state: u64 = int.widen(val.unbox_handle(w.holder))
+            vm.h.objs[state].aux_i64 -= 1
+            if vm.h.objs[state].aux_i64 == 0 {
+                w.phase = FinishCombination
+                return finish_element(mut vm, w.holder, w.bid == B_PROM_ANY)
+            }
         }
-        let resolve = get_prop_by_str(mut vm, w.holder, "resolve")?
-        let reject = get_prop_by_str(mut vm, w.holder, "reject")?
-        let pid = val.unbox_handle(aggregate)
-        if vm.h.promises[int.widen(pid)].state == heap.PROM_FULFILLED {
-            w.phase = ReturnCombination
-            return Ok(Invoke(resolve, val.UNDEFINED, [vm.h.promises[int.widen(pid)].result]))
-        }
-        let _ = attach_promise_then(mut vm, pid, resolve, reject)?
         return Ok(Complete(w.result))
     }
-    let item = if val.is_kind(w.iter.record, val.KIND_ARR)
+    let item = if val.is_kind(w.iter.record, val.KIND_OBJ)
+        && vm.h.objs[int.widen(val.unbox_handle(w.iter.record))].sub_kind == heap.SUB_ITER {
+        let (value, done) = step_iterator(mut vm, w.iter.record)?
+        if done {
+            w.finished = true
+            return Ok(Continue)
+        }
+        value
+    } else if val.is_kind(w.iter.record, val.KIND_ARR)
         && !array_guest_iterator(vm, w.iter.record, false) {
-        let index = list.len(w.items)
+        let index = w.count
         if index >= list.len(vm.h.arrs[int.widen(val.unbox_handle(w.iter.record))].elems) {
             w.finished = true
             return Ok(Continue)
@@ -494,14 +606,8 @@ fn promise_iter_step(
         w.iter.phase = StepNext
         value
     }
-    if !native_is(vm, w.resolver, B_PROM_RESOLVE) {
-        w.phase = ResolvedItem
-        return Ok(Invoke(w.resolver, w.ctor, [item]))
-    }
-    if val.is_kind(item, val.KIND_PROMISE) {
-        return resolved_item(mut vm, mut w, item)
-    }
-    append_combination(mut vm, mut w, item)
+    w.phase = ResolvedItem
+    Ok(Invoke(w.resolver, w.ctor, [item]))
 }
 
 pkg fn settle_roots(work: SettleWork, mut roots: heap.RootWindow) {

@@ -17,6 +17,8 @@ pkg type CallFrame: send {
 
 pkg type Microtask: send =
     MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
+    | MThenable(u32, u64, u64) // (target, receiver, then)
+    | MGenRequest(u32)
     | MResumeAsync(u32, u32, bool, u64) // (source, saved_idx, is_reject, value)
 
 type PendingHostCall: send {
@@ -518,6 +520,19 @@ pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
             ),
         )
         return
+    }
+    if iter_object(value) {
+        match get_prop_by_str(mut vm, value, "then") {
+            Ok(method) if is_callable(method) => {
+                enqueue(mut vm, MThenable(pid, value, method))
+                return
+            },
+            Error(reason) => {
+                reject_promise(mut vm, pid, reason)
+                return
+            },
+            _ => (),
+        }
     }
     vm.h.promises[idx].state = heap.PROM_FULFILLED
     heap.gc_shade(mut vm.h, value)
@@ -1327,6 +1342,7 @@ pkg fn resume_generator(
     destination: u64,
     request: bool,
     returning: bool,
+    queued: u32,
 ) -> Result[(), u64] {
     let gidx: u64 = int.widen(gid)
     let st = vm.h.gens[gidx].state
@@ -1351,7 +1367,9 @@ pkg fn resume_generator(
     }
     let need = new_base + list.len(sf.regs) + 8u64
     ensure_regs(mut vm, need)?
-    let pid = if request {
+    let pid = if queued != heap.NO_HANDLE {
+        queued
+    } else if request {
         match heap.alloc_promise(mut vm.h) {
             Ok(x) => x,
             Error(take e) => return Err_range(mut vm, take e),
@@ -1472,6 +1490,7 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
         let _ = list.pop(mut vm.frames)
         if f.gen_handle != heap.NO_HANDLE {
             vm.h.gens[int.widen(f.gen_handle)].state = heap.GEN_COMPLETED
+            schedule_request(mut vm, f.gen_handle)
         }
         drop_unwound_callback_work(mut vm)
         // An async frame settles its own promise; its caller already holds that promise.
@@ -3029,6 +3048,7 @@ fn exec_op(
             }
             if f.async_prom != heap.NO_HANDLE && f.gen_handle != heap.NO_HANDLE {
                 vm.h.gens[int.widen(f.gen_handle)].state = heap.GEN_COMPLETED
+                schedule_request(mut vm, f.gen_handle)
                 let obj = iter_result(mut vm, final_v, true, false)?
                 resolve_promise(mut vm, f.async_prom, obj)
             } else if f.async_prom != heap.NO_HANDLE {
@@ -3061,26 +3081,21 @@ fn exec_op(
             } else {
                 operand
             }
-            // Fast path: non-promise or already-fulfilled promise!
-            if !val.is_kind(awaited, val.KIND_PROMISE) {
-                vm.regs[base + a] = awaited
-                return Ok(None)
-            }
-            let pid = val.unbox_handle(awaited)
-            let st = vm.h.promises[int.widen(pid)].state
-            if st == heap.PROM_FULFILLED {
-                vm.regs[base + a] = vm.h.promises[int.widen(pid)].result
-                return Ok(None)
-            }
-            if st == heap.PROM_REJECTED {
-                vm.h.promises[int.widen(pid)].handled = true
-                let reason = vm.h.promises[int.widen(pid)].result
-                use_rejection(mut vm, pid, reason)
-                return Error(reason)
-            }
+            // Await always suspends, including for primitives and settled
+            // promises. Admit the snapshot before queuing any thenable job.
             admit_bulk(mut vm, suspend_cost(vm, fidx))?
+            let pid = if val.is_kind(awaited, val.KIND_PROMISE) {
+                val.unbox_handle(awaited)
+            } else {
+                let id = match heap.alloc_promise(mut vm.h) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                resolve_promise(mut vm, id, awaited)
+                id
+            }
             let parents = capture_trace(vm, 1)
-            // A pending promise retains the frame's registers and asynchronous callers.
+            // The promise or resume job retains the frame's registers and asynchronous callers.
             let f = option.unwrap(list.pop(mut vm.frames))
             let mr_u: u64 = int.widen(vm.prog.protos[int.widen(f.proto_idx)].max_regs)
             let max_r: u64 = mr_u + 2u64
@@ -3122,16 +3137,22 @@ fn exec_op(
                 ),
             )
             vm.h.promises[int.widen(pid)].handled = true
-            heap.push_reaction(
-                mut vm.h,
-                pid,
-                heap.PromReaction(
-                    on_fulfill: val.UNDEFINED,
-                    on_reject: val.UNDEFINED,
-                    target_prom: heap.NO_HANDLE,
-                    resume_frame: sf_idx,
-                ),
-            )
+            let st = vm.h.promises[int.widen(pid)].state
+            if st == heap.PROM_PENDING {
+                heap.push_reaction(
+                    mut vm.h,
+                    pid,
+                    heap.PromReaction(
+                        on_fulfill: val.UNDEFINED,
+                        on_reject: val.UNDEFINED,
+                        target_prom: heap.NO_HANDLE,
+                        resume_frame: sf_idx,
+                    ),
+                )
+            } else {
+                let value = vm.h.promises[int.widen(pid)].result
+                enqueue(mut vm, MResumeAsync(pid, sf_idx, st == heap.PROM_REJECTED, value))
+            }
             if list.len(vm.frames) == target_depth {
                 return Ok(Some(val.UNDEFINED))
             }
@@ -3196,6 +3217,7 @@ fn exec_op(
             heap.gc_shade_frame(mut vm.h, suspended)
             vm.h.gens[int.widen(gid)].frame = take suspended
             if f.async_prom != heap.NO_HANDLE {
+                schedule_request(mut vm, gid)
                 let obj = iter_result(mut vm, yielded, false, false)?
                 resolve_promise(mut vm, f.async_prom, obj)
             } else {
@@ -3452,23 +3474,22 @@ fn dispatch_call(
             }
             if (bid == B_PROM_RESOLVE || bid == B_PROM_REJECT || bid == B_PROM_WITH_RESOLVERS)
                 && !native_is(vm, target, B_PROM_CTOR) {
-                let op = promise_iter(vm, bid, target, arg_or(args, 0), ret_reg)
+                let op = promise_iter(bid, target, arg_or(args, 0), ret_reg)
                 return queue_callback_op(mut vm, take op, ret_reg)
             }
             if bid >= B_PROM_ALL && bid <= B_PROM_ANY {
-                let src = arg_or(args, 0)
-                if !native_is(vm, target, B_PROM_CTOR)
-                    || vm.promise_statics != heap.NO_HANDLE
-                    || val.is_kind(src, val.KIND_GEN)
-                    || array_guest_iterator(vm, src, false)
-                    || (
-                        val.is_kind(src, val.KIND_OBJ)
-                            && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind
-                                != heap.SUB_URL_PARAMS
-                    ) {
-                    let op = promise_iter(vm, bid, target, src, ret_reg)
-                    return queue_callback_op(mut vm, take op, ret_reg)
+                let op = promise_iter(bid, target, arg_or(args, 0), ret_reg)
+                return queue_callback_op(mut vm, take op, ret_reg)
+            }
+            if bid >= B_COMB_ALL_OK && bid <= B_COMB_ANY_ERR {
+                if is_new {
+                    return Err_type(mut vm, "promise element functions are not constructors")
                 }
+                return queue_callback_op(
+                    mut vm,
+                    ResolveElement(bid, target, arg_or(args, 0)),
+                    ret_reg,
+                )
             }
             if bid >= B_NUM_TO_FIXED
                 && bid <= B_NUM_TO_LOCALE_STR
@@ -3767,6 +3788,12 @@ fn enqueue(mut vm: Vm, task: Microtask) {
 // A microtask's values and promise handles, shaded when it is queued and read as a root.
 fn shade_microtask(mut h: heap.JsHeap, task: Microtask) {
     match task {
+        MGenRequest(gid) => heap.gc_shade_handle(mut h, val.KIND_GEN, gid),
+        MThenable(pid, receiver, method) => {
+            heap.gc_shade(mut h, heap.promise_value(pid))
+            heap.gc_shade(mut h, receiver)
+            heap.gc_shade(mut h, method)
+        },
         MReact(source, _, value, handler, target) => {
             heap.gc_shade(mut h, heap.promise_value(source))
             heap.gc_shade(mut h, value)
@@ -3805,6 +3832,31 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
         // The task leaves the queue for a frame or a continuation the collector may have read.
         shade_microtask(mut vm.h, task)
         match take task {
+            MGenRequest(gid) => {
+                if let Error(exc) = run_request(mut vm, gid) {
+                    if take_deferral(mut vm) {
+                        deque.push_front(mut vm.microtasks, MGenRequest(gid))
+                        vm.h.heap_bytes += 32
+                        return Ok(())
+                    }
+                    return Error(exc)
+                }
+                if driver_busy(vm) {
+                    let _ = run_driver(mut vm)?
+                    if driver_busy(vm) {
+                        return Ok(())
+                    }
+                }
+            },
+            MThenable(pid, receiver, method) => {
+                ensure_regs(mut vm, 2)?
+                let work = executor_work(mut vm, method, receiver, pid)?
+                queue_callback_op(mut vm, Settle(take work), 1)?
+                let _ = run_driver(mut vm)?
+                if driver_busy(vm) {
+                    return Ok(())
+                }
+            },
             MReact(source, is_fulfill, value, handler, target_prom) => {
                 if resumable_handler(vm, handler) {
                     let mut args: List[u64] = list.new()

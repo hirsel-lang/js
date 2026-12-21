@@ -27,7 +27,7 @@ limits still apply. Code Mode and the compute export have no prelude input.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 24,796
+859 source-limit cases and 66 execution-limit cases. The floor is 24,809
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -274,3 +274,9 @@ Observing getters for Promise constructors, instanceof prototypes and
 array iteration raised the floor to 24,796. The original descriptor group
 reached 1,357 passes. The full run had 5,367 semantic or setup failures,
 118 source limits and 456 execution limits.
+
+Coercing RegExp lastIndex during execution, respecting read-only resets
+and retaining function name and length descriptors raised the floor to
+24,809. The original descriptor group reached 1,363 passes. The full run
+had 5,354 semantic or setup failures, 118 source limits and 456 execution
+limits. No prior pass was lost.

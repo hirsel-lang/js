@@ -262,7 +262,8 @@ pkg type JsRegex: send {
     mark: bool,
     props: u32,
     compiled: re_js.Compiled,
-    last_index: u32
+    last_index: u64,
+    fixed_index: bool
 }
 
 pkg type JsBigInt: send {
@@ -676,7 +677,7 @@ const BOUND_BYTES: u64 = 64
 
 const COLLECTION_BYTES: u64 = 72 + bytes[u32]
 
-const REGEX_BYTES: u64 = 256 + bytes[u32]
+const REGEX_BYTES: u64 = 256 + bytes[u32] + bytes[u64]
 
 const PROMISE_BYTES: u64 = 72
 
@@ -805,7 +806,8 @@ pkg fn alloc_regex(mut h: JsHeap, take compiled: re_js.Compiled) -> Result[u32, 
         mark: gc_new_mark(h),
         props: NO_HANDLE,
         compiled: take compiled,
-        last_index: 0u32,
+        last_index: val.box_i32(0),
+        fixed_index: false,
     )
     Ok(place(mut h.regexes, mut h.free_regexes, take regex))
 }
@@ -1172,6 +1174,50 @@ pkg fn obj_def_data(
     gc_shade(mut h, value)
     list.push(mut h.objs[int.widen(obj_id)].slots, value)
     Ok(true)
+}
+
+// Callable length and name predate user-defined string keys. They remain
+// implicit until a descriptor changes, even when other slots already exist.
+pkg fn materialize_function_key(
+    mut h: JsHeap,
+    id: u32,
+    key: u32,
+    value: u64,
+    preceding: Option[u32],
+) -> Result[(), String] {
+    let oid: u64 = int.widen(id)
+    let sh: u64 = int.widen(h.objs[oid].shape)
+    charge(mut h, bytes[u64] + shape_storage(list.len(h.shapes[sh].props) + 1))?
+    let mut props = clone(h.shapes[sh].props)
+    let mut index = clone(h.shapes[sh].index)
+    let slot = h.shapes[sh].slot_count
+    let mut at = 0u64
+    while at < list.len(props) && option.is_some(key_array_index(h, props[at].key)) {
+        at += 1
+    }
+    if let Some(first) = preceding {
+        if at < list.len(props) && props[at].key == first {
+            at += 1
+        }
+    }
+    insert_prop(
+        mut props,
+        mut index,
+        at,
+        ShapeProp(
+            key: key,
+            slot: slot,
+            kind: PROP_DATA,
+            enumerable: false,
+            writable: false,
+            configurable: true,
+        ),
+    )
+    let next = new_shape(mut h, take props, take index, slot + 1u32, NO_HANDLE, 0)
+    set_shape(mut h, id, next)
+    gc_shade(mut h, value)
+    list.push(mut h.objs[oid].slots, value)
+    Ok(())
 }
 
 pkg fn obj_def_accessor(
@@ -1820,8 +1866,10 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
             }
             if next_kind == val.KIND_REGEX {
                 let props = h.regexes[at].props
+                let index = h.regexes[at].last_index
                 gc_shade_obj(mut h, props)
-                used += 1
+                gc_shade(mut h, index)
+                used += 2
                 continue
             }
             if next_kind == val.KIND_MAP || next_kind == val.KIND_SET {
@@ -2171,7 +2219,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 mark: bit,
                 props: NO_HANDLE,
                 compiled: re_js.vacant(),
-                last_index: 0u32,
+                last_index: val.UNDEFINED,
+                fixed_index: false,
             )
             list.push(mut h.free_regexes, id)
             freed

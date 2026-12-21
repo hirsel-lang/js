@@ -1,5 +1,6 @@
 pkg type RegexPhase: send =
     RegexConvert
+    | RegexIndex
     | RegexCompile
     | RegexText
     | RegexSearch
@@ -317,9 +318,19 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     Ok(Continue)
 }
 
-fn regex_end(mut vm: Vm, mut work: RegexWork, rid: u64) -> Result[CallbackNext, u64] {
+fn set_regex_index(mut vm: Vm, target: u64, value: u64) -> Result[(), u64] {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    if vm.h.regexes[id].fixed_index || is_frozen(vm, target) {
+        return Err_type(mut vm, "Cannot assign to read-only RegExp lastIndex")
+    }
+    heap.gc_shade(mut vm.h, value)
+    vm.h.regexes[id].last_index = value
+    Ok(())
+}
+
+fn regex_end(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
     if work.update_index {
-        vm.h.regexes[rid].last_index = 0
+        set_regex_index(mut vm, work.regex, val.box_i32(0))?
     }
     let bid = work.bid
     if bid == B_RE_TEST {
@@ -364,11 +375,24 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
                     }
                     if direct {
                         work.input = text
-                        work.phase = RegexText
+                        // RegExpBuiltinExec coerces lastIndex even for a non-global,
+                        // non-sticky pattern. In that case the result is ignored.
+                        let rid: u64 = int.widen(val.unbox_handle(work.regex))
+                        work.convert = coerce_start(vm.h.regexes[rid].last_index, false)
+                        work.phase = RegexIndex
                     } else {
                         work.regex = text
                         work.phase = RegexCompile
                     }
+                },
+                take pending => return Ok(take pending),
+            }
+        },
+        RegexIndex => {
+            match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(value) => {
+                    work.search = to_length(mut vm, value)?
+                    work.phase = RegexText
                 },
                 take pending => return Ok(take pending),
             }
@@ -409,8 +433,10 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             let rid: u64 = int.widen(val.unbox_handle(work.regex))
             let flags = re_js.flags_of(vm.h.regexes[rid].compiled)
             work.update_index = direct && (flags.global || flags.sticky)
-            if work.update_index {
-                work.search = regex_offset(work.text, int.widen(vm.h.regexes[rid].last_index))
+            work.search = if work.update_index {
+                regex_offset(work.text, work.search)
+            } else {
+                0
             }
             work
                 .repeated = work.bid == B_STR_MATCH_ALL
@@ -427,7 +453,11 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
                 },
                 Some(Some(take data)) => {
                     if work.update_index {
-                        vm.h.regexes[rid].last_index = regex_index(work.text, data.full.end)
+                        set_regex_index(
+                            mut vm,
+                            work.regex,
+                            array_index(int.widen(regex_index(work.text, data.full.end))),
+                        )?
                     }
                     if work.bid == B_RE_TEST {
                         return Ok(Complete(val.TRUE))
@@ -443,7 +473,7 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             }
         },
         RegexCaptures => return regex_captures(mut vm, mut work),
-        RegexEnd => return regex_end(mut vm, mut work, int.widen(val.unbox_handle(work.regex))),
+        RegexEnd => return regex_end(mut vm, mut work),
     }
     Ok(Continue)
 }

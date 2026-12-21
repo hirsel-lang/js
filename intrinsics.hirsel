@@ -759,8 +759,7 @@ fn read_intrinsic(mut vm: Vm, target: u64, entry: Intrinsic) -> Result[u64, u64]
             let source = re_js.source_of(vm.h.regexes[int.widen(val.unbox_handle(target))].compiled)
             alloc_str_val(mut vm, take source)
         },
-        RegexLastIndex => Ok(val
-            .box_i32(int.truncate(vm.h.regexes[int.widen(val.unbox_handle(target))].last_index))),
+        RegexLastIndex => Ok(vm.h.regexes[int.widen(val.unbox_handle(target))].last_index),
         RegexFlag(flag) => {
             let f = re_js.flags_of(vm.h.regexes[int.widen(val.unbox_handle(target))].compiled)
             Ok(val.box_bool(

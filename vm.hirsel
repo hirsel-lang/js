@@ -861,6 +861,10 @@ fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
             return true
         }
         if flag != 0 {
+            let props = descriptor_owner(vm, target)
+            if props != heap.NO_HANDLE && !heap.obj_delete(mut vm.h, props, key) {
+                return false
+            }
             if val.is_kind(target, val.KIND_BOUND) {
                 vm.h.bounds[id].deleted = vm.h.bounds[id].deleted | flag
             } else {
@@ -1050,6 +1054,11 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
         return read_prop(mut vm, val.box_obj(val.KIND_OBJ, prototype), key)
     }
     if is_callable(target) && function_key(vm, key) != 0 && !function_owns(vm, target, key) {
+        let props = descriptor_owner(vm, target)
+        if props != heap.NO_HANDLE
+            && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key)) {
+            return read_prop(mut vm, val.box_obj(val.KIND_OBJ, props), key)
+        }
         if target != vm.h.function_value {
             let proto = vm.h.function_value
             return read_prop(mut vm, proto, key)
@@ -1169,9 +1178,7 @@ fn write_prop(
         return Err_type(mut vm, "cannot assign to a frozen object")
     }
     if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
-        let nf = to_number(mut vm, value)?
-        vm.h.regexes[int.widen(val.unbox_handle(target))].last_index = val.to_uint32(nf)
-        return Ok(())
+        return set_regex_index(mut vm, target, value)
     }
     if builtin_parent(vm, target) != heap.NO_HANDLE || native_is(vm, target, B_PROM_CTOR) {
         let mut props = builtin_props(vm, target)
@@ -1232,7 +1239,13 @@ fn write_prop(
         write_prop(mut vm, methods, key, value, destination)
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
-        if key == vm.key_length || key == vm.key_name {
+        let props = vm.h.closures[int.widen(cid)].static_obj
+        if (key == vm.key_length || key == vm.key_name)
+            && (
+                props == heap.NO_HANDLE
+                    || !option
+                        .is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key))
+            ) {
             return Err_type(mut vm, "Cannot assign to read-only function property")
         }
         if key == vm.key_prototype && value == vm.h.function_value {

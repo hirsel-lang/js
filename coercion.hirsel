@@ -325,14 +325,10 @@ fn start_keyed(op: KeyedOp, target: u64, key: u64, value: u64, scratch: u64) -> 
 }
 
 /// Whether a store to `target` converts its value with ToNumber for some key: a typed array
-/// element, an array `length`, a RegExp `lastIndex`.
+/// element or an array `length`. RegExp coerces lastIndex during execution.
 fn store_converts_value(vm: Vm, target: u64, value: u64) -> bool {
     converts_on_driver(vm, value)
-        && (
-            val.is_kind(target, val.KIND_BYTES)
-                || val.is_kind(target, val.KIND_REGEX)
-                || val.is_kind(target, val.KIND_ARR)
-        )
+        && (val.is_kind(target, val.KIND_BYTES) || val.is_kind(target, val.KIND_ARR))
 }
 
 fn keyed_converts_value(vm: Vm, work: KeyedWork, key: u32) -> bool {
@@ -341,9 +337,6 @@ fn keyed_converts_value(vm: Vm, work: KeyedWork, key: u32) -> bool {
     }
     if val.is_kind(work.target, val.KIND_ARR) {
         return key == vm.key_length
-    }
-    if val.is_kind(work.target, val.KIND_REGEX) {
-        return key == vm.key_last_index
     }
     match key_index(vm, key) {
         Some(_) => true,

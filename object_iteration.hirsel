@@ -26,13 +26,9 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     } else {
         0u64
     }
-    let shape: u64 = if array && vm.h.arrs[oid].props != heap.NO_HANDLE {
-        int.widen(vm.h.objs[int.widen(vm.h.arrs[oid].props)].shape)
-    } else if val.is_kind(target, val.KIND_CLOSURE)
-        && vm.h.closures[oid].static_obj != heap.NO_HANDLE {
-        int.widen(vm.h.objs[int.widen(vm.h.closures[oid].static_obj)].shape)
-    } else if val.is_kind(target, val.KIND_OBJ) {
-        int.widen(vm.h.objs[oid].shape)
+    let owner = descriptor_owner(vm, target)
+    let shape: u64 = if owner != heap.NO_HANDLE {
+        int.widen(vm.h.objs[int.widen(owner)].shape)
     } else {
         0
     }
@@ -110,7 +106,7 @@ pkg fn object_step(
         return push_object_item(mut vm, mut work, value)
     }
     let initial = vm.h.shapes[work.shape].props[at - work.elements]
-    if !initial.enumerable || heap.key_is_sym(initial.key) {
+    if heap.key_is_sym(initial.key) {
         return Ok(Continue)
     }
     let internal = {
@@ -121,13 +117,7 @@ pkg fn object_step(
     if internal {
         return Ok(Continue)
     }
-    let owner = if val.is_kind(target, val.KIND_ARR) {
-        int.widen(vm.h.arrs[oid].props)
-    } else if val.is_kind(target, val.KIND_CLOSURE) {
-        int.widen(vm.h.closures[oid].static_obj)
-    } else {
-        oid
-    }
+    let owner: u64 = int.widen(descriptor_owner(vm, target))
     let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, initial.key) else {
         return Ok(Continue)
     }
@@ -346,6 +336,11 @@ fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
                 && vm.h.arrs[int.widen(val.unbox_handle(target))].fixed_length
         )
             && !string
+            && !(
+                val.is_kind(target, val.KIND_REGEX)
+                    && key == vm.key_last_index
+                    && vm.h.regexes[int.widen(val.unbox_handle(target))].fixed_index
+            )
             && (
                 !is_callable(target)
                     || (
@@ -385,6 +380,21 @@ fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
     let frozen = is_frozen(vm, w.object)
     let data = w.fields[2] != val.HOLE || w.fields[3] != val.HOLE
     let accessor = w.fields[4] != val.HOLE || w.fields[5] != val.HOLE
+    if is_callable(w.object)
+        && function_owns(vm, w.object, w.key)
+        && !option.is_some(heap.shape_lookup(vm.h, vm.h.objs[owner].shape, w.key)) {
+        let value = get_data_prop_by_key(mut vm, w.object, w.key)?
+        let preceding = if w.key == vm.key_name && function_owns(vm, w.object, vm.key_length) {
+            Some(vm.key_length)
+        } else {
+            None
+        }
+        if let Error(
+            take e,
+        ) = heap.materialize_function_key(mut vm.h, oid, w.key, value, preceding) {
+            return Err_range(mut vm, take e)
+        }
+    }
     let Some(old) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, w.key) else {
         if frozen {
             return Err_type(mut vm, "Cannot define a property on a frozen object")
@@ -487,6 +497,26 @@ fn finish_definition(w: CreateWork) -> CallbackNext {
 // Use the ordinary resumable resize path, including descending deletion
 // when a non-configurable index blocks a length reduction.
 fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64] {
+    if val.is_kind(w.object, val.KIND_REGEX) && w.key == vm.key_last_index {
+        let id: u64 = int.widen(val.unbox_handle(w.object))
+        let before = vm.h.regexes[id].last_index
+        let value = descriptor_field(w.fields[2], before)
+        let fixed = vm.h.regexes[id].fixed_index || is_frozen(vm, w.object)
+        if descriptor_flag(vm, w.fields[1], false)
+            || descriptor_flag(vm, w.fields[0], false)
+            || w.fields[4] != val.HOLE
+            || w.fields[5] != val.HOLE
+            || (
+                fixed && (!same_value(vm, value, before) || descriptor_flag(vm, w.fields[3], false))
+            ) {
+            return Err_type(mut vm, "Cannot redefine RegExp lastIndex")
+        }
+        if !fixed {
+            set_regex_index(mut vm, w.object, value)?
+            vm.h.regexes[id].fixed_index = !descriptor_flag(vm, w.fields[3], true)
+        }
+        return Ok(finish_definition(w))
+    }
     if val.is_kind(w.object, val.KIND_ARR) {
         let id: u64 = int.widen(val.unbox_handle(w.object))
         let before = list.len(vm.h.arrs[id].elems)

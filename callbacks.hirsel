@@ -185,17 +185,21 @@ fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Resul
     ))
 }
 
+fn to_length(mut vm: Vm, value: u64) -> Result[u64, u64] {
+    let n = to_number(mut vm, value)?
+    if !float.gt(n, 0.0) {
+        return Ok(0)
+    }
+    if float.ge(n, 9007199254740991.0) {
+        return Ok(9007199254740991)
+    }
+    Ok(result.unwrap(float.to_int(float.trunc(n))))
+}
+
 // LengthOfArrayLike is evaluated once, before IsCallable. Each subsequent
 // HasProperty/Get sees mutations made by previous getters and callbacks.
 fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackNext, u64] {
-    let n = to_number(mut vm, value)?
-    if float.gt(n, 0.0) {
-        work.size = if float.ge(n, 9007199254740991.0) {
-            9007199254740991
-        } else {
-            result.unwrap(float.to_int(float.trunc(n)))
-        }
-    }
+    work.size = to_length(mut vm, value)?
     if copies_array(work.bid) || work.bid == B_ARR_SPLICE {
         if work.bid == B_ARR_WITH || work.bid == B_ARR_TO_SPLICED || work.bid == B_ARR_SPLICE {
             work.convert = coerce_start(work.callback, false)

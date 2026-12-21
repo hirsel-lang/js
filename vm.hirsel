@@ -139,7 +139,10 @@ pkg fn make_error_obj(mut vm: Vm, kind: String, msg: String) -> u64 {
 }
 
 fn allocate_error(mut state: heap.JsHeap, kind: String, message: String) -> Result[u64, String] {
-    let proto = state.proto_error
+    let proto = match map.get(state.error_prototypes, kind) {
+        Some(id) => id,
+        None => state.proto_error,
+    }
     let id = heap.alloc_obj(mut state, proto)?
     state.objs[int.widen(id)].sub_kind = heap.SUB_ERROR
     let k_name = heap.intern_str(mut state, "name")?
@@ -2896,32 +2899,19 @@ fn check_instanceof(vm: Vm, lhs: u64, rhs: u64) -> bool {
             return val.is_kind(lhs, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(lhs))].sub_kind == heap.SUB_URL_PARAMS
         }
-        if n.name == "Error"
-            || n.name == "TypeError"
-            || n.name == "RangeError"
-            || n.name == "SyntaxError"
-            || n.name == "ReferenceError"
-            || n.name == "ToolError" {
+        if let Some(target_proto) = map.get(vm.h.error_prototypes, n.name) {
             if !val.is_kind(lhs, val.KIND_OBJ) {
                 return false
             }
-            if vm.h.objs[int.widen(val.unbox_handle(lhs))].sub_kind != heap.SUB_ERROR {
-                return false
-            }
-            if n.name == "Error" {
-                return true
-            }
-            if let Some(kn) = map.get(vm.h.strs.intern, string.into_bytes(string.from("name"))) {
-                if let Some(
-                    (o, sp),
-                ) = heap.obj_find(vm.h, val.unbox_handle(lhs), heap.key_from_str(kn)) {
-                    let nv = vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]
-                    if val.is_str(nv) {
-                        return str_js.to_utf8_string(vm.h.strs, val.unbox_str(nv)) == n.name
-                    }
+            let mut cur = vm.h.objs[int.widen(val.unbox_handle(lhs))].proto
+            let mut hops = 0u32
+            while cur != heap.NO_HANDLE && hops < 64u32 {
+                if cur == target_proto {
+                    return true
                 }
+                cur = vm.h.objs[int.widen(cur)].proto
+                hops += 1u32
             }
-            return false
         }
     }
     false

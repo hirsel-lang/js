@@ -371,10 +371,24 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         string.from("toPrimitive"),
         Fixed(val.box_obj(val.KIND_SYMBOL, heap.SYM_TO_PRIMITIVE)),
     )?
-    let error_proto = Fixed(val.box_obj(val.KIND_OBJ, vm.h.proto_error))
-    for name in ["Error", "TypeError", "RangeError"] {
-        let class = ctor_class(vm, string.from(name))?
-        def_intrinsic(mut vm, class, string.from("prototype"), error_proto)?
+    // Each native error has its own prototype. Keep the constructor there so
+    // exceptions retain their identity even after a guest replaces a global.
+    for name in ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError"] {
+        let class = ctor_class(vm, name)?
+        let parent = vm.h.proto_error
+        let proto = if name == "Error" {
+            parent
+        } else {
+            heap.alloc_obj(mut vm.h, parent)?
+        }
+        let sid = heap.intern_str(mut vm.h, name)?
+        let ctor = option.unwrap(global_get(vm, sid))
+        def_obj_prop(mut vm, proto, "constructor", ctor)?
+        def_obj_prop(mut vm, proto, "name", val.box_str(sid))?
+        let empty = heap.intern_str(mut vm.h, "")?
+        def_obj_prop(mut vm, proto, "message", val.box_str(empty))?
+        def_intrinsic(mut vm, class, "prototype", Fixed(val.box_obj(val.KIND_OBJ, proto)))?
+        map.insert(mut vm.h.error_prototypes, string.from(name), proto)
     }
     vm.key_length = heap.key_from_str(heap.intern_str(mut vm.h, "length")?)
     vm.key_prototype = heap.key_from_str(heap.intern_str(mut vm.h, "prototype")?)

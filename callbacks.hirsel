@@ -10,6 +10,13 @@ type ArrayPhase: send =
     | CopyDelete
     | CopyRead
     | CopyReply
+    | SpliceRead
+    | SpliceSave
+    | SpliceMove
+    | SpliceWrite
+    | SpliceTrim
+    | SpliceInsert
+    | SpliceResult
     | MoveIndex
     | MoveReply
     | WriteIndex
@@ -25,6 +32,7 @@ type ArrayPhase: send =
 pkg type ArrayWork: send {
     insert: List[u64],
     skip: u64,
+    cursor: u64,
     argc: u64,
     bid: u32,
     recv: u64,
@@ -141,6 +149,7 @@ fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Resul
     Ok(ArrayWork(
         insert: list.new(),
         skip: 0,
+        cursor: 0,
         argc: list.len(args),
         bid: bid,
         recv: receiver,
@@ -175,8 +184,8 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
             result.unwrap(float.to_int(float.trunc(n)))
         }
     }
-    if copies_array(work.bid) {
-        if work.bid == B_ARR_WITH || work.bid == B_ARR_TO_SPLICED {
+    if copies_array(work.bid) || work.bid == B_ARR_SPLICE {
+        if work.bid == B_ARR_WITH || work.bid == B_ARR_TO_SPLICED || work.bid == B_ARR_SPLICE {
             work.convert = coerce_start(work.callback, false)
             work.phase = CopyStart
             return Ok(Continue)
@@ -331,6 +340,13 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             return Ok(Continue)
         },
         CopyStart | CopyDelete | CopyRead | CopyReply => return copy_step(mut vm, mut work, reply),
+        SpliceRead
+            | SpliceSave
+            | SpliceMove
+            | SpliceWrite
+            | SpliceTrim
+            | SpliceInsert
+            | SpliceResult => return splice_step(mut vm, mut work, reply),
         MoveIndex
             | MoveReply
             | WriteIndex

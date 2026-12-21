@@ -406,6 +406,16 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
                 w.skip = w.size - w.index
             }
         }
+        if w.bid == B_ARR_SPLICE {
+            if w.size - w.skip + list.len(w.insert) > 9007199254740991 {
+                return Err_type(mut vm, "too many array elements")
+            }
+            if w.skip > 4294967295 {
+                return Err_range(mut vm, "invalid array length")
+            }
+            w.phase = SpliceRead
+            return Ok(Continue)
+        }
         return start_copy(mut vm, mut w)
     }
     let i = list.len(w.out)
@@ -450,5 +460,117 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
     charge_out(mut vm, mut w, 1)?
     list.push(mut w.out, value)
     w.phase = CopyRead
+    Ok(Continue)
+}
+
+// Splice copies holes into the removed array, then shifts the suffix
+// towards the cut when shrinking and backwards when growing.
+fn splice_read(
+    mut vm: Vm,
+    mut w: ArrayWork,
+    index: u64,
+    next: ArrayPhase,
+) -> Result[CallbackNext, u64] {
+    let key = intern_or_throw(mut vm, "\(index)")?
+    w.phase = next
+    if val.is_kind(w.recv, val.KIND_OBJ)
+        && option.is_none(heap.obj_find(vm.h, val.unbox_handle(w.recv), key))
+        && !inherited_array_key(vm, val.unbox_handle(w.recv), key)
+        && !has_own_key(vm, w.recv, key) {
+        w.current = val.HOLE
+        return Ok(Continue)
+    }
+    match read_prop(mut vm, w.recv, key)? {
+        Getter(g) => Ok(Invoke(g, w.recv, list.new())),
+        Value(v) => {
+            w.current = v
+            Ok(Continue)
+        },
+    }
+}
+
+fn splice_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    let added = list.len(w.insert)
+    let size = w.size - w.skip + added
+    let value = match reply {
+        Some(v) => v,
+        None => w.current
+    }
+    match w.phase {
+        SpliceRead => {
+            if list.len(w.out) < w.skip {
+                return splice_read(mut vm, mut w, w.index + list.len(w.out), SpliceSave)
+            }
+            w.phase = SpliceMove
+        },
+        SpliceSave => {
+            charge_out(mut vm, mut w, 1)?
+            list.push(mut w.out, value)
+            w.phase = SpliceRead
+        },
+        SpliceMove => {
+            if added != w.skip && w.cursor < w.size - w.index - w.skip {
+                let src = if added < w.skip {
+                    w.index + w.skip + w.cursor
+                } else {
+                    w.size - 1 - w.cursor
+                }
+                return splice_read(mut vm, mut w, src, SpliceWrite)
+            }
+            w.cursor = w.size
+            w.phase = SpliceTrim
+        },
+        SpliceWrite => {
+            let dst = if added < w.skip {
+                w.index + added + w.cursor
+            } else {
+                size - 1 - w.cursor
+            }
+            let key = intern_or_throw(mut vm, "\(dst)")?
+            w.cursor += 1
+            w.phase = SpliceMove
+            if value != val.HOLE {
+                return generic_set(mut vm, w.recv, key, value)
+            }
+            if !delete_property(mut vm, w.recv, key) {
+                return Err_type(mut vm, "cannot move hole")
+            }
+        },
+        SpliceTrim => {
+            if w.cursor > size {
+                w.cursor -= 1
+                let key = intern_or_throw(mut vm, "\(w.cursor)")?
+                if !delete_property(mut vm, w.recv, key) {
+                    return Err_type(mut vm, "cannot trim property")
+                }
+            } else {
+                w.cursor = 0
+                w.phase = SpliceInsert
+            }
+        },
+        SpliceInsert => {
+            if w.cursor < added {
+                let at = w.index + w.cursor
+                let key = intern_or_throw(mut vm, "\(at)")?
+                let item = w.insert[w.cursor]
+                w.cursor += 1
+                return generic_set(mut vm, w.recv, key, item)
+            }
+            w.phase = SpliceResult
+            return generic_set(mut vm, w.recv, vm.key_length, array_index(size))
+        },
+        SpliceResult => {
+            let removed = replace(mut w.out, list.new())
+            let moved = list.len(removed) * bytes[u64]
+            vm.h.heap_bytes -= moved
+            w.reserved -= moved
+            let aid = match heap.alloc_arr(mut vm.h, take removed) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            return Ok(Complete(val.box_obj(val.KIND_ARR, aid)))
+        },
+        _ => fail("invalid splice phase"),
+    }
     Ok(Continue)
 }

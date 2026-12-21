@@ -3553,10 +3553,11 @@ fn dispatch_call(
                     || bid == B_ARR_SLICE
                     || generic_resize(bid)
                     || copies_array(bid)
+                    || bid == B_ARR_SPLICE
             )
                 && !val.is_kind(target, val.KIND_ARR) {
                 let mut work = start_array_work(mut vm, bid, target, args)?
-                if bid == B_ARR_TO_SPLICED && list.len(args) > 2 {
+                if (bid == B_ARR_TO_SPLICED || bid == B_ARR_SPLICE) && list.len(args) > 2 {
                     charge_out(mut vm, mut work, list.len(args) - 2)?
                     work.insert = clone(list.slice(args, 2, list.len(args)))
                 }

@@ -633,7 +633,7 @@ pkg fn start_callback_work(
     if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
         return Error(val.UNDEFINED)
     }
-    match prepare_callback_op(mut vm, bid, recv, args) {
+    match prepare_callback_op(mut vm, bid, recv, args, destination) {
         Ok(
             take op,
         ) => Ok(CallbackWork(
@@ -656,6 +656,7 @@ fn prepare_callback_op(
     bid: u32,
     recv: u64,
     args: List[u64],
+    destination: u64,
 ) -> Result[CallbackOp, u64] {
     if bid == B_STRUCTURED_CLONE {
         return Ok(Clone(start_clone_work(args)))
@@ -774,7 +775,7 @@ fn prepare_callback_op(
         return Ok(Revive(start_revive_work(args)))
     }
     if bid == B_ARR_FROM {
-        return Ok(From(start_from_work(mut vm, args)?))
+        return Ok(From(start_from_work(mut vm, args, destination)?))
     }
     if uses_array_edit(bid) {
         if bid == B_ARR_CONCAT && !iter_object(recv) {
@@ -1003,6 +1004,10 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         From(w) => {
             heap.root(mut roots, w.receiver)
+            heap.root(mut roots, w.iter.receiver)
+            heap.root(mut roots, w.iter.record)
+            heap.root(mut roots, w.iter.result)
+            heap.root(mut roots, w.reason)
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.this_arg)
             heap.root(mut roots, w.convert.value)

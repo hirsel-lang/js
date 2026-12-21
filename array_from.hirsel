@@ -1,5 +1,10 @@
 pkg type FromPhase: send =
-    FromLength
+    FromFactory
+    | FromMethod
+    | FromOpen
+    | FromStep
+    | FromClose
+    | FromLength
     | FromLengthValue
     | FromLengthCoerce
     | FromRead
@@ -10,6 +15,10 @@ pkg type FromPhase: send =
 
 pkg type FromWork: send {
     receiver: u64,
+    iter: IterWork,
+    guest: bool,
+    threw: bool,
+    reason: u64,
     callback: u64,
     this_arg: u64,
     phase: FromPhase,
@@ -20,7 +29,7 @@ pkg type FromWork: send {
     reserved: u64
 }
 
-pkg fn start_from_work(mut vm: Vm, args: List[u64]) -> Result[FromWork, u64] {
+pkg fn start_from_work(mut vm: Vm, args: List[u64], destination: u64) -> Result[FromWork, u64] {
     let receiver = arg_or(args, 0)
     let callback = arg_or(args, 1)
     if callback != val.UNDEFINED && !is_callable(callback) {
@@ -30,15 +39,22 @@ pkg fn start_from_work(mut vm: Vm, args: List[u64]) -> Result[FromWork, u64] {
         return Err_type(mut vm, string.from("Array.from requires a source"))
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
-    let needs_length = val.is_kind(receiver, val.KIND_OBJ)
-        && !public_iterator(vm, receiver)
-        && vm.h.objs[oid].sub_kind != heap.SUB_URL_PARAMS
+    let check_method = array_guest_iterator(vm, receiver, false)
+        || (
+            val.is_kind(receiver, val.KIND_OBJ)
+                && !public_iterator(vm, receiver)
+                && vm.h.objs[oid].sub_kind != heap.SUB_URL_PARAMS
+        )
     Ok(FromWork(
         receiver: receiver,
+        iter: iterator_work(CallFactory, receiver, destination, false),
+        guest: false,
+        threw: false,
+        reason: val.UNDEFINED,
         callback: callback,
         this_arg: arg_or(args, 2),
-        phase: if needs_length {
-            FromLength
+        phase: if check_method {
+            FromFactory
         } else {
             FromRead
         },
@@ -140,7 +156,65 @@ fn from_string_char(mut vm: Vm, mut work: FromWork, at: u64) -> Result[CallbackN
 
 pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
     let receiver = work.receiver
+    if work.threw {
+        work.threw = false
+        if let FromClose = work.phase {
+            return Error(work.reason)
+        }
+        work.reason = option.unwrap(reply)
+        work.iter.phase = ReadReturn
+        work.phase = FromClose
+        return Ok(Continue)
+    }
     match work.phase {
+        FromFactory => {
+            work.phase = FromMethod
+            match read_prop(mut vm, receiver, heap.key_from_sym(heap.SYM_ITERATOR))? {
+                Getter(g) => return Ok(Invoke(g, receiver, list.new())),
+                Value(v) => {
+                    work.iter.result = v
+                },
+            }
+            return Ok(Continue)
+        },
+        FromMethod => {
+            if let Some(method) = reply {
+                work.iter.result = method
+            }
+            if nullish(work.iter.result) {
+                work.phase = FromLength
+            } else {
+                if !is_callable(work.iter.result) {
+                    return Err_type(mut vm, "iterator method is not callable")
+                }
+                work.phase = FromOpen
+            }
+            return Ok(Continue)
+        },
+        FromOpen | FromStep => {
+            let value = match guest_iter_step(mut vm, mut work.iter, reply)? {
+                Complete(v) => v,
+                take pending => return Ok(take pending),
+            }
+            work.iter.phase = StepNext
+            if let FromOpen = work.phase {
+                work.iter.record = value
+                work.guest = true
+                work.phase = FromStep
+                return Ok(Continue)
+            }
+            if vm.h.objs[int.widen(val.unbox_handle(work.iter.record))].aux_i64 == 1 {
+                return from_finish(mut vm, mut work)
+            }
+            return from_map(mut vm, mut work, value)
+        },
+        FromClose => {
+            // A mapper throw takes precedence over an abrupt IteratorClose.
+            return match guest_iter_step(mut vm, mut work.iter, reply) {
+                Error(_) | Ok(Complete(_)) => Error(work.reason),
+                Ok(take pending) => Ok(take pending),
+            }
+        },
         FromLength => {
             let key = intern_or_throw(mut vm, string.from("length"))?
             return match read_prop(mut vm, receiver, key)? {
@@ -180,6 +254,10 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
             return from_map(mut vm, mut work, option.unwrap(reply))
         },
         FromRead => (),
+    }
+    if work.guest {
+        work.phase = FromStep
+        return Ok(Continue)
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
     let at = work.source_index

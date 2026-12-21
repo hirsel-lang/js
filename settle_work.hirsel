@@ -209,6 +209,15 @@ pkg fn catch_in_work(mut vm: Vm, exc: u64) -> bool {
 /// Records that the awaited call threw, for continuations that settle on failure.
 pkg fn mark_threw(mut op: CallbackOp) -> bool {
     match op {
+        From(mut w) => {
+            if w.guest {
+                if let FromMapped | FromClose = w.phase {
+                    w.threw = true
+                    return true
+                }
+            }
+            false
+        },
         PromiseIter(mut w) => {
             w.threw = true
             true
@@ -223,6 +232,11 @@ pkg fn mark_threw(mut op: CallbackOp) -> bool {
 
 fn catches(op: CallbackOp) -> bool {
     match op {
+        From(w) => w.guest
+            && match w.phase {
+                FromMapped | FromClose => true,
+                _ => false,
+            },
         Settle(_) | PromiseIter(_) => true,
         _ => false,
     }

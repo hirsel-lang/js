@@ -679,12 +679,22 @@ fn law_depth_and_gc() -> Result[(), ()] {
     if kept.value_json != Some(clone(b"32050890")) || kept.usage.peak_bytes > limits.charged_bytes {
         fail("closures, bound functions and strings were not freed")
     }
-    let recurse = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
+    let recurse = js.evaluate(
+        string.from("function f(n) { return 1 + f(n+1); } return f(0)"),
+        limits,
+    )
     let Some(error) = view recurse.error else {
         fail("recursion exceeded the frame budget")
     }
     if error.limit != Some(Depth) {
         fail("expected frame limit")
+    }
+    let tail = js.evaluate(string.from("function f(n) { return f(n+1); } return f(0)"), limits)
+    let Some(tail_error) = view tail.error else {
+        fail("tail recursion exceeded the step budget")
+    }
+    if tail_error.limit != Some(Steps) {
+        fail("tail recursion must reuse its frame and exhaust steps")
     }
     let mut deep = string.from("return ")
     for _ in 0u64 .. 120u64 {

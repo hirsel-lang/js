@@ -123,6 +123,7 @@ pkg type ExprKind: send =
     | EArray(List[ArrElem])
     | EObject(List[ObjProp])
     | ETemplate(List[Bytes], List[u32]) // quasis (len = exprs + 1), exprs
+    | ETemplateObject(List[Option[Bytes]], List[Bytes]) // cooked and raw segments of a tagged site
     | EFn(u32) // index into Ast.fns
     | EClass(u32) // index into Ast.classes
     | EUnary(UnOp, u32)

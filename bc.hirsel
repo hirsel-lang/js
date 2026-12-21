@@ -112,6 +112,8 @@ pkg const OP_NEW_ARR: u32 = 48u32 // ABC:  r[a] = array(r[b..b+c])
 
 pkg const OP_ARR_PUSH: u32 = 49u32 // ABC:  push r[b] into arr r[a]
 
+pkg const OP_GET_TEMPLATE: u32 = 50u32 // ABC: r[a] = cached template at site r[b] or undefined
+
 pkg const OP_OBJ_SPREAD: u32 = 51u32 // ABC:  copy own enumerable props r[b] -> r[a]
 
 pkg const OP_DEF_GETTER: u32 = 52u32 // ABC:  define getter on r[a] key=r[b] fn=r[c]
@@ -208,6 +210,8 @@ pkg const OP_BEGIN_DERIVED: u32 = 96u32
 pkg const OP_NEW_PRIVATE: u32 = 97u32 // ABx: fresh private key for this class evaluation.
 
 pkg const OP_SUPER_INDEX: u32 = 98u32 // ABC: computed super read using the key in r[b].
+
+pkg const OP_STORE_TEMPLATE: u32 = 99u32 // ABC: freeze cooked r[a] and raw r[c], cache at r[b]
 
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)

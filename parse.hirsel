@@ -2018,6 +2018,7 @@ fn parse_lhs_no_call(mut p: Parser) -> Result[u32, val.Diagnostic] {
 
 fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
+    let mut optional = false
     let mut e = if cur_kind(p) == KwNew {
         let _ = advance(mut p)
         let callee = parse_lhs(mut p, false)?
@@ -2062,6 +2063,7 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
                 }
             },
             QuestionDot => {
+                optional = true
                 let _ = advance(mut p)
                 if cur_kind(p) == LBracket {
                     let _ = advance(mut p)
@@ -2096,6 +2098,16 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
                 let _ = expect(mut p, RBracket, string.from("expected ']'"))?
                 e = add_expr(mut p, EIndex(e, idx, false), sp)
             },
+            TplNoSub(_) | TplHead(_) => {
+                if optional {
+                    return Error(err_here(
+                        p,
+                        string.from("optional chain cannot be a template tag"),
+                    ))
+                }
+                let args = parse_tag_args(mut p)?
+                e = add_expr(mut p, ECall(e, take args, false), sp)
+            },
             LParen if allow_call => {
                 let args = parse_call_args(mut p)?
                 e = add_expr(mut p, ECall(e, take args, false), sp)
@@ -2124,6 +2136,62 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
         }
     }
     Ok(e)
+}
+
+fn raw_segment(src: Bytes, span: val.Span, last: bool) -> Bytes {
+    let mut i: u64 = int.widen(span.start)
+    i += 1
+    let end: u64 = int.widen(span.end)
+    let stop = end -
+        if last {
+            1u64
+        } else {
+            2u64
+        }
+    let mut out: Bytes = list.new()
+    while i < stop {
+        let b = src[i]
+        i += 1
+        if b == b'\r' {
+            list.push(mut out, b'\n')
+            if i < stop && src[i] == b'\n' {
+                i += 1
+            }
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    take out
+}
+
+fn parse_tag_args(mut p: Parser) -> Result[List[ast.CallArg], val.Diagnostic] {
+    let site = cur_span(p)
+    let mut cooked: List[Option[Bytes]] = list.new()
+    let mut raw: List[Bytes] = list.new()
+    let mut args: List[ast.CallArg] = list.new()
+    list.push(mut args, ArgExpr(0))
+    loop {
+        let segment = cur_span(p)
+        let last = match cur_kind(p) {
+            TplNoSub(value) | TplTail(value) => {
+                list.push(mut cooked, clone(value))
+                true
+            },
+            TplHead(value) | TplMid(value) => {
+                list.push(mut cooked, clone(value))
+                false
+            },
+            _ => return Error(err_here(p, string.from("unterminated template expression"))),
+        }
+        list.push(mut raw, raw_segment(p.src, segment, last))
+        let _ = advance(mut p)
+        if last {
+            break
+        }
+        list.push(mut args, ArgExpr(parse_expr(mut p)?))
+    }
+    args[0] = ArgExpr(add_expr(mut p, ETemplateObject(take cooked, take raw), site))
+    Ok(take args)
 }
 
 fn parse_call_args(mut p: Parser) -> Result[List[ast.CallArg], val.Diagnostic] {
@@ -2182,13 +2250,13 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let _ = advance(mut p);
             Ok(add_expr(mut p, ERegex(clone(pat), clone(fl)), sp))
         },
-        TplNoSub(bs) => {
+        TplNoSub(Some(bs)) => {
             let _ = advance(mut p)
             let mut qs: List[Bytes] = list.new()
             list.push(mut qs, clone(bs))
             Ok(add_expr(mut p, ETemplate(take qs, list.new()), sp))
         },
-        TplHead(bs) => {
+        TplHead(Some(bs)) => {
             let _ = advance(mut p)
             let mut qs: List[Bytes] = list.new()
             let mut es: List[u32] = list.new()
@@ -2196,11 +2264,11 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             loop {
                 list.push(mut es, parse_expr(mut p)?)
                 match cur_kind(p) {
-                    TplMid(mbs) => {
+                    TplMid(Some(mbs)) => {
                         let _ = advance(mut p);
                         list.push(mut qs, clone(mbs))
                     },
-                    TplTail(tbs) => {
+                    TplTail(Some(tbs)) => {
                         let _ = advance(mut p);
                         list.push(mut qs, clone(tbs));
                         break

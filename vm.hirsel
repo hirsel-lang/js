@@ -2589,6 +2589,42 @@ fn exec_op(
             list.push(mut vm.h.arrs[aid].elems, elem)
             Ok(None)
         },
+        50u32 => {
+            let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            if vm.h.template_cache == heap.NO_HANDLE {
+                let cache = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                heap.gc_shade_obj(mut vm.h, cache)
+                vm.h.template_cache = cache
+            }
+            vm.regs[base + a] = match heap.obj_find(vm.h, vm.h.template_cache, key) {
+                Some((owner, prop)) => vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)],
+                None => val.UNDEFINED,
+            }
+            Ok(None)
+        },
+        99u32 => {
+            let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            let cooked = vm.regs[base + a]
+            let raw = vm.regs[base + bc.dec_c(ins)]
+            let _ = freeze_value(mut vm, raw)?
+            let props = array_props(mut vm, cooked)?
+            let name = intern_or_throw(mut vm, "raw")?
+            if let Error(
+                take e,
+            ) = heap.obj_def_data(mut vm.h, props, name, raw, false, false, false) {
+                return Err_range(mut vm, take e)
+            }
+            let _ = freeze_value(mut vm, cooked)?
+            if let Error(
+                take e,
+            ) = heap.obj_set_data(mut vm.h, vm.h.template_cache, key, cooked, false) {
+                return Err_range(mut vm, take e)
+            }
+            Ok(None)
+        },
         51u32 => {
             let target = vm.regs[base + a]
             let src = vm.regs[base + bc.dec_b(ins)]
@@ -4367,6 +4403,90 @@ fn define_accessor(
     Ok(())
 }
 
+// Cells and nested functions are strict. A call in return position emits a
+// result move followed by a return, possibly through forward conditional
+// joins. Never discard an active handler, constructor or resumable frame.
+fn tail_position(mut vm: Vm, a: u64) -> Result[bool, u64] {
+    let i = list.len(vm.frames) - 1
+    let p: u64 = int.widen(vm.frames[i].proto_idx)
+    if vm.frames[i].is_ctor || vm.prog.protos[p].is_async || vm.prog.protos[p].is_generator {
+        return Ok(false)
+    }
+    let pc = vm.frames[i].pc
+    let end = list.len(vm.prog.protos[p].code)
+    if pc + 1 >= end {
+        return Ok(false)
+    }
+    let mov = vm.prog.protos[p].code[pc]
+    if bc.dec_op(mov) != bc.OP_MOV || bc.dec_b(mov) != a {
+        return Ok(false)
+    }
+    let mut next = pc + 1
+    while next < end {
+        let ins = vm.prog.protos[p].code[next]
+        if bc.dec_op(ins) == bc.OP_RET && bc.dec_a(ins) == bc.dec_a(mov) && bc.dec_b(ins) == 0 {
+            admit_bulk(mut vm, list.len(vm.prog.protos[p].handlers))?
+            for h in vm.prog.protos[p].handlers {
+                if pc - 1 >= int.widen(h.try_start) && pc - 1 < int.widen(h.try_end) {
+                    return Ok(false)
+                }
+            }
+            return Ok(true)
+        }
+        if bc.dec_op(ins) != bc.OP_JMP || bc.dec_sbx(ins) < 0 {
+            break
+        }
+        take_work(mut vm, 1)?
+        let jump: u32 = int.truncate(bc.dec_sbx(ins))
+        next += 1 + int.widen(jump)
+    }
+    Ok(false)
+}
+
+fn call_from_frame(
+    mut vm: Vm,
+    fn_v: u64,
+    this_v: u64,
+    take args: List[u64],
+    is_new: bool,
+    base: u64,
+    a: u64,
+) -> Result[(), u64] {
+    if !is_new && val.is_kind(fn_v, val.KIND_CLOSURE) && tail_position(mut vm, a)? {
+        let cid = val.unbox_handle(fn_v)
+        let proto = vm.h.closures[int.widen(cid)].proto_idx
+        let p: u64 = int.widen(proto)
+        if !vm.prog.protos[p].is_async && !vm.prog.protos[p].is_generator {
+            let size: u64 = int.widen(vm.prog.protos[p].max_regs)
+            let params: u64 = int.widen(vm.prog.protos[p].param_count)
+            admit_bulk(mut vm, size + list.len(vm.open_upvals))?
+            ensure_regs(mut vm, base + size + 16)?
+            close_upvals_from(mut vm, base)
+            let mut j = 0u64
+            while j < size {
+                vm.regs[base + j] = if j < params && j < list.len(args) {
+                    args[j]
+                } else {
+                    val.UNDEFINED
+                }
+                j += 1
+            }
+            let i = list.len(vm.frames) - 1
+            vm.frames[i].this_val = if vm.prog.protos[p].is_arrow {
+                vm.h.closures[int.widen(cid)].bound_this
+            } else {
+                this_v
+            }
+            vm.frames[i].closure = cid
+            vm.frames[i].proto_idx = proto
+            vm.frames[i].pc = 0
+            vm.frames[i].args = take args
+            return Ok(())
+        }
+    }
+    dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)
+}
+
 fn exec_call_op(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Option[u64], u64] {
     let fn_v = vm.regs[base + a]
     let argc = bc.dec_b(ins)
@@ -4388,7 +4508,7 @@ fn exec_call_op(mut vm: Vm, op: u32, base: u64, a: u64, ins: u32) -> Result[Opti
         list.push(mut args, vm.regs[arg_start + i])
         i += 1u64
     }
-    dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)?
+    call_from_frame(mut vm, fn_v, this_v, take args, is_new, base, a)?
     Ok(None)
 }
 
@@ -4412,6 +4532,6 @@ fn exec_call_spread_op(
         return Ok(None)
     }
     let args = collect_iterable(mut vm, arr_v)?
-    dispatch_call(mut vm, fn_v, this_v, take args, is_new, base + a)?
+    call_from_frame(mut vm, fn_v, this_v, take args, is_new, base, a)?
     Ok(None)
 }

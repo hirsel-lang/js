@@ -7,10 +7,10 @@ pkg type TokKind: key + send =
     | Num(String)
     | BigIntLit(String)
     | Str(Bytes)
-    | TplNoSub(Bytes)
-    | TplHead(Bytes)
-    | TplMid(Bytes)
-    | TplTail(Bytes)
+    | TplNoSub(Option[Bytes])
+    | TplHead(Option[Bytes])
+    | TplMid(Option[Bytes])
+    | TplTail(Option[Bytes])
     | Regex(String, String)
     | Ident(String)
     | EscapedReserved(String)
@@ -806,6 +806,9 @@ fn read_string(mut lx: Lexer, quote: u8) -> Result[Bytes, val.Diagnostic] {
 }
 
 fn read_template(mut lx: Lexer, is_head: bool) -> Result[TokKind, val.Diagnostic] {
+    // Only the parser knows whether the template is tagged. An invalid
+    // escape leaves this segment uncooked but does not hide its delimiters.
+    let mut valid = true
     let start = lx.pos
     lx.pos += 1u64 // skip '`' or '}'
     let n = list.len(lx.src)
@@ -816,9 +819,21 @@ fn read_template(mut lx: Lexer, is_head: bool) -> Result[TokKind, val.Diagnostic
             lx.pos += 1u64
             return Ok(
                 if is_head {
-                    TplNoSub(take out)
+                    TplNoSub(
+                        if valid {
+                            Some(take out)
+                        } else {
+                            None
+                        },
+                    )
                 } else {
-                    TplTail(take out)
+                    TplTail(
+                        if valid {
+                            Some(take out)
+                        } else {
+                            None
+                        },
+                    )
                 },
             )
         }
@@ -827,15 +842,31 @@ fn read_template(mut lx: Lexer, is_head: bool) -> Result[TokKind, val.Diagnostic
             list.push(mut lx.brace_depth, 0u32)
             return Ok(
                 if is_head {
-                    TplHead(take out)
+                    TplHead(
+                        if valid {
+                            Some(take out)
+                        } else {
+                            None
+                        },
+                    )
                 } else {
-                    TplMid(take out)
+                    TplMid(
+                        if valid {
+                            Some(take out)
+                        } else {
+                            None
+                        },
+                    )
                 },
             )
         }
         if b == b'\\' {
             lx.pos += 1u64
-            read_escape(mut lx, mut out)?
+            let escape = lx.pos
+            if let Error(_) = read_escape(mut lx, mut out) {
+                lx.pos = escape + 1
+                valid = false
+            }
         } else if b == b'\r' {
             list.push(mut out, b'\n')
             lx.pos += 1u64

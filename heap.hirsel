@@ -377,6 +377,7 @@ pkg type JsHeap: send {
     proto_function: u32,
     function_value: u64,
     proto_bigint: u32,
+    template_cache: u32,
     proto_symbol: u32,
     proto_error: u32,
     error_prototypes: Map[String, u32],
@@ -477,6 +478,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_function: NO_HANDLE,
         function_value: val.UNDEFINED,
         proto_bigint: NO_HANDLE,
+        template_cache: NO_HANDLE,
         proto_symbol: NO_HANDLE,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
@@ -1572,6 +1574,7 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_date)
     gc_shade_obj(mut h, h.proto_function)
     gc_shade_obj(mut h, h.proto_bigint)
+    gc_shade_obj(mut h, h.template_cache)
     gc_shade_obj(mut h, h.proto_symbol)
     if h.proto_string != NO_HANDLE {
         gc_shade_obj(mut h, h.proto_string)

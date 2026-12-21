@@ -2847,6 +2847,35 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
             free_to(mut c, base)
         },
+        ETemplateObject(cooked, raw) => {
+            // The same source site can be reached through different closures.
+            let site = alloc_reg(mut c, sp)?
+            let key = add_str_const_s(mut c, "\(sp.start)")
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, site, key), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_GET_TEMPLATE, dst, site, 0), sp)
+            let hit = emit_jmp(mut c, bc.OP_JMP_TRUE, dst, sp)
+            let rv = alloc_reg(mut c, sp)?
+            let temp = alloc_reg(mut c, sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, dst, 0, 0), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_ARR, rv, 0, 0), sp)
+            let mut i = 0u64
+            while i < list.len(raw) {
+                if let Some(bs) = cooked[i] {
+                    let cid = add_str_const(mut c, clone(bs))
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, temp, cid), sp)
+                } else {
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, temp, 0), sp)
+                }
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, dst, temp, 0), sp)
+                let rid = add_str_const(mut c, clone(raw[i]))
+                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, temp, rid), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_ARR_PUSH, rv, temp, 0), sp)
+                i += 1
+            }
+            let _ = emit(mut c, bc.enc_abc(bc.OP_STORE_TEMPLATE, dst, site, rv), sp)
+            patch_jmp(mut c, hit)
+            free_to(mut c, base)
+        },
         ETemplate(quasis, exprs) => {
             let cid0 = add_str_const(mut c, clone(quasis[0u64]))
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, dst, cid0), sp)
@@ -2854,6 +2883,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let mut i: u64 = 0u64
             while i < list.len(exprs) {
                 compile_expr_into(mut c, exprs[i], tr)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, tr, tr, 0), sp)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_ADD, dst, dst, tr), sp)
                 let q: Bytes = clone(quasis[i + 1u64])
                 if list.len(q) > 0u64 {

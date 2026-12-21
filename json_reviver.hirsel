@@ -110,6 +110,9 @@ pkg fn revive_step(
         let mut cursor = take convert
         match coerce_step(mut vm, mut cursor, reply)? {
             Complete(value) => {
+                if val.is_kind(value, val.KIND_SYMBOL) {
+                    return Err_type(mut vm, "Cannot convert a Symbol to a string")
+                }
                 work.input = to_str_val(mut vm, value)?
                 return Ok(Continue)
             },

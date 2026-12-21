@@ -621,6 +621,9 @@ fn jp_parse_str(mut jp: JsonParser) -> Result[Bytes, String] {
     while jp.pos < n {
         let b = jp.src[jp.pos]
         jp.pos += 1u64
+        if b < 0x20u8 {
+            return Error(string.from("JSON: unescaped control character"))
+        }
         if b == b'"' {
             return Ok(take out)
         }

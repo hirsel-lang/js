@@ -305,6 +305,7 @@ pkg fn start(
     let root_cl_result = heap.alloc_closure(
         mut vm.h,
         heap.JsClosure(
+            deleted: 0,
             alive: true,
             mark: false,
             proto_idx: 0u32,
@@ -772,12 +773,60 @@ fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
     true
 }
 
+// Callable name and length are configurable own properties. Keep their
+// presence separate from immutable display names and call arities.
+fn function_key(vm: Vm, key: u32) -> u8 {
+    if key == vm.key_name {
+        1
+    } else if key == vm.key_length {
+        2
+    } else {
+        0
+    }
+}
+
+fn function_owns(vm: Vm, target: u64, key: u32) -> bool {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    let deleted = if val.is_kind(target, val.KIND_NATIVE) {
+        vm.h.natives[id].deleted
+    } else if val.is_kind(target, val.KIND_BOUND) {
+        vm.h.bounds[id].deleted
+    } else {
+        vm.h.closures[id].deleted
+    }
+    let flag = function_key(vm, key)
+    flag != 0 && (deleted & flag) == 0
+}
+
 fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
     if iter_object(target) && is_frozen(vm, target) && has_own_key(vm, target, key) {
         return false
     }
     if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
         return false
+    }
+    if is_callable(target) {
+        let id: u64 = int.widen(val.unbox_handle(target))
+        let flag = function_key(vm, key)
+        if val.is_kind(target, val.KIND_CLOSURE) {
+            if key == vm.key_prototype && has_own_key(vm, target, key) {
+                return false
+            }
+            let props = vm.h.closures[id].static_obj
+            if props != heap.NO_HANDLE && !heap.obj_delete(mut vm.h, props, key) {
+                return false
+            }
+            vm.h.closures[id].deleted = vm.h.closures[id].deleted | flag
+            return true
+        }
+        if flag != 0 {
+            if val.is_kind(target, val.KIND_BOUND) {
+                vm.h.bounds[id].deleted = vm.h.bounds[id].deleted | flag
+            } else {
+                vm.h.natives[id].deleted = vm.h.natives[id].deleted | flag
+            }
+            return true
+        }
     }
     let extra = builtin_props(vm, target)
     if extra != heap.NO_HANDLE {
@@ -948,6 +997,13 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             }
         }
         return read_prop(mut vm, val.box_obj(val.KIND_OBJ, prototype), key)
+    }
+    if is_callable(target) && function_key(vm, key) != 0 && !function_owns(vm, target, key) {
+        if target != vm.h.function_value {
+            let proto = vm.h.function_value
+            return read_prop(mut vm, proto, key)
+        }
+        return Ok(Value(val.UNDEFINED))
     }
     if val.is_kind(target, val.KIND_BOUND) {
         let id: u64 = int.widen(val.unbox_handle(target))
@@ -2218,7 +2274,8 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                         || option.is_some(intrinsic(vm, CLS_ARR, key))
                 }
             } else if is_callable(target) {
-                option.is_some(heap.obj_find(vm.h, vm.h.proto_function, key))
+                function_owns(vm, vm.h.function_value, key)
+                    || option.is_some(heap.obj_find(vm.h, vm.h.proto_function, key))
             } else {
                 let proto = builtin_parent(vm, target)
                 option.is_some(heap.obj_find(vm.h, proto, key))
@@ -2978,6 +3035,7 @@ fn exec_op(
             let cid = match heap.alloc_closure(
                 mut vm.h,
                 heap.JsClosure(
+                    deleted: 0,
                     alive: true,
                     mark: false,
                     proto_idx: child_pid,

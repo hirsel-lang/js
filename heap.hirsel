@@ -142,6 +142,7 @@ pkg type Upval: send {
 }
 
 pkg type JsClosure: send {
+    deleted: u8,
     alive: bool,
     mark: bool,
     proto_idx: u32,
@@ -160,6 +161,7 @@ pkg type NativeId: send =
     | NPromiseReject(u32, u32)
 
 pkg type JsNative: send {
+    deleted: u8,
     frozen: bool,
     alive: bool,
     mark: bool,
@@ -169,6 +171,7 @@ pkg type JsNative: send {
 }
 
 pkg type JsBound: send {
+    deleted: u8,
     frozen: bool,
     alive: bool,
     mark: bool,
@@ -628,6 +631,7 @@ pkg fn alloc_native(
         _ => (),
     }
     let native = JsNative(
+        deleted: 0,
         frozen: false,
         alive: true,
         mark: gc_new_mark(h),
@@ -683,6 +687,7 @@ pkg fn alloc_bound(
 ) -> Result[u32, String] {
     charge(mut h, BOUND_BYTES + list.len(args) * 8u64)?
     let entry = JsBound(
+        deleted: 0,
         frozen: false,
         alive: true,
         mark: gc_new_mark(h),
@@ -1960,6 +1965,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.natives[
                 i
             ] = JsNative(
+                deleted: 0,
                 frozen: false,
                 alive: false,
                 mark: bit,
@@ -1995,6 +2001,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.closures[
                 i
             ] = JsClosure(
+                deleted: 0,
                 alive: false,
                 mark: bit,
                 proto_idx: 0u32,
@@ -2019,6 +2026,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             h.bounds[
                 i
             ] = JsBound(
+                deleted: 0,
                 frozen: false,
                 alive: false,
                 mark: bit,

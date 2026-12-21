@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 21,946
+859 source-limit cases and 66 execution-limit cases. The floor is 21,968
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -194,3 +194,6 @@ additional harness passes, Array/from/source-object-length-set-elem-prop-err.js
 and Array/of/return-abrupt-from-data-property.js, catch TypeError inside
 the constructor because preventExtensions and defineProperty are absent.
 They do not establish that defining a non-configurable element works.
+
+Callable name and length deletion with inherited fallback raised the floor from 21,946 to 21,968.
+The full run had 3,278 semantic failures (1,421 depend on descriptor APIs), 859 source limits and 38 execution limits.

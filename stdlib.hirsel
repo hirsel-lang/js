@@ -979,8 +979,7 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
     }
     if val.is_kind(receiver, val.KIND_CLOSURE) {
         let closure = view vm.h.closures[id]
-        if key == vm.key_name
-            || key == vm.key_length
+        if function_owns(vm, receiver, key)
             || (
                 key == vm.key_prototype
                     && (
@@ -1003,11 +1002,10 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
             ))
     }
     if val.is_kind(receiver, val.KIND_BOUND) {
-        return key == vm.key_name || key == vm.key_length
+        return function_owns(vm, receiver, key)
     }
     if val.is_kind(receiver, val.KIND_NATIVE) {
-        return key == vm.key_name
-            || key == vm.key_length
+        return function_owns(vm, receiver, key)
             || (
                 native_is(vm, receiver, B_FN_PROTO)
                     && option
@@ -2643,8 +2641,16 @@ fn invoke_builtin(
             } else {
                 (native_arity(vm.h.natives[id]), clone(vm.h.natives[id].name))
             }
-            let remaining = arity - order.min(arity, list.len(rest))
-            let name = alloc_str_val(mut vm, "bound \(target_name)")?
+            let remaining = if function_owns(vm, recv, vm.key_length) {
+                arity - order.min(arity, list.len(rest))
+            } else {
+                0
+            }
+            let name = if function_owns(vm, recv, vm.key_name) {
+                alloc_str_val(mut vm, "bound \(target_name)")?
+            } else {
+                alloc_str_val(mut vm, "bound ")?
+            }
             let bid_h = match heap.alloc_bound(mut vm.h, recv, name, remaining, tv, take rest) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)

@@ -248,7 +248,12 @@ pkg type JsBigInt: send {
 pkg type JsSymbol: send {
     alive: bool,
     mark: bool,
+    private_name: bool,
     desc: String
+}
+
+pkg fn private_key(h: JsHeap, key: u32) -> bool {
+    key_is_sym(key) && h.symbols[int.widen(key_sym_id(key))].private_name
 }
 
 pkg type JsBytes: send {
@@ -398,7 +403,10 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         "Symbol.toStringTag",
         "Symbol.toPrimitive",
     ] {
-        list.push(mut symbols, JsSymbol(alive: true, mark: false, desc: string.from(name)))
+        list.push(
+            mut symbols,
+            JsSymbol(alive: true, mark: false, private_name: false, desc: string.from(name)),
+        )
     }
     let mut h = JsHeap(
         strs: str_js.new_arena(),
@@ -748,7 +756,7 @@ pkg fn alloc_bigint(mut h: JsHeap, take bi: bigint_js.BigInt) -> Result[u32, Str
 
 pkg fn alloc_symbol(mut h: JsHeap, take desc: String) -> Result[u32, String] {
     charge(mut h, 32u64 + string.byte_len(desc))?
-    let symbol = JsSymbol(alive: true, mark: gc_new_mark(h), desc: take desc)
+    let symbol = JsSymbol(alive: true, mark: gc_new_mark(h), private_name: false, desc: take desc)
     Ok(place(mut h.symbols, mut h.free_symbols, take symbol))
 }
 
@@ -1989,7 +1997,9 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
         },
         11u8 => {
             let freed = 32u64 + string.byte_len(h.symbols[i].desc)
-            h.symbols[i] = JsSymbol(alive: false, mark: bit, desc: string.new())
+            h.symbols[
+                i
+            ] = JsSymbol(alive: false, mark: bit, private_name: false, desc: string.new())
             list.push(mut h.free_symbols, id)
             freed
         },

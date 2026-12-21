@@ -1297,6 +1297,8 @@ pkg fn resume_generator(
             } else {
                 val.box_bool(returning)
             }
+        } else {
+            vm.regs[new_base + sf.await_reg + 1] = val.box_bool(returning)
         }
     }
     list.push(
@@ -2247,7 +2249,7 @@ fn exec_op(
             vm.regs[base + a] = val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
             Ok(None)
         },
-        89u32 => {
+        89u32 | 98u32 => {
             let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
             let binding = vm.frames[fidx].this_val
             let receiver = read_this(mut vm, binding, false)?
@@ -2260,13 +2262,20 @@ fn exec_op(
                 } else {
                     val.box_obj(val.KIND_OBJ, proto)
                 }
+            } else if this_binding(vm, binding) {
+                let sup = get_prop_by_str(mut vm, binding, "parent")?
+                get_prop_by_str(mut vm, sup, "prototype")?
             } else {
                 let ctor = get_prop_by_str(mut vm, receiver, string.from("constructor"))?
                 let sup = get_prop_by_str(mut vm, ctor, string.from("__super__"))?
                 get_prop_by_str(mut vm, sup, string.from("prototype"))?
             }
-            let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
-            let read = read_prop(mut vm, parent, val.unbox_str(kv))?
+            let key = if op == bc.OP_SUPER_INDEX {
+                to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            } else {
+                val.unbox_str(load_const_val(mut vm, p_idx, bc.dec_bx(ins))?)
+            }
+            let read = read_prop(mut vm, parent, key)?
             property_result(mut vm, receiver, read, base + a)?
             Ok(None)
         },
@@ -2559,9 +2568,29 @@ fn exec_op(
             vm.regs[base + a] = vm.h.objs[id].boxed
             Ok(None)
         },
+        97u32 => {
+            let desc = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            let env = val.unbox_handle(vm.regs[base + a])
+            let key = val.unbox_str(desc)
+            let shape = vm.h.objs[int.widen(env)].shape
+            if option.is_some(heap.shape_lookup(vm.h, shape, key)) {
+                return Ok(None)
+            }
+            let name = str_js.to_utf8_string(vm.h.strs, key)
+            let sym = match heap.alloc_symbol(mut vm.h, take name) {
+                Ok(id) => id,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            vm.h.symbols[int.widen(sym)].private_name = true
+            let value = val.box_obj(val.KIND_SYMBOL, sym)
+            if let Error(take e) = heap.obj_set_data(mut vm.h, env, key, value, false) {
+                return Err_range(mut vm, take e)
+            }
+            Ok(None)
+        },
         91u32 => {
             let target = vm.regs[base + a]
-            let key = val.unbox_str(load_const_val(mut vm, p_idx, bc.dec_bx(ins))?)
+            let key = heap.key_from_sym(val.unbox_handle(vm.regs[base + bc.dec_b(ins)]))
             let owner = if val.is_kind(target, val.KIND_OBJ) {
                 val.unbox_handle(target)
             } else if val.is_kind(target, val.KIND_CLOSURE) {
@@ -2569,8 +2598,18 @@ fn exec_op(
             } else {
                 heap.NO_HANDLE
             }
-            if option.is_none(heap.obj_find(vm.h, owner, key)) {
+            if owner == heap.NO_HANDLE {
                 return Err_type(mut vm, string.from("receiver lacks private member"))
+            }
+            let shape = vm.h.objs[int.widen(owner)].shape
+            let Some(prop) = heap.shape_lookup(vm.h, shape, key) else {
+                return Err_type(mut vm, "receiver lacks private member")
+            }
+            if prop.kind == heap.PROP_ACCESSOR {
+                let slot: u64 = int.widen(prop.slot)
+                if !is_callable(vm.h.objs[int.widen(owner)].slots[slot + bc.dec_c(ins)]) {
+                    return Err_type(mut vm, "missing private accessor")
+                }
             }
             Ok(None)
         },
@@ -2582,6 +2621,9 @@ fn exec_op(
             }
             let value = vm.regs[base + bc.dec_c(ins)]
             let oid = member_object(mut vm, target)?
+            if heap.private_key(vm.h, key) {
+                return define_private_field(mut vm, oid, key, value)
+            }
             match heap.obj_set_data(mut vm.h, oid, key, value, true) {
                 Ok(true) => Ok(None),
                 Ok(false) => Err_type(mut vm, string.from("cannot define field")),
@@ -3052,11 +3094,20 @@ fn exec_op(
         },
         84u32 => Err_type(mut vm, string.from("Assignment to constant variable")),
         85u32 => {
-            let it = vm.regs[base + bc.dec_b(ins)]
+            let slot = base + bc.dec_b(ins)
+            let it = vm.regs[slot]
             if val.is_kind(it, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_GUEST_ITER {
                 queue_callback_op(mut vm, guest_iter(ReadReturn, it, 0, false), base + a)?
+            } else if val.is_kind(it, val.KIND_GEN) {
+                let id = val.unbox_handle(it)
+                let reply = GenObject(vm.h.gens[int.widen(id)].is_async)
+                let mut work = gen_step_start(id, val.UNDEFINED, false, reply)
+                work.returning = true
+                queue_callback_op(mut vm, GenStep(work), base + a)?
             }
+            // A throwing return hook must not be called again by the body handler.
+            vm.regs[slot] = val.UNDEFINED
             Ok(None)
         },
         68u32 => {
@@ -4136,21 +4187,15 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     let mut name = string.from(prefix)
     if heap.key_is_sym(key) {
         let desc = view vm.h.symbols[int.widen(heap.key_sym_id(key))].desc
-        if string.byte_len(desc) != 0 {
+        if heap.private_key(vm.h, key) {
+            string.push(mut name, desc)
+        } else if string.byte_len(desc) != 0 {
             string.push(mut name, "[")
             string.push(mut name, desc)
             string.push(mut name, "]")
         }
     } else {
-        let raw = str_js.to_utf8_string(vm.h.strs, key)
-        if string.starts_with(raw, "\u{0}#") {
-            if let Some(at) = std.string.find(raw, 2, "_") {
-                string.push(mut name, "#")
-                string.push(mut name, string.slice(raw, at + 1, string.byte_len(raw)))
-            }
-        } else {
-            string.push(mut name, raw)
-        }
+        string.push(mut name, str_js.to_utf8_string(vm.h.strs, key))
     }
     let old = string.byte_len(vm.h.closures[id].name)
     let size = string.byte_len(name)
@@ -4166,6 +4211,18 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     Ok(())
 }
 
+fn define_private_field(mut vm: Vm, oid: u32, key: u32, value: u64) -> Result[Option[u64], u64] {
+    let shape = vm.h.objs[int.widen(oid)].shape
+    if option.is_some(heap.shape_lookup(vm.h, shape, key)) {
+        return Err_type(mut vm, "private field already installed")
+    }
+    match heap.obj_def_data(mut vm.h, oid, key, value, false, true, false) {
+        Ok(true) => Ok(None),
+        Ok(false) => Err_type(mut vm, "cannot define private field"),
+        Error(take e) => Err_range(mut vm, take e),
+    }
+}
+
 fn define_method(mut vm: Vm, target: u64, key: u32, method: u64, op: u32) -> Result[(), u64] {
     if key == vm.key_prototype && val.is_kind(target, val.KIND_CLOSURE) {
         return Err_type(mut vm, "cannot redefine class prototype")
@@ -4179,6 +4236,10 @@ fn define_method(mut vm: Vm, target: u64, key: u32, method: u64, op: u32) -> Res
     let enumerable = op == bc.OP_OBJECT_METHOD || op == bc.OP_NAMED_VALUE
     let writable = op != bc.OP_PRIVATE_METHOD
     name_member(mut vm, home, method, key, "")?
+    if op == bc.OP_NAMED_VALUE && heap.private_key(vm.h, key) {
+        let _ = define_private_field(mut vm, oid, key, method)?
+        return Ok(())
+    }
     if let Error(
         take e,
     ) = heap.obj_def_data(mut vm.h, oid, key, method, enumerable, writable, writable) {
@@ -4204,7 +4265,10 @@ fn define_accessor(
         "get "
     }
     name_member(mut vm, target, fn_v, key, prefix)?
-    if let Error(take e) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, true, true) {
+    let public = !heap.private_key(vm.h, key)
+    if let Error(
+        take e,
+    ) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public, public) {
         return Err_range(mut vm, take e)
     }
     Ok(())

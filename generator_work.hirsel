@@ -91,7 +91,7 @@ pkg fn gen_step(
         work.started = true
         // GeneratorResumeAbrupt completes a fresh generator without entering its frame.
         let index: u64 = int.widen(work.gid)
-        if work.returning && !delegating(vm, work.gid) {
+        if work.returning && vm.h.gens[index].state != heap.GEN_SUSPENDED_YIELD {
             if vm.h.gens[index].state == heap.GEN_EXECUTING {
                 return Err_type(mut vm, string.from("Generator is already running"))
             }

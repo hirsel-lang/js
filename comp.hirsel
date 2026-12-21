@@ -241,7 +241,11 @@ fn add_ic(mut c: Compiler, take prop_bytes: Bytes) -> Option[u32] {
     Some(int.narrow(n))
 }
 
-fn mangle_priv(mut c: Compiler, name: String, sp: val.Span) -> Result[String, val.Diagnostic] {
+fn private_environment(
+    mut c: Compiler,
+    name: String,
+    sp: val.Span,
+) -> Result[String, val.Diagnostic] {
     // Private names are lexical, allow forward references and shadow
     // outer names for the entire class body, including nested functions.
     let mut i = list.len(c.private_scopes)
@@ -256,7 +260,7 @@ fn mangle_priv(mut c: Compiler, name: String, sp: val.Span) -> Result[String, va
                 _ => false,
             }
             if found {
-                return Ok("\u{0}#\(id)_\(name)")
+                return Ok("\u{0}brands\(id)")
             }
         }
     }
@@ -1639,6 +1643,7 @@ fn compile_for_of_labeled(
         // iterators have already awaited the result object.
         let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, iter_r, 2u32), sp)
     }
+    let body_start = cur_pc(c)
     begin_scope(mut c)
     match vk {
         Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
@@ -1650,8 +1655,37 @@ fn compile_for_of_labeled(
     }
     compile_stmt(mut c, body)?
     end_scope(mut c, sp)
+    let body_end = cur_pc(c)
     let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
     patch_jmp_to(mut c, j_back, start_pc)
+    // Close only after an abrupt binding or body completion. IteratorStep
+    // itself is outside this handler. A close error cannot replace a throw.
+    let original = val_r + 1u32
+    let on_throw = cur_pc(c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, original, 0u32, 0u32), sp)
+    let close = cur_pc(c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, val_r, iter_r, 0u32), sp)
+    let after_close = cur_pc(c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, val_r, 0u32, 0u32), sp)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_THROW, original, 0u32, 0u32), sp)
+    let idx = cur_idx(c)
+    for (
+        start,
+        end,
+        handler,
+        reg,
+    ) in [(body_start, body_end, on_throw, original), (close, after_close, after_close, val_r)] {
+        list.push(
+            mut c.stack[idx].handlers,
+            bc.TryHandler(
+                try_start: start,
+                try_end: end,
+                catch_pc: handler,
+                finally_pc: 0xffffffffu32,
+                exc_reg: reg,
+            ),
+        )
+    }
     pop_loop_patch_breaks(mut c)
     let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, val_r, iter_r, 0u32), sp)
     patch_jmp(mut c, j_done)
@@ -1909,9 +1943,9 @@ fn compile_prop_key_reg(
             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
         },
         KPriv(take s) => {
-            let mangled = mangle_priv(mut c, s, sp)?
-            let cid = add_str_const_s(mut c, mangled)
-            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_CONST, r, cid), sp)
+            let environment = private_environment(mut c, s, sp)?
+            emit_load_name(mut c, environment, r, sp)
+            emit_get_prop_name(mut c, r, r, "#\(s)", sp)?
         },
         KStr(take bs) => {
             let cid = add_str_const(mut c, take bs)
@@ -2040,7 +2074,11 @@ fn emit_store_name(
 // Keep the base and computed key alive across the RHS. GetValue converts
 // a computed name once. For a plain assignment PutValue performs that
 // conversion after the RHS, even when the base is nullish.
-type AssignmentRef = BindingRef(String) | NamedRef(u32, String, bool) | IndexedRef(u32, u32)
+type AssignmentRef =
+    BindingRef(String)
+    | NamedRef(u32, String)
+    | PrivateRef(u32, u32)
+    | IndexedRef(u32, u32)
 
 fn assignment_ref(
     mut c: Compiler,
@@ -2070,21 +2108,24 @@ fn assignment_ref(
                     emit_get_prop_name(mut c, dst, or, prop, sp)?
                 }
             }
-            Ok(NamedRef(or, take prop, false))
+            Ok(NamedRef(or, take prop))
         },
         EPrivMember(obj_e, prop, false) => {
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
-            let mp = mangle_priv(mut c, prop, sp)?
+            let key = compile_prop_key_reg(mut c, KPriv(take prop), sp)?
             if let Some(dst) = read {
-                check_private(mut c, or, mp, sp)
-                emit_get_prop_name(mut c, dst, or, mp, sp)?
+                read_private(mut c, dst, or, key, sp)
             }
-            Ok(NamedRef(or, take mp, true))
+            Ok(PrivateRef(or, key))
         },
         EIndex(obj_e, idx_e, false) => {
             let or = alloc_reg(mut c, sp)?
             let ir = alloc_reg(mut c, sp)?
+            if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
+                emit_super_index(mut c, or, ir, idx_e, read, sp)?
+                return Ok(IndexedRef(or, ir))
+            }
             compile_expr_into(mut c, obj_e, or)?
             compile_expr_into(mut c, idx_e, ir)?
             if let Some(dst) = read {
@@ -2098,6 +2139,24 @@ fn assignment_ref(
     }
 }
 
+fn emit_super_index(
+    mut c: Compiler,
+    receiver: u32,
+    key: u32,
+    expr: u32,
+    read: Option[u32],
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    // GetThisBinding precedes evaluation of the key, even for an assignment.
+    let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0u32, 0u32), sp)
+    compile_expr_into(mut c, expr, key)?
+    if let Some(dst) = read {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, key, key, 0u32), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_INDEX, dst, key, 0u32), sp)
+    }
+    Ok(())
+}
+
 fn store_ref(
     mut c: Compiler,
     reference: AssignmentRef,
@@ -2106,11 +2165,10 @@ fn store_ref(
 ) -> Result[(), val.Diagnostic] {
     match reference {
         BindingRef(name) => emit_store_name(mut c, name, src, sp)?,
-        NamedRef(obj, key, private) => {
-            if private {
-                check_private(mut c, obj, key, sp)
-            }
-            emit_set_prop_name(mut c, obj, key, src, sp)?
+        NamedRef(obj, key) => emit_set_prop_name(mut c, obj, key, src, sp)?,
+        PrivateRef(obj, key) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CHECK_PRIVATE, obj, key, 1u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, obj, key, src), sp)
         },
         IndexedRef(obj, key) => {
             let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, obj, key, src), sp)
@@ -2133,9 +2191,9 @@ fn emit_store_lhs_expr(
 }
 
 // ---- Classes ----
-fn check_private(mut c: Compiler, receiver: u32, key: String, sp: val.Span) {
-    let cid = add_str_const_s(mut c, key)
-    let _ = emit(mut c, bc.enc_abx(bc.OP_CHECK_PRIVATE, receiver, cid), sp)
+fn read_private(mut c: Compiler, dst: u32, receiver: u32, key: u32, sp: val.Span) {
+    let _ = emit(mut c, bc.enc_abc(bc.OP_CHECK_PRIVATE, receiver, key, 0u32), sp)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, receiver, key), sp)
 }
 
 fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Diagnostic] {
@@ -2156,6 +2214,25 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         predeclare_lexical(mut c, name, true, sp)?
     }
     for m in cdef.members {
+        let private_name = match m {
+            CMethod(_, _, KPriv(n), _) => Some(clone(n)),
+            CField(_, KPriv(n), _) => Some(clone(n)),
+            _ => None,
+        }
+        if let Some(name) = private_name {
+            // Capture one environment per class, independent of the number
+            // of fields. A getter/setter pair shares the same private key.
+            let slot = "\u{0}brands\(my_cid)"
+            let environment = if let Some(reg) = local_in_scope(c.stack[cur_idx(c)], slot) {
+                reg
+            } else {
+                let reg = declare_local(mut c, take slot, true, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_NEW_OBJ, reg, 0u32, 0u32), sp)
+                reg
+            }
+            let desc = add_str_const_s(mut c, "#\(name)")
+            let _ = emit(mut c, bc.enc_abx(bc.OP_NEW_PRIVATE, environment, desc), sp)
+        }
         match m {
             CMethod(false, PMethod, KIdent(n), fidx) if n == "constructor" => {
                 ctor_fn = Some(fidx)
@@ -2950,23 +3027,27 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         EPrivMember(obj_e, prop, optional) => {
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
-            let mangled = mangle_priv(mut c, prop, sp)?
+            let key = compile_prop_key_reg(mut c, KPriv(clone(prop)), sp)?
             if optional {
                 let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
-                check_private(mut c, or, mangled, sp)
-                emit_get_prop_name(mut c, dst, or, mangled, sp)?
+                read_private(mut c, dst, or, key, sp)
                 let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                 patch_jmp(mut c, j_null)
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
                 patch_jmp(mut c, j_end)
             } else {
-                check_private(mut c, or, mangled, sp)
-                emit_get_prop_name(mut c, dst, or, mangled, sp)?
+                read_private(mut c, dst, or, key, sp)
             }
             free_to(mut c, base)
         },
         EIndex(obj_e, idx_e, optional) => {
             let or = alloc_reg(mut c, sp)?
+            if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
+                let key = alloc_reg(mut c, sp)?
+                emit_super_index(mut c, or, key, idx_e, Some(dst), sp)?
+                free_to(mut c, base)
+                return Ok(())
+            }
             compile_expr_into(mut c, obj_e, or)?
             if optional {
                 let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
@@ -3036,7 +3117,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 patch_jmp_to(mut c, jb, loop_pc)
                 patch_jmp(mut c, j_done)
                 let normal = emit_jmp(mut c, bc.OP_JMP_FALSE, vr + 2u32, sp)
-                let _ = emit(mut c, bc.enc_abc(bc.OP_RET, vr, 0u32, 0u32), sp)
+                emit_transfer(mut c, ReturnValue, vr, sp)?
                 patch_jmp(mut c, normal)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, vr, 0u32), sp)
                 free_to(mut c, base)
@@ -3044,7 +3125,15 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 if c.stack[cur_idx(c)].is_async {
                     let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, dst, dst, 0u32), sp)
                 }
-                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, dst, dst, 0u32), sp)
+                // Resume with a value and a completion flag. A return must
+                // run enclosing finally blocks, which may themselves yield.
+                let pair = alloc_regs(mut c, 2u32, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, pair, dst, 0u32), sp)
+                let normal = emit_jmp(mut c, bc.OP_JMP_FALSE, pair + 1u32, sp)
+                emit_transfer(mut c, ReturnValue, pair, sp)?
+                patch_jmp(mut c, normal)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, pair, 0u32), sp)
+                free_to(mut c, pair)
             }
         },
         ESeq(items) => {
@@ -3126,19 +3215,23 @@ fn compile_call(
                 if opt_m {
                     j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
                 }
-                let mp = mangle_priv(mut c, prop, sp)?
-                check_private(mut c, this_r, mp, sp)
-                emit_get_prop_name(mut c, fn_r, this_r, mp, sp)?
+                let key = compile_prop_key_reg(mut c, KPriv(clone(prop)), sp)?
+                read_private(mut c, fn_r, this_r, key, sp)
+                free_to(mut c, key)
             },
             EIndex(obj_e, idx_e, opt_m) => {
                 is_method = true
-                compile_expr_into(mut c, obj_e, this_r)?
-                if opt_m {
-                    j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
-                }
                 let ir = alloc_reg(mut c, sp)?
-                compile_expr_into(mut c, idx_e, ir)?
-                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, fn_r, this_r, ir), sp)
+                if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
+                    emit_super_index(mut c, this_r, ir, idx_e, Some(fn_r), sp)?
+                } else {
+                    compile_expr_into(mut c, obj_e, this_r)?
+                    if opt_m {
+                        j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                    }
+                    compile_expr_into(mut c, idx_e, ir)?
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, fn_r, this_r, ir), sp)
+                }
                 free_to(mut c, ir)
             },
             _ => {

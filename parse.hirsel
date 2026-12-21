@@ -731,7 +731,7 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 if let Some(take lbl) = as_ident(cur_kind(p)) {
                     let _ = advance(mut p)
                     let _ = advance(mut p)
-                    let body = parse_stmt(mut p)?
+                    let body = parse_statement_body(mut p)?
                     return Ok(add_stmt(mut p, SLabeled(take lbl, body), sp))
                 }
             }
@@ -891,7 +891,6 @@ fn parse_var_decl(
     mut p: Parser,
     kind: ast.VarKind,
 ) -> Result[List[ast.VarDeclItem], val.Diagnostic] {
-    let _ = kind
     let _ = advance(mut p) // let / const / var
     let mut items: List[ast.VarDeclItem] = list.new()
     loop {
@@ -903,6 +902,16 @@ fn parse_var_decl(
         let init = if eat(mut p, Eq) {
             Some(parse_assign(mut p)?)
         } else {
+            if kind == VConst {
+                return Error(err_here(p, string.from("const requires an initializer")))
+            }
+            let pattern = match p.pats[int.widen(pat)].kind {
+                PArray(_) | PObject(_) => true,
+                _ => false,
+            }
+            if pattern {
+                return Error(err_here(p, string.from("destructuring requires an initializer")))
+            }
             None
         }
         list.push(mut items, ast.VarDeclItem(pat: pat, init: init))
@@ -1006,6 +1015,12 @@ fn parse_for(mut p: Parser) -> Result[u32, val.Diagnostic] {
         return parse_for_rest(mut p, sp, FVar(kind, take items))
     }
     // Expression init OR `for (x of xs)` / `for (x in obj)`
+    if !is_await
+        && cur_kind(p) == KwAsync
+        && peek_at(p, 1).kind == KwOf
+        && peek_at(p, 2).kind != Arrow {
+        return Error(err_here(p, string.from("invalid async for-of target")))
+    }
     let e = parse_expr_no_in(mut p)?
     if eat(mut p, KwOf) {
         let pat = expr_to_pat(mut p, e)?
@@ -1217,6 +1232,9 @@ fn parse_params(mut p: Parser, is_ctor: bool) -> Result[List[ast.Param], val.Dia
 
 fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic] {
     let sp = expect(mut p, KwClass, string.from("expected 'class'"))?
+    if cur_kind(p) == KwStatic {
+        return Error(err_here(p, string.from("static is reserved in class bindings")))
+    }
     let name = match as_ident(cur_kind(p)) {
         Some(take s) => {
             let _ = advance(mut p);
@@ -1472,7 +1490,6 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 if eat(mut p, DotDotDot) {
                     let rest = parse_pat(mut p)?
                     list.push(mut elems, PatElemRest(rest))
-                    let _ = eat(mut p, Comma)
                     break
                 }
                 let item = parse_pat(mut p)?
@@ -1496,12 +1513,14 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 if eat(mut p, DotDotDot) {
                     let rest = parse_pat(mut p)?
                     list.push(mut props, PatRest(rest))
-                    let _ = eat(mut p, Comma)
                     break
                 }
                 let ksp = cur_span(p)
                 let can_bind = shorthand(cur_kind(p))
                 let key = parse_prop_key(mut p)?
+                if let KPriv(_) = key {
+                    return Error(err_at(p, ksp, string.from("private key in binding pattern")))
+                }
                 if eat(mut p, Colon) {
                     let target = parse_pat(mut p)?
                     let def_v = if eat(mut p, Eq) {
@@ -1562,7 +1581,12 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
             for el in elems {
                 match el {
                     ElemHole => list.push(mut pe, PatHole),
-                    ElemSpread(e) => list.push(mut pe, PatElemRest(expr_to_pat(mut p, e)?)),
+                    ElemSpread(e) => {
+                        if list.len(pe) + 1 != list.len(elems) {
+                            return Error(err_at(p, sp, string.from("rest element must be last")))
+                        }
+                        list.push(mut pe, PatElemRest(expr_to_pat(mut p, e)?))
+                    },
                     ElemExpr(e) => {
                         let e_assign: Option[(u32, u32)] = match p.exprs[int.widen(e)].kind {
                             EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
@@ -1583,7 +1607,12 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
             let mut pp: List[ast.PatProp] = list.new()
             for pr in props {
                 match pr {
-                    PSpread(e) => list.push(mut pp, PatRest(expr_to_pat(mut p, e)?)),
+                    PSpread(e) => {
+                        if list.len(pp) + 1 != list.len(props) {
+                            return Error(err_at(p, sp, string.from("rest property must be last")))
+                        }
+                        list.push(mut pp, PatRest(expr_to_pat(mut p, e)?))
+                    },
                     PField(PInit, k, v) => {
                         let v_assign: Option[(u32, u32)] = match p.exprs[int.widen(v)].kind {
                             EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
@@ -1669,6 +1698,7 @@ fn parse_assign_impl(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
 
 fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
+    let parenthesized = cur_kind(p) == LParen
     // yield / yield*
     if cur_kind(p) == KwYield {
         let _ = advance(mut p)
@@ -1704,6 +1734,9 @@ fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
                 _ => false,
             }
             if is_destr {
+                if parenthesized {
+                    return Error(err_at(p, sp, string.from("parenthesized assignment pattern")))
+                }
                 let pat = expr_to_pat(mut p, lhs)?
                 return Ok(add_expr(mut p, EAssignPat(pat, rhs), sp))
             }
@@ -1867,6 +1900,10 @@ fn bin_prec(k: lex.TokKind, allow_in: bool) -> (u8, Option[ast.BinOp]) {
 
 fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
+    let prefix = match cur_kind(p) {
+        Plus | Minus | Bang | Tilde | KwTypeof | KwDelete | KwVoid | KwAwait => true,
+        _ => false,
+    }
     let mut lhs = parse_unary(mut p)?
     loop {
         // Handle TS `expr as Type` / `expr satisfies Type` at relational/postfix level
@@ -1885,6 +1922,9 @@ fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Dia
         }
         if prec < min_prec {
             break
+        }
+        if op == BPow && prefix {
+            return Error(err_at(p, sp, string.from("unparenthesized unary exponent base")))
         }
         let _ = advance(mut p)
         let next_min = if op == BPow {
@@ -2003,6 +2043,9 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
                 let _ = advance(mut p)
                 match cur_kind(p) {
                     PrivIdent(s) => {
+                        if let ESuper = p.exprs[int.widen(e)].kind {
+                            return Error(err_here(p, string.from("private access through super")))
+                        }
                         let _ = advance(mut p);
                         e = add_expr(mut p, EPrivMember(e, clone(s), false), sp)
                     },

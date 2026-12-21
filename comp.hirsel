@@ -918,6 +918,9 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, field, derived),
     )
     // Allocate registers 0..param_count for incoming arguments
+    // Neither yield nor await is an expression in a parameter initializer.
+    c.stack[cur_idx(c)].is_generator = false
+    c.stack[cur_idx(c)].is_async = false
     let mut fixed_params: u32 = 0u32
     let mut param_regs: List[u32] = list.new()
     for pm in fdef.params {
@@ -970,6 +973,8 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
     }
     // GeneratorDeclarationInstantiation is synchronous. Suspend only after
     // defaults, destructuring and the arguments binding have completed.
+    c.stack[cur_idx(c)].is_generator = fdef.is_generator
+    c.stack[cur_idx(c)].is_async = fdef.is_async
     if fdef.is_generator {
         let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, 0u32, 0u32, 1u32), fdef.span)
     }
@@ -1384,6 +1389,24 @@ fn compile_for_labeled(
     Ok(())
 }
 
+// The lexical loop head shadows outer bindings during evaluation of the
+// right hand side. Each iteration then gets its own initialized bindings.
+fn loop_head(
+    mut c: Compiler,
+    vk: Option[ast.VarKind],
+    pat: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    if vk == Some(VLet) || vk == Some(VConst) {
+        let mut names: List[String] = list.new()
+        collect_pat_names(c.tree, pat, mut names)
+        for name in names {
+            predeclare_lexical(mut c, name, vk == Some(VConst), sp)?
+        }
+    }
+    Ok(())
+}
+
 fn compile_for_of_labeled(
     mut c: Compiler,
     take lbl: Option[String],
@@ -1395,6 +1418,10 @@ fn compile_for_of_labeled(
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
+    if is_await && !c.stack[cur_idx(c)].is_async {
+        return Error(comp_err(c, sp, string.from("for await outside async body")))
+    }
+    loop_head(mut c, vk, pat, sp)?
     let iter_r = alloc_reg(mut c, sp)?
     let val_r = alloc_regs(mut c, 2u32, sp)? // val_r = value, val_r+1 = done
     compile_expr_into(mut c, rhs, iter_r)?
@@ -1460,6 +1487,7 @@ fn compile_for_in_labeled(
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
+    loop_head(mut c, vk, pat, sp)?
     let keys_r = alloc_reg(mut c, sp)?
     let iter_r = alloc_reg(mut c, sp)?
     let val_r = alloc_regs(mut c, 2u32, sp)?
@@ -1847,6 +1875,7 @@ fn emit_store_lhs_expr(
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
             let mp = mangle_priv(mut c, prop, sp)?
+            check_private(mut c, or, mp, sp)
             emit_set_prop_name(mut c, or, mp, src, sp)?
             free_to(mut c, base)
         },
@@ -1864,6 +1893,11 @@ fn emit_store_lhs_expr(
 }
 
 // ---- Classes ----
+fn check_private(mut c: Compiler, receiver: u32, key: String, sp: val.Span) {
+    let cid = add_str_const_s(mut c, key)
+    let _ = emit(mut c, bc.enc_abx(bc.OP_CHECK_PRIVATE, receiver, cid), sp)
+}
+
 fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Diagnostic] {
     let cdef: ast.ClassDef = clone(c.tree.classes[int.widen(cidx)])
     let sp = cdef.span
@@ -1874,16 +1908,25 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     // Find constructor (or synthesize default constructor)
     let mut ctor_fn: Option[u32] = None
     let mut inst_fields: List[(ast.PropKey, Option[u32])] = list.new()
+    let mut static_fields: List[(ast.PropKey, Option[u32])] = list.new()
+    let base = c.stack[cur_idx(c)].next_reg
+    begin_scope(mut c)
+    if let Some(name) = cdef.name {
+        predeclare_lexical(mut c, name, true, sp)?
+    }
     for m in cdef.members {
         match m {
             CMethod(false, PMethod, KIdent(n), fidx) if n == "constructor" => {
                 ctor_fn = Some(fidx)
             },
             CField(false, k, init) => list.push(mut inst_fields, (clone(k), init)),
+            CField(true, k, init) => list.push(mut static_fields, (clone(k), init)),
             _ => (),
         }
+        if let CField(_, KComputed(eid), _) = m {
+            let _ = declare_local(mut c, field_key_slot(eid), true, sp)?
+        }
     }
-    let base = c.stack[cur_idx(c)].next_reg
     // Compile constructor proto (injecting instance field initializers at top of constructor!)
     let ctor_pid = compile_class_ctor(
         mut c,
@@ -1911,7 +1954,8 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
     }
     emit_set_prop_name(mut c, dst, string.from("prototype"), proto_r, sp)?
     emit_set_prop_name(mut c, proto_r, string.from("constructor"), dst, sp)?
-    // Install methods, getters/setters, and static fields
+    // Install methods and evaluate computed names once, in source order.
+    // Constructors capture the resulting keys, not their expressions.
     let tmp_r = alloc_reg(mut c, sp)?
     for m in cdef.members {
         match m {
@@ -1938,32 +1982,104 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                 }
                 free_to(mut c, kr)
             },
-            CField(true, k, init_opt) => {
-                if let Some(ie) = init_opt {
-                    compile_field(mut c, ie, tmp_r)?
-                } else {
-                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp_r, 0u32), sp)
-                }
-                let kr = compile_prop_key_reg(mut c, clone(k), sp)?
-                let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, dst, kr, tmp_r), sp)
-                free_to(mut c, kr)
+            CField(_, KComputed(eid), _) => {
+                let slot = declare_local(mut c, field_key_slot(eid), true, sp)?
+                compile_expr_into(mut c, eid, tmp_r)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, slot, tmp_r, 0u32), sp)
             },
             _ => (),
         }
     }
+    if let Some(name) = cdef.name {
+        let reg = declare_local(mut c, clone(name), true, sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, dst, 0u32), sp)
+        settle_local(mut c, reg)
+    }
+    if list.len(static_fields) != 0 {
+        let init = compile_static_fields(mut c, static_fields, sp)?
+        let receiver = alloc_reg(mut c, sp)?
+        let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, tmp_r, init), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, receiver, dst, 0u32), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_METHOD, tmp_r, 0u32, 0u32), sp)
+    }
+    end_scope(mut c, sp)
     free_to(mut c, base)
     let _ = list.pop(mut c.private_scopes)
     val.compile_refund(mut c.meter, bytes[(u32, u32)])
     Ok(())
 }
 
-fn compile_field(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diagnostic] {
-    let index = cur_idx(c)
-    let saved = c.stack[index].field_initializer
-    c.stack[index].field_initializer = true
-    compile_expr_into(mut c, eid, dst)?
-    c.stack[index].field_initializer = saved
+fn field_key_slot(eid: u32) -> String {
+    "\u{0}field\(eid)"
+}
+
+fn emit_fields(
+    mut c: Compiler,
+    fields: List[(ast.PropKey, Option[u32])],
+    receiver: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    let tmp = alloc_reg(mut c, sp)?
+    for (field, init) in fields {
+        let mut infer = false
+        if let Some(eid) = init {
+            infer = match c.tree.exprs[int.widen(eid)].kind {
+                EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+                EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+                _ => false,
+            }
+            let index = cur_idx(c)
+            let saved = c.stack[index].field_initializer
+            c.stack[index].field_initializer = true
+            compile_expr_into(mut c, eid, tmp)?
+            c.stack[index].field_initializer = saved
+        } else {
+            let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, tmp, 0u32), sp)
+        }
+        let key = if let KComputed(eid) = field {
+            let r = alloc_reg(mut c, sp)?
+            emit_load_name(mut c, field_key_slot(eid), r, sp)
+            r
+        } else {
+            compile_prop_key_reg(mut c, clone(field), sp)?
+        }
+        let op = if infer {
+            bc.OP_OBJECT_METHOD
+        } else {
+            bc.OP_DEFINE_FIELD
+        }
+        let _ = emit(mut c, bc.enc_abc(op, receiver, key, tmp), sp)
+        free_to(mut c, key)
+    }
+    free_to(mut c, tmp)
     Ok(())
+}
+
+// A static initializer runs after method installation with the constructor
+// as its receiver. Arrows retain that receiver after this frame exits.
+fn compile_static_fields(
+    mut c: Compiler,
+    fields: List[(ast.PropKey, Option[u32])],
+    sp: val.Span,
+) -> Result[u32, val.Diagnostic] {
+    let pid: u32 = int.narrow(list.len(c.protos))
+    val.compile_charge(mut c.meter, 0, bytes[bc.FnProto] + bytes[FnCompiler])
+    list.push(
+        mut c.protos,
+        finish_proto(new_fn_comp(string.new(), false, false, false, true, false)),
+    )
+    list.push(
+        mut c.stack,
+        new_fn_comp(string.from("<static fields>"), false, false, false, true, false),
+    )
+    let receiver = alloc_reg(mut c, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0u32, 0u32), sp)
+    emit_fields(mut c, fields, receiver, sp)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_RET, receiver, 0u32, 0u32), sp)
+    let fc = option.unwrap(list.pop(mut c.stack))
+    val.compile_refund(mut c.meter, bytes[FnCompiler])
+    c.protos[int.widen(pid)] = finish_proto(take fc)
+    Ok(pid)
 }
 
 fn compile_class_ctor(
@@ -2047,18 +2163,7 @@ fn compile_class_ctor(
             pi += 1u64
         }
         // Init instance fields
-        let ftmp = alloc_reg(mut c, sp)?
-        for (fk, finit) in inst_fields {
-            if let Some(ie) = finit {
-                compile_field(mut c, ie, ftmp)?
-            } else {
-                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
-            }
-            let kr = compile_prop_key_reg(mut c, clone(fk), sp)?
-            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, tr, kr, ftmp), sp)
-            free_to(mut c, kr)
-        }
-        free_to(mut c, ftmp)
+        emit_fields(mut c, inst_fields, tr, sp)?
         match fdef.body {
             BBlock(stmts) => {
                 hoist_block(mut c, stmts, sp)?
@@ -2080,20 +2185,13 @@ fn compile_class_ctor(
             let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ARGS_REST, rest_r, 0u32, 0u32), sp)
             let sup_r = alloc_reg(mut c, sp)?
             let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, sup_r, 0u32, 0u32), sp)
-            let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_SPREAD, sup_r, this_r, rest_r), sp)
+            let result = alloc_reg(mut c, sp)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, result, sup_r, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_CALL_SPREAD, result, this_r, rest_r), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_RESULT, this_r, result, sup_r), sp)
             free_to(mut c, rest_r)
         }
-        let ftmp = alloc_reg(mut c, sp)?
-        for (fk, finit) in inst_fields {
-            if let Some(ie) = finit {
-                compile_field(mut c, ie, ftmp)?
-            } else {
-                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, ftmp, 0u32), sp)
-            }
-            let kr = compile_prop_key_reg(mut c, clone(fk), sp)?
-            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, this_r, kr, ftmp), sp)
-            free_to(mut c, kr)
-        }
+        emit_fields(mut c, inst_fields, this_r, sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_RET, this_r, 0u32, 0u32), sp)
     }
     val.compile_refund(mut c.meter, bytes[FnCompiler])
@@ -2547,12 +2645,14 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let mangled = mangle_priv(mut c, prop, sp)?
             if optional {
                 let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
+                check_private(mut c, or, mangled, sp)
                 emit_get_prop_name(mut c, dst, or, mangled, sp)?
                 let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                 patch_jmp(mut c, j_null)
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
                 patch_jmp(mut c, j_end)
             } else {
+                check_private(mut c, or, mangled, sp)
                 emit_get_prop_name(mut c, dst, or, mangled, sp)?
             }
             free_to(mut c, base)
@@ -2583,10 +2683,17 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         ) => compile_call(mut c, callee, take args, optional, false, dst, sp)?,
         ENew(callee, args) => compile_call(mut c, callee, take args, false, true, dst, sp)?,
         EAwait(sub) => {
+            if !c.stack[cur_idx(c)].is_async
+                || (c.stack[cur_idx(c)].field_initializer && !c.stack[cur_idx(c)].is_arrow) {
+                return Error(comp_err(c, sp, string.from("await outside async body")))
+            }
             compile_expr_into(mut c, sub, dst)?
             let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, dst, dst, 0u32), sp)
         },
         EYield(sub_opt, is_delegate) => {
+            if !c.stack[cur_idx(c)].is_generator || c.stack[cur_idx(c)].field_initializer {
+                return Error(comp_err(c, sp, string.from("yield outside generator body")))
+            }
             if let Some(sub) = sub_opt {
                 compile_expr_into(mut c, sub, dst)?
             } else {
@@ -2707,6 +2814,7 @@ fn compile_call(
                     j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
                 }
                 let mp = mangle_priv(mut c, prop, sp)?
+                check_private(mut c, this_r, mp, sp)
                 emit_get_prop_name(mut c, fn_r, this_r, mp, sp)?
             },
             EIndex(obj_e, idx_e, opt_m) => {

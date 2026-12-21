@@ -25,6 +25,9 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     }
     let shape: u64 = if array && vm.h.arrs[oid].props != heap.NO_HANDLE {
         int.widen(vm.h.objs[int.widen(vm.h.arrs[oid].props)].shape)
+    } else if val.is_kind(target, val.KIND_CLOSURE)
+        && vm.h.closures[oid].static_obj != heap.NO_HANDLE {
+        int.widen(vm.h.objs[int.widen(vm.h.closures[oid].static_obj)].shape)
     } else if val.is_kind(target, val.KIND_OBJ) {
         int.widen(vm.h.objs[oid].shape)
     } else {
@@ -97,13 +100,16 @@ pkg fn object_step(
     }
     let internal = {
         let name = str_js.raw_bytes(vm.h.strs, initial.key)
-        list.len(name) > 0 && name[0] == 0
+        (list.len(name) > 0 && name[0] == 0)
+            || (val.is_kind(target, val.KIND_CLOSURE) && name == b"__super__")
     }
     if internal {
         return Ok(Continue)
     }
     let owner = if val.is_kind(target, val.KIND_ARR) {
         int.widen(vm.h.arrs[oid].props)
+    } else if val.is_kind(target, val.KIND_CLOSURE) {
+        int.widen(vm.h.closures[oid].static_obj)
     } else {
         oid
     }

@@ -193,6 +193,12 @@ pkg const OP_OBJECT_METHOD: u32 = 88u32 // Define an enumerable named closure.
 
 pkg const OP_SUPER_GET: u32 = 89u32 // Read from the home object's parent with this as receiver.
 
+pkg const OP_DEFINE_FIELD: u32 = 90u32 // Create an own data property, bypassing inherited setters.
+
+pkg const OP_CHECK_PRIVATE: u32 = 91u32 // Require the declared private member on the receiver.
+
+pkg const OP_SUPER_RESULT: u32 = 92u32 // Use a replacement object returned by the base constructor.
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

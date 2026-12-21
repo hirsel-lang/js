@@ -522,7 +522,14 @@ fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
         b'b' => list.push(mut out, 8u8),
         b'f' => list.push(mut out, 12u8),
         b'v' => list.push(mut out, 11u8),
-        b'0' => list.push(mut out, 0u8),
+        b'0' if lx.pos == n || !int.is_ascii_digit(lx.src[lx.pos]) => list.push(mut out, 0u8),
+        digit if int.is_ascii_digit(
+            digit,
+        ) => return Error(lex_err(
+            lx.src,
+            lx.pos - 1,
+            string.from("invalid decimal escape in strict code"),
+        )),
         b'\n' => (),
         b'\r' => if lx.pos < n && lx.src[lx.pos] == b'\n' {
             lx.pos += 1u64
@@ -852,7 +859,8 @@ fn read_regex(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
     let mut closed = false
     while lx.pos < n {
         let b = lx.src[lx.pos]
-        if b == b'\n' || b == b'\r' {
+        if line_break(lx.src, lx.pos)
+            || (b == b'\\' && lx.pos + 1 < n && line_break(lx.src, lx.pos + 1)) {
             return Error(lex_err(lx.src, start, string.from("unterminated regex literal")))
         }
         if b == b'\\' && lx.pos + 1u64 < n {

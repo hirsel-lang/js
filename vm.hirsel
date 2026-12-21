@@ -2294,6 +2294,62 @@ fn exec_op(
         },
         52u32 => exec_def_accessor(mut vm, false, p_idx, base, a, ins),
         53u32 => exec_def_accessor(mut vm, true, p_idx, base, a, ins),
+        92u32 => {
+            let result = vm.regs[base + bc.dec_b(ins)]
+            let parent = vm.regs[base + bc.dec_c(ins)]
+            // With a derived new target, Object ignores its arguments and
+            // constructs an ordinary object with the derived prototype.
+            if val.is_kind(parent, val.KIND_NATIVE) {
+                if let NBuiltin(id) = vm.h.natives[int.widen(val.unbox_handle(parent))].id {
+                    if id == B_OBJ_CTOR {
+                        return Ok(None)
+                    }
+                }
+            }
+            if iter_object(result) {
+                // Native Error constructors allocate their own object. During
+                // super construction it takes the derived prototype. An
+                // object explicitly returned by guest code keeps its own.
+                let receiver = vm.frames[fidx].this_val
+                if val.is_kind(parent, val.KIND_NATIVE)
+                    && val.is_kind(receiver, val.KIND_OBJ)
+                    && val.is_kind(result, val.KIND_OBJ)
+                    && vm.h.objs[int.widen(val.unbox_handle(result))].sub_kind == heap.SUB_ERROR {
+                    let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
+                    vm.h.objs[int.widen(val.unbox_handle(result))].proto = proto
+                }
+                vm.frames[fidx].this_val = result
+                vm.frames[fidx].ctor_obj = result
+            }
+            vm.regs[base + a] = vm.frames[fidx].this_val
+            Ok(None)
+        },
+        91u32 => {
+            let target = vm.regs[base + a]
+            let key = val.unbox_str(load_const_val(mut vm, p_idx, bc.dec_bx(ins))?)
+            let owner = if val.is_kind(target, val.KIND_OBJ) {
+                val.unbox_handle(target)
+            } else if val.is_kind(target, val.KIND_CLOSURE) {
+                vm.h.closures[int.widen(val.unbox_handle(target))].static_obj
+            } else {
+                heap.NO_HANDLE
+            }
+            if option.is_none(heap.obj_find(vm.h, owner, key)) {
+                return Err_type(mut vm, string.from("receiver lacks private member"))
+            }
+            Ok(None)
+        },
+        90u32 => {
+            let target = vm.regs[base + a]
+            let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            let value = vm.regs[base + bc.dec_c(ins)]
+            let oid = member_object(mut vm, target)?
+            match heap.obj_set_data(mut vm.h, oid, key, value, true) {
+                Ok(true) => Ok(None),
+                Ok(false) => Err_type(mut vm, string.from("cannot define field")),
+                Error(take e) => Err_range(mut vm, take e),
+            }
+        },
         87u32 | 88u32 => {
             let target = vm.regs[base + a]
             let kv = vm.regs[base + bc.dec_b(ins)]

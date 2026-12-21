@@ -2051,6 +2051,8 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (221u32, string.from("Date.now()")))
     list.push(mut table, (222u32, string.from("Date.parse('2020-01-01')")))
     list.push(mut table, (223u32, string.from("new Date(0).getTime()")))
+    list.push(mut table, (226u32, string.from("new Date(0)[Symbol.toPrimitive]('number')")))
+    list.push(mut table, (227u32, string.from("new Date(0).toJSON()")))
     list.push(
         mut table,
         (

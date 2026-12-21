@@ -108,6 +108,7 @@ fn converts_on_driver(vm: Vm, value: u64) -> bool {
     }
     let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
     kind == heap.SUB_PLAIN
+        || kind == heap.SUB_DATE
         || kind == heap.SUB_ARGUMENTS
         || kind == heap.SUB_NUMBER
         || kind == heap.SUB_BOOLEAN
@@ -230,7 +231,7 @@ fn coerce_invoke(mut vm: Vm, mut work: CoerceWork, method: u64) -> Result[Callba
 }
 
 fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
-    if !converts_on_driver(vm, work.value) {
+    if work.method == 0 && !converts_on_driver(vm, work.value) {
         return Ok(Complete(work.value))
     }
     match work.phase {
@@ -420,4 +421,42 @@ fn keyed_roots(work: KeyedWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.scratch)
     heap.root(mut roots, work.convert.value)
     heap.root(mut roots, work.convert.method)
+}
+
+type DateJsonPhase: send = DateValue | DateMethod | DateResult
+
+type DateJsonWork: send {
+    convert: CoerceWork,
+    phase: DateJsonPhase
+}
+
+fn date_json_step(
+    mut vm: Vm,
+    mut w: DateJsonWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
+    let recv = w.convert.value
+    let method = match w.phase {
+        DateValue => {
+            let primitive = match coerce_step(mut vm, mut w.convert, reply)? {
+                Complete(value) => value,
+                take pending => return Ok(take pending),
+            }
+            if val.is_number(primitive) && !std.float.is_finite(val.unbox_f64(primitive)) {
+                return Ok(Complete(val.NULL))
+            }
+            let key = intern_or_throw(mut vm, "toISOString")?
+            match read_prop(mut vm, recv, key)? {
+                Getter(g) => {
+                    w.phase = DateMethod
+                    return Ok(Invoke(g, recv, list.new()))
+                },
+                Value(v) => v,
+            }
+        },
+        DateMethod => option.unwrap(reply),
+        DateResult => return Ok(Complete(option.unwrap(reply))),
+    }
+    w.phase = DateResult
+    Ok(Invoke(method, recv, list.new()))
 }

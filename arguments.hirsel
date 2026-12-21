@@ -37,6 +37,9 @@ fn arg_hint(
     args: List[u64],
     index: u64,
 ) -> Result[ArgHint, u64] {
+    if bid == B_DATE_CTOR && list.len(args) > 1 && index < 7 {
+        return Ok(NumberArg)
+    }
     if (bid >= B_MATH_ABS && bid <= B_MATH_FROUND)
         || bid == B_STR_FROM_CHAR_CODE
         || bid == B_STR_FROM_CODE_POINT {
@@ -126,6 +129,10 @@ fn arg_hint(
             return Ok(StringArg)
         }
         if bid == B_DATE_CTOR {
+            if val.is_kind(args[0], val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(args[0]))].sub_kind == heap.SUB_DATE {
+                return Ok(NoConversion)
+            }
             return Ok(DefaultArg)
         }
         if bid == B_U8_CTOR || bid == B_U8_FROM {

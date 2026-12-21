@@ -353,7 +353,7 @@ pkg fn to_number(mut vm: Vm, v: u64) -> Result[f64, u64] {
     if val.is_kind(v, val.KIND_OBJ) {
         let id: u64 = int.widen(val.unbox_handle(v))
         if vm.h.objs[id].sub_kind == heap.SUB_DATE {
-            return Ok(float.from_int(vm.h.objs[id].aux_i64))
+            return Ok(date_number(vm.h.objs[id].aux_i64))
         }
     }
     let s = to_string_native(mut vm, v)?
@@ -484,19 +484,64 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
 }
 
 // ---- Date ISO formatting & URLSearchParams encoding ----
-pkg fn format_iso_date(ms: i64) -> String {
-    let secs = if ms >= 0i64 {
-        ms / 1000i64
+// The Gregorian calendar repeats every 400 years. Translate the time
+// into 2000..2399 for the four-digit RFC formatter, then restore the
+// expanded year without dropping milliseconds at the TimeClip endpoints.
+const DATE_CYCLE_MS: i64 = 12622780800000i64
+
+fn date_cycles(offset: i64, size: i64) -> i64 {
+    if offset < 0 {
+        (offset - size + 1) / size
     } else {
-        (ms - 999i64) / 1000i64
+        offset / size
     }
-    let rem_ms: u32 = int.narrow(ms - secs * 1000i64)
+}
+
+fn iso_year(year: i64) -> String {
+    let expanded = year < 0 || year > 9999
+    let mut prefix = string.new()
+    if year < 0 {
+        string.push(mut prefix, "-")
+    } else if expanded {
+        string.push(mut prefix, "+")
+    }
+    let magnitude = if year < 0 {
+        -year
+    } else {
+        year
+    }
+    let digits = "\(magnitude)"
+    let width = if expanded {
+        6u64
+    } else {
+        4u64
+    }
+    for _ in string.byte_len(digits) .. width {
+        string.push(mut prefix, "0")
+    }
+    string.push(mut prefix, digits)
+    take prefix
+}
+
+pkg fn format_iso_date(ms: i64) -> String {
+    if ms == INVALID_DATE {
+        return string.from("Invalid Date")
+    }
+    let cycles = date_cycles(ms - 946684800000i64, DATE_CYCLE_MS)
+    let shifted = ms - cycles * DATE_CYCLE_MS
+    let secs = shifted / 1000i64
+    let rem_ms: u32 = int.narrow(shifted - secs * 1000i64)
     let Some(ts) = std.time.from_unix(secs, rem_ms * 1000000u32) else {
         return string.from("Invalid Date")
     }
     let mut out = string.new()
     match std.time.push_rfc3339(mut out, ts, 0i32, 3u8) {
-        Ok(()) => take out,
+        Ok(()) => {
+            let year = result.unwrap(std.int.parse_int(string.slice(out, 0, 4), 10u32))
+            let mut iso = iso_year(year + cycles * 400i64)
+            string.push(mut iso, string.slice(out, 4, string.byte_len(out)))
+            take iso
+        },
         Error(_) => string.from("Invalid Date"),
     }
 }

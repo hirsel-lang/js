@@ -295,12 +295,23 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("getTime", B_DATE_GET_TIME),
         ("valueOf", B_DATE_GET_TIME),
         ("toISOString", B_DATE_TO_ISO),
-        ("toJSON", B_DATE_TO_ISO),
+        ("toJSON", B_DATE_JSON),
+        ("toString", B_OBJ_PROTO_TO_STR),
         ("toLocaleString", B_DATE_TO_LOCALE),
         ("toLocaleDateString", B_DATE_TO_LOCALE),
     ] {
         def_obj_native(mut vm, date_proto, name, bid)?
     }
+    let primitive = mk_native(mut vm, B_DATE_PRIMITIVE, "[Symbol.toPrimitive]")?
+    let _ = heap.obj_def_data(
+        mut vm.h,
+        date_proto,
+        heap.key_from_sym(heap.SYM_TO_PRIMITIVE),
+        primitive,
+        false,
+        false,
+        true,
+    )?
     for (
         name,
         bid,

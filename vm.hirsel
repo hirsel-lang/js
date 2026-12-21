@@ -2658,8 +2658,10 @@ fn exec_op(
                 val.unbox_handle(target)
             } else if val.is_kind(target, val.KIND_CLOSURE) {
                 vm.h.closures[int.widen(val.unbox_handle(target))].static_obj
+            } else if val.is_kind(target, val.KIND_ARR) {
+                vm.h.arrs[int.widen(val.unbox_handle(target))].props
             } else {
-                heap.NO_HANDLE
+                builtin_props(vm, target)
             }
             if owner == heap.NO_HANDLE {
                 return Err_type(mut vm, string.from("receiver lacks private member"))
@@ -3461,6 +3463,7 @@ fn dispatch_call(
             if bid >= B_ARR_PUSH
                 && bid <= B_ARR_TO_SPLICED
                 && !val.is_kind(target, val.KIND_ARR)
+                && !iterator_factory(bid)
                 && !is_array_callback(bid) {
                 return Err_type(mut vm, string.from("incompatible array receiver"))
             }

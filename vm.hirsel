@@ -701,6 +701,34 @@ fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
     true
 }
 
+// A function retains one prototype across reads, constructions and instanceof.
+// Materialize it lazily, so calls that never observe it need no allocation.
+fn ordinary_prototype(mut vm: Vm, fn_v: u64) -> Result[u32, u64] {
+    let cid: u64 = int.widen(val.unbox_handle(fn_v))
+    let current = vm.h.closures[cid].class_proto
+    if current != heap.NO_HANDLE {
+        return Ok(current)
+    }
+    let pid: u64 = int.widen(vm.h.closures[cid].proto_idx)
+    if vm.h.closures[cid].home != val.UNDEFINED
+        || vm.prog.protos[pid].is_arrow
+        || vm.prog.protos[pid].is_async
+        || vm.prog.protos[pid].is_generator {
+        return Ok(heap.NO_HANDLE)
+    }
+    let proto = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    let key = intern_or_throw(mut vm, "constructor")?
+    if let Error(take e) = heap.obj_set_data(mut vm.h, proto, key, fn_v, false) {
+        return Err_range(mut vm, take e)
+    }
+    heap.gc_shade_obj(mut vm.h, proto)
+    vm.h.closures[cid].class_proto = proto
+    Ok(proto)
+}
+
 fn restricted_function_key(vm: Vm, key: u32) -> bool {
     str_js.existing(vm.h.strs, string.as_bytes("caller")) == Some(key)
         || str_js.existing(vm.h.strs, string.as_bytes("arguments")) == Some(key)
@@ -747,7 +775,7 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
         if key == vm.key_prototype {
-            let cp = vm.h.closures[int.widen(cid)].class_proto
+            let cp = ordinary_prototype(mut vm, target)?
             if cp != heap.NO_HANDLE {
                 return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
             }
@@ -2375,21 +2403,20 @@ fn exec_op(
                 Error(take e) => Err_range(mut vm, take e),
             }
         },
-        87u32 | 88u32 => {
+        87u32 | 88u32 | 93u32 | 94u32 => {
             let target = vm.regs[base + a]
             let kv = vm.regs[base + bc.dec_b(ins)]
             let method = vm.regs[base + bc.dec_c(ins)]
-            let enumerable = op == bc.OP_OBJECT_METHOD
             if converts_on_driver(vm, kv) {
                 let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
                 queue_callback_op(
                     mut vm,
-                    Keyed(start_keyed(DefineMethod(enumerable), target, kv, method, scratch)),
+                    Keyed(start_keyed(DefineMethod(op), target, kv, method, scratch)),
                     scratch,
                 )?
             } else {
                 let key = to_prop_key(mut vm, kv)?
-                define_method(mut vm, target, key, method, enumerable)?
+                define_method(mut vm, target, key, method, op)?
             }
             Ok(None)
         },
@@ -3118,8 +3145,13 @@ fn dispatch_call(
     let cid = val.unbox_handle(fn_v)
     let pr_idx = vm.h.closures[int.widen(cid)].proto_idx
     let generator = vm.prog.protos[int.widen(pr_idx)].is_generator
-    if generator && is_new {
-        return Err_type(mut vm, string.from("Generator is not a constructor"))
+    if is_new
+        && (
+            generator
+                || vm.prog.protos[int.widen(pr_idx)].is_async
+                || vm.prog.protos[int.widen(pr_idx)].is_arrow
+        ) {
+        return Err_type(mut vm, string.from("function is not a constructor"))
     }
     let params: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
     admit_bulk(mut vm, params + list.len(vm.h.closures[int.widen(cid)].upvals))?
@@ -3157,10 +3189,9 @@ fn dispatch_call(
     }
     let mut ctor_obj = val.UNDEFINED
     if is_new {
-        let proto = if cl.class_proto != heap.NO_HANDLE {
-            cl.class_proto
-        } else {
-            vm.h.proto_object
+        let proto = ordinary_prototype(mut vm, fn_v)?
+        if proto == heap.NO_HANDLE {
+            return Err_type(mut vm, string.from("method is not a constructor"))
         }
         let oid = match heap.alloc_obj(mut vm.h, proto) {
             Ok(x) => x,
@@ -3806,23 +3837,26 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     }
     vm.h.heap_bytes -= int.saturating_sub(old, size)
     vm.h.closures[id].name = take name
-    if !vm.prog.protos[int.widen(vm.h.closures[id].proto_idx)].is_arrow {
+    if target != val.UNDEFINED && !vm.prog.protos[int.widen(vm.h.closures[id].proto_idx)].is_arrow {
         heap.gc_shade(mut vm.h, target)
         vm.h.closures[id].home = target
     }
     Ok(())
 }
 
-fn define_method(
-    mut vm: Vm,
-    target: u64,
-    key: u32,
-    method: u64,
-    enumerable: bool,
-) -> Result[(), u64] {
+fn define_method(mut vm: Vm, target: u64, key: u32, method: u64, op: u32) -> Result[(), u64] {
     let oid = member_object(mut vm, target)?
-    name_member(mut vm, target, method, key, "")?
-    if let Error(take e) = heap.obj_set_data(mut vm.h, oid, key, method, enumerable) {
+    let home = if op == bc.OP_NAMED_VALUE {
+        val.UNDEFINED
+    } else {
+        target
+    }
+    let enumerable = op == bc.OP_OBJECT_METHOD || op == bc.OP_NAMED_VALUE
+    let writable = op != bc.OP_PRIVATE_METHOD
+    name_member(mut vm, home, method, key, "")?
+    if let Error(
+        take e,
+    ) = heap.obj_def_data(mut vm.h, oid, key, method, enumerable, writable, writable) {
         return Err_range(mut vm, take e)
     }
     Ok(())

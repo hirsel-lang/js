@@ -1855,6 +1855,88 @@ fn emit_store_name(
     Ok(())
 }
 
+// Keep the base and computed key alive across the RHS. GetValue converts
+// a computed name once. For a plain assignment PutValue performs that
+// conversion after the RHS, even when the base is nullish.
+type AssignmentRef = BindingRef(String) | NamedRef(u32, String, bool) | IndexedRef(u32, u32)
+
+fn assignment_ref(
+    mut c: Compiler,
+    lhs: u32,
+    read: Option[u32],
+    sp: val.Span,
+) -> Result[AssignmentRef, val.Diagnostic] {
+    let lkind: ast.ExprKind = clone(c.tree.exprs[int.widen(lhs)].kind)
+    match take lkind {
+        EIdent(name) => {
+            if let Some(dst) = read {
+                compile_expr_into(mut c, lhs, dst)?
+            }
+            Ok(BindingRef(take name))
+        },
+        EMember(obj_e, prop, false) => {
+            let or = alloc_reg(mut c, sp)?
+            if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, or, 0, 0), sp)
+                if let Some(dst) = read {
+                    let cid = add_str_const_s(mut c, prop)
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_SUPER_GET, dst, cid), sp)
+                }
+            } else {
+                compile_expr_into(mut c, obj_e, or)?
+                if let Some(dst) = read {
+                    emit_get_prop_name(mut c, dst, or, prop, sp)?
+                }
+            }
+            Ok(NamedRef(or, take prop, false))
+        },
+        EPrivMember(obj_e, prop, false) => {
+            let or = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            let mp = mangle_priv(mut c, prop, sp)?
+            if let Some(dst) = read {
+                check_private(mut c, or, mp, sp)
+                emit_get_prop_name(mut c, dst, or, mp, sp)?
+            }
+            Ok(NamedRef(or, take mp, true))
+        },
+        EIndex(obj_e, idx_e, false) => {
+            let or = alloc_reg(mut c, sp)?
+            let ir = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, obj_e, or)?
+            compile_expr_into(mut c, idx_e, ir)?
+            if let Some(dst) = read {
+                let _ = emit(mut c, bc.enc_abc(bc.OP_REQUIRE_OBJECT, or, 0, 0), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, ir, ir, 0), sp)
+                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
+            }
+            Ok(IndexedRef(or, ir))
+        },
+        _ => Error(comp_err(c, sp, string.from("invalid assignment target"))),
+    }
+}
+
+fn store_ref(
+    mut c: Compiler,
+    reference: AssignmentRef,
+    src: u32,
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    match reference {
+        BindingRef(name) => emit_store_name(mut c, name, src, sp)?,
+        NamedRef(obj, key, private) => {
+            if private {
+                check_private(mut c, obj, key, sp)
+            }
+            emit_set_prop_name(mut c, obj, key, src, sp)?
+        },
+        IndexedRef(obj, key) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, obj, key, src), sp)
+        },
+    }
+    Ok(())
+}
+
 fn emit_store_lhs_expr(
     mut c: Compiler,
     lhs: u32,
@@ -1862,33 +1944,9 @@ fn emit_store_lhs_expr(
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     let base = c.stack[cur_idx(c)].next_reg
-    let lkind: ast.ExprKind = clone(c.tree.exprs[int.widen(lhs)].kind)
-    match take lkind {
-        EIdent(name) => emit_store_name(mut c, name, src, sp)?,
-        EMember(obj_e, prop, false) => {
-            let or = alloc_reg(mut c, sp)?
-            compile_expr_into(mut c, obj_e, or)?
-            emit_set_prop_name(mut c, or, prop, src, sp)?
-            free_to(mut c, base)
-        },
-        EPrivMember(obj_e, prop, false) => {
-            let or = alloc_reg(mut c, sp)?
-            compile_expr_into(mut c, obj_e, or)?
-            let mp = mangle_priv(mut c, prop, sp)?
-            check_private(mut c, or, mp, sp)
-            emit_set_prop_name(mut c, or, mp, src, sp)?
-            free_to(mut c, base)
-        },
-        EIndex(obj_e, idx_e, false) => {
-            let or = alloc_reg(mut c, sp)?
-            let ir = alloc_reg(mut c, sp)?
-            compile_expr_into(mut c, obj_e, or)?
-            compile_expr_into(mut c, idx_e, ir)?
-            let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, or, ir, src), sp)
-            free_to(mut c, base)
-        },
-        _ => return Error(comp_err(c, sp, string.from("invalid assignment target"))),
-    }
+    let reference = assignment_ref(mut c, lhs, None, sp)?
+    store_ref(mut c, reference, src, sp)?
+    free_to(mut c, base)
     Ok(())
 }
 
@@ -1977,7 +2035,12 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                         let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, target, kr, tmp_r), sp)
                     },
                     _ => {
-                        let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_METHOD, target, kr, tmp_r), sp)
+                        let op = if let KPriv(_) = k {
+                            bc.OP_PRIVATE_METHOD
+                        } else {
+                            bc.OP_CLASS_METHOD
+                        }
+                        let _ = emit(mut c, bc.enc_abc(op, target, kr, tmp_r), sp)
                     },
                 }
                 free_to(mut c, kr)
@@ -2044,7 +2107,7 @@ fn emit_fields(
             compile_prop_key_reg(mut c, clone(field), sp)?
         }
         let op = if infer {
-            bc.OP_OBJECT_METHOD
+            bc.OP_NAMED_VALUE
         } else {
             bc.OP_DEFINE_FIELD
         }
@@ -2362,11 +2425,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             },
                             _ if infer => {
                                 let kr = compile_prop_key_reg(mut c, clone(key), sp)?
-                                let _ = emit(
-                                    mut c,
-                                    bc.enc_abc(bc.OP_OBJECT_METHOD, dst, kr, vr),
-                                    sp,
-                                )
+                                let op = if pk == PMethod {
+                                    bc.OP_OBJECT_METHOD
+                                } else {
+                                    bc.OP_NAMED_VALUE
+                                }
+                                let _ = emit(mut c, bc.enc_abc(op, dst, kr, vr), sp)
                                 free_to(mut c, kr)
                             },
                             _ => match key {
@@ -2473,7 +2537,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         EUpdate(is_inc, is_prefix, target) => {
             let cur_r = alloc_reg(mut c, sp)?
             let one_r = alloc_reg(mut c, sp)?
-            compile_expr_into(mut c, target, cur_r)?
+            let reference = assignment_ref(mut c, target, Some(cur_r), sp)?
             let _ = emit(mut c, bc.enc_abc(bc.OP_POS, cur_r, cur_r, 0u32), sp)
             if !is_prefix {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
@@ -2493,7 +2557,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 ),
                 sp,
             )
-            emit_store_lhs_expr(mut c, target, cur_r, sp)?
+            store_ref(mut c, reference, cur_r, sp)?
             if is_prefix {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, cur_r, 0u32), sp)
             }
@@ -2581,10 +2645,11 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 _ => false
             }
             if is_eq {
+                let reference = assignment_ref(mut c, lhs, None, sp)?
                 compile_expr_into(mut c, rhs, dst)?
-                emit_store_lhs_expr(mut c, lhs, dst, sp)?
+                store_ref(mut c, reference, dst, sp)?
             } else if is_short {
-                compile_expr_into(mut c, lhs, dst)?
+                let reference = assignment_ref(mut c, lhs, Some(dst), sp)?
                 let jop = match op {
                     ALogAnd => bc.OP_JMP_FALSE,
                     ALogOr => bc.OP_JMP_TRUE,
@@ -2592,12 +2657,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 }
                 let j = emit_jmp(mut c, jop, dst, sp)
                 compile_expr_into(mut c, rhs, dst)?
-                emit_store_lhs_expr(mut c, lhs, dst, sp)?
+                store_ref(mut c, reference, dst, sp)?
                 patch_jmp(mut c, j)
             } else {
                 let lr = alloc_reg(mut c, sp)?
                 let rr = alloc_reg(mut c, sp)?
-                compile_expr_into(mut c, lhs, lr)?
+                let reference = assignment_ref(mut c, lhs, Some(lr), sp)?
                 compile_expr_into(mut c, rhs, rr)?
                 let bc_op = match op {
                     AAdd => bc.OP_ADD,
@@ -2615,9 +2680,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     _ => bc.OP_NOP,
                 }
                 let _ = emit(mut c, bc.enc_abc(bc_op, dst, lr, rr), sp)
-                emit_store_lhs_expr(mut c, lhs, dst, sp)?
-                free_to(mut c, base)
+                store_ref(mut c, reference, dst, sp)?
             }
+            free_to(mut c, base)
         },
         EMember(obj_e, prop, optional) => {
             if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {

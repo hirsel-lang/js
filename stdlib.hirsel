@@ -893,7 +893,17 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
         let closure = view vm.h.closures[id]
         if key == vm.key_name
             || key == vm.key_length
-            || (key == vm.key_prototype && closure.class_proto != heap.NO_HANDLE) {
+            || (
+                key == vm.key_prototype
+                    && (
+                        closure.class_proto != heap.NO_HANDLE
+                            || (
+                                closure.home == val.UNDEFINED
+                                    && !vm.prog.protos[int.widen(closure.proto_idx)].is_arrow
+                                    && !vm.prog.protos[int.widen(closure.proto_idx)].is_async
+                            )
+                    )
+            ) {
             return true
         }
         return closure.static_obj != heap.NO_HANDLE

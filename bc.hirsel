@@ -199,6 +199,10 @@ pkg const OP_CHECK_PRIVATE: u32 = 91u32 // Require the declared private member o
 
 pkg const OP_SUPER_RESULT: u32 = 92u32 // Use a replacement object returned by the base constructor.
 
+pkg const OP_NAMED_VALUE: u32 = 93u32 // Infer a name without making a value a method.
+
+pkg const OP_PRIVATE_METHOD: u32 = 94u32 // Private methods cannot be overwritten.
+
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
 }

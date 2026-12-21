@@ -289,7 +289,7 @@ pkg type KeyedOp: send =
     | ElemDelete
     | DefineGetter
     | DefineSetter
-    | DefineMethod(bool)
+    | DefineMethod(u32)
 
 pkg type KeyedPhase: send = KeyedKey | KeyedValue | KeyedApply | KeyedGetter
 
@@ -404,8 +404,8 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
             define_accessor(mut vm, target, key, true, work.value)?
             Ok(Complete(val.UNDEFINED))
         },
-        DefineMethod(enumerable) => {
-            define_method(mut vm, target, key, work.value, enumerable)?
+        DefineMethod(op) => {
+            define_method(mut vm, target, key, work.value, op)?
             Ok(Complete(val.UNDEFINED))
         },
     }

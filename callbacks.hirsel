@@ -562,6 +562,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
             )
     )
         || bid == B_ARR_CONCAT
+        || bid == B_OBJ_ASSIGN
         || is_array_callback(bid)
         || bid == B_ARR_FROM
         || bid == B_ITER_NEXT
@@ -658,6 +659,26 @@ fn prepare_callback_op(
 ) -> Result[CallbackOp, u64] {
     if bid == B_STRUCTURED_CLONE {
         return Ok(Clone(start_clone_work(args)))
+    }
+    if bid == B_OBJ_ASSIGN {
+        let target = arg_or(args, 0)
+        if nullish(target) {
+            return Err_type(mut vm, "Object.assign requires a target")
+        }
+        let object = if iter_object(target) {
+            target
+        } else {
+            box_primitive(mut vm, target)?
+        }
+        let mut work = start_spread(vm, object, val.UNDEFINED, val.UNDEFINED)
+        let cost = list.len(args) * bytes[u64]
+        if let Error(_) = heap.charge(mut vm.h, cost) {
+            return Error(val.UNDEFINED)
+        }
+        work.reserved = cost
+        work.sources = clone(args)
+        work.next = 1
+        return Ok(Spread(take work))
     }
     if bid == B_DATE_PRIMITIVE {
         let hint = arg_or(args, 0)
@@ -1109,6 +1130,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.target)
             heap.root(mut roots, w.source)
             heap.root(mut roots, w.exclude)
+            heap.root_list(mut roots, w.sources)
             heap.root_list(mut roots, w.keys)
             heap.root(mut roots, heap.shape_value(w.shape))
             heap.root(mut roots, heap.key_value(w.key))

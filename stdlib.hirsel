@@ -1171,43 +1171,6 @@ fn invoke_builtin(
         }
         return Err_type(mut vm, string.from("incompatible primitive receiver"))
     }
-    if bid == B_OBJ_ASSIGN {
-        return {
-            let dst = arg_or(args, 0u64)
-            if !val.is_kind(dst, val.KIND_OBJ) {
-                return Err_type(mut vm, string.from("Object.assign target must be an object"))
-            }
-            let did = val.unbox_handle(dst)
-            let mut copies: u64 = list.len(args)
-            for src in args {
-                if val.is_kind(src, val.KIND_OBJ) {
-                    let sh = vm.h.objs[int.widen(val.unbox_handle(src))].shape
-                    copies += list.len(vm.h.shapes[int.widen(sh)].props)
-                }
-            }
-            admit_bulk(mut vm, copies)?
-            let mut i: u64 = 1u64
-            while i < list.len(args) {
-                let src = args[i]
-                if val.is_kind(src, val.KIND_OBJ) {
-                    let sid = val.unbox_handle(src)
-                    let sh = vm.h.objs[int.widen(sid)].shape
-                    let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-                    for pr in props {
-                        if !pr.enumerable {
-                            continue
-                        }
-                        let pv = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
-                        if let Error(take e) = heap.obj_set_data(mut vm.h, did, pr.key, pv, true) {
-                            return Err_range(mut vm, take e)
-                        }
-                    }
-                }
-                i += 1u64
-            }
-            Ok(dst)
-        }
-    }
     if bid == B_OBJ_FREEZE {
         return freeze_value(mut vm, arg_or(args, 0))
     }

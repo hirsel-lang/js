@@ -246,6 +246,9 @@ pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
 pkg type SpreadWork: send {
     target: u64,
     source: u64,
+    sources: List[u64],
+    next: u64,
+    setting: bool,
     exclude: u64,
     skip: Map[u32, bool],
     keys: List[u64],
@@ -284,6 +287,9 @@ fn start_spread(vm: Vm, target: u64, source: u64, exclude: u64) -> SpreadWork {
     SpreadWork(
         target: target,
         source: source,
+        sources: list.new(),
+        next: 0,
+        setting: false,
         exclude: exclude,
         skip: map.new(),
         keys: list.new(),
@@ -302,8 +308,12 @@ pkg fn spread_step(
     reply: Option[u64],
 ) -> Result[CallbackNext, u64] {
     if let Some(value) = reply {
-        spread_store(mut vm, work, work.key, value)?
-        return Ok(Continue)
+        if work.setting {
+            work.setting = false
+            return Ok(Continue)
+        }
+        let k = work.key
+        return spread_store(mut vm, mut work, k, value)
     }
     if work.exclude != val.UNDEFINED {
         let arr: u64 = int.widen(val.unbox_handle(work.exclude))
@@ -338,11 +348,22 @@ pkg fn spread_step(
             }
             vm.h.arrs[id].elems[at]
         }
-        spread_store(mut vm, work, key, value)?
-        return Ok(Continue)
+        return spread_store(mut vm, mut work, key, value)
     }
     if work.owner == heap.NO_HANDLE
         || at - work.elements >= list.len(vm.h.shapes[work.shape].props) {
+        if work.next < list.len(work.sources) {
+            let source = work.sources[work.next]
+            work.next += 1
+            if !nullish(source) {
+                let mut next = start_spread(vm, work.target, source, val.UNDEFINED)
+                next.next = work.next
+                next.sources = replace(mut work.sources, list.new())
+                next.reserved = work.reserved
+                work = take next
+            }
+            return Ok(Continue)
+        }
         return Ok(Complete(work.target))
     }
     let sid: u64 = int.widen(work.owner)
@@ -360,23 +381,35 @@ pkg fn spread_step(
     if prop.kind == heap.PROP_ACCESSOR {
         let getter = vm.h.objs[sid].slots[int.widen(prop.slot)]
         if !is_callable(getter) {
-            spread_store(mut vm, work, prop.key, val.UNDEFINED)?
-            return Ok(Continue)
+            return spread_store(mut vm, mut work, prop.key, val.UNDEFINED)
         }
         work.key = prop.key
         return Ok(Invoke(getter, work.source, list.new()))
     }
-    spread_store(mut vm, work, prop.key, vm.h.objs[sid].slots[int.widen(prop.slot)])?
-    Ok(Continue)
+    let value = vm.h.objs[sid].slots[int.widen(prop.slot)]
+    spread_store(mut vm, mut work, prop.key, value)
 }
 
-fn spread_store(mut vm: Vm, work: SpreadWork, key: u32, value: u64) -> Result[(), u64] {
+fn spread_store(
+    mut vm: Vm,
+    mut work: SpreadWork,
+    key: u32,
+    value: u64,
+) -> Result[CallbackNext, u64] {
+    // Assign uses Set, including inherited setters. Rest and spread define data.
+    if work.next != 0 {
+        let action = generic_set(mut vm, work.target, key, value)?
+        if let Invoke(_, _, _) = action {
+            work.setting = true
+        }
+        return Ok(take action)
+    }
     if let Error(
         take e,
     ) = heap.obj_set_data(mut vm.h, val.unbox_handle(work.target), key, value, true) {
         return Err_range(mut vm, take e)
     }
-    Ok(())
+    Ok(Continue)
 }
 
 // GetSetRecord reads size, has and keys in order. The size comparison

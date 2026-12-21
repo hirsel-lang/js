@@ -3461,7 +3461,7 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
-            if is_new && (bid == B_BIGINT_CTOR || bid == B_SYM_CTOR) {
+            if is_new && (bid == B_BIGINT_CTOR || bid == B_SYM_CTOR || bid == B_OBJ_ASSIGN) {
                 return Err_type(mut vm, "value is not a constructor")
             }
             if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))

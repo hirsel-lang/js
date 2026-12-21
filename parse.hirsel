@@ -14,6 +14,7 @@ scoped type Parser {
     pats: List[ast.PatNode],
     fns: List[ast.FnDef],
     classes: List[ast.ClassDef],
+    await_expr: bool,
     depth: u32,
     max_depth: u32
 }
@@ -36,7 +37,11 @@ fn peek_at(p: Parser, off: u64) -> lex.Token {
 }
 
 fn cur_kind(p: Parser) -> lex.TokKind {
-    clone(cur(p).kind)
+    let k = clone(cur(p).kind)
+    if k == KwAwait && !p.await_expr {
+        return Ident(string.from("await"))
+    }
+    take k
 }
 
 fn cur_span(p: Parser) -> val.Span {
@@ -504,6 +509,7 @@ pkg fn parse(
         pats: list.new(),
         fns: list.new(),
         classes: list.new(),
+        await_expr: true,
         depth: 0u32,
         max_depth: max_depth,
     )
@@ -916,6 +922,12 @@ fn parse_var_decl(
         }
         list.push(mut items, ast.VarDeclItem(pat: pat, init: init))
         if !eat(mut p, Comma) {
+            if !cur(p).line_before
+                && cur_kind(p) != Semi
+                && cur_kind(p) != RBrace
+                && cur_kind(p) != Eof {
+                return Error(err_here(p, "expected end of variable declaration"))
+            }
             break
         }
     }
@@ -1148,11 +1160,14 @@ fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, va
         },
     }
     let _ = skip_ts_type_params(mut p)
+    let outer = p.await_expr
+    p.await_expr = is_async
     let params = parse_params(mut p, false)?
     if eat(mut p, Colon) {
         skip_ts_type(mut p)?
     }
     let body = parse_block_stmts(mut p)?
+    p.await_expr = outer
     Ok(add_fn(
         mut p,
         ast.FnDef(
@@ -1373,12 +1388,15 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                     KIdent(s) => s == "constructor",
                     _ => false
                 }
+            let outer = p.await_expr
+            p.await_expr = is_async
             let params = parse_params(mut p, is_ctor)?
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
             }
             if eat(mut p, Semi) || type_only {
                 // TS overload or abstract signature: erased
+                p.await_expr = outer
                 continue
             }
             if is_ctor {
@@ -1392,6 +1410,7 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                 return Error(err_at(p, msp, string.from("invalid accessor parameters")))
             }
             let body = parse_block_stmts(mut p)?
+            p.await_expr = outer
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -1768,7 +1787,10 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
                 mut params,
                 ast.Param(pat: pat, default_val: None, is_rest: false, prop_assign: None),
             )
+            let outer = p.await_expr
+            p.await_expr = is_async
             let body = parse_arrow_body(mut p)?
+            p.await_expr = outer
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -1822,12 +1844,17 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
     }
     // Confirmed arrow! Parse params properly from scan_save.
     p.pos = scan_save
+    let outer = p.await_expr
+    // Arrow parameters inherit Await from the surrounding grammar.
+    p.await_expr = outer || is_async
     let params = parse_params(mut p, false)?
     if eat(mut p, Colon) {
         skip_ts_type(mut p)?
     }
     let _ = expect(mut p, Arrow, string.from("expected '=>'"))?
+    p.await_expr = is_async
     let body = parse_arrow_body(mut p)?
+    p.await_expr = outer
     let fidx = add_fn(
         mut p,
         ast.FnDef(
@@ -2390,11 +2417,14 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
         let key = parse_prop_key(mut p)?
         let _ = skip_ts_type_params(mut p)
         if cur_kind(p) == LParen {
+            let outer = p.await_expr
+            p.await_expr = is_async
             let params = parse_params(mut p, false)?
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
             }
             let body = parse_block_stmts(mut p)?
+            p.await_expr = outer
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(

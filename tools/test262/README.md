@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 21,913
+859 source-limit cases and 66 execution-limit cases. The floor is 21,927
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -180,3 +180,6 @@ The full run had 3,339 semantic failures (1,423 depend on descriptor APIs), 859 
 
 Object rest and spread copying getters and UTF-16 string indices raised the floor from 21,907 to 21,913.
 The full run had 3,333 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 38 execution limits.
+
+Object.assign target coercion and accessor order, scoped await and declaration terminators raised the floor from 21,913 to 21,927.
+The full run had 3,319 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 38 execution limits.

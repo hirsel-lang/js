@@ -6,6 +6,10 @@ type ArrayPhase: send =
     | ConvertFromIndex
     | SliceStart
     | SliceEnd
+    | CopyStart
+    | CopyDelete
+    | CopyRead
+    | CopyReply
     | MoveIndex
     | MoveReply
     | WriteIndex
@@ -19,6 +23,9 @@ type ArrayPhase: send =
     | CallbackReply
 
 pkg type ArrayWork: send {
+    insert: List[u64],
+    skip: u64,
+    argc: u64,
     bid: u32,
     recv: u64,
     callback: u64,
@@ -94,6 +101,7 @@ pkg type CallbackNext: send =
     | Complete(u64)
     | PublishString(StringFinishWork)
     | SearchArray(BulkArrayWork)
+    | SortCopy(SortWork)
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP
@@ -118,6 +126,9 @@ fn reverse_walk(bid: u32) -> bool {
 }
 
 fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Result[ArrayWork, u64] {
+    if bid == B_ARR_TO_SORTED && arg_or(args, 0) != val.UNDEFINED && !is_callable(args[0]) {
+        return Err_type(mut vm, "sort comparator is not a function")
+    }
     if nullish(target) {
         return Err_type(mut vm, string.from("array method requires a receiver"))
     }
@@ -128,6 +139,9 @@ fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Resul
     }
     let reducing = bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT
     Ok(ArrayWork(
+        insert: list.new(),
+        skip: 0,
+        argc: list.len(args),
         bid: bid,
         recv: receiver,
         callback: arg_or(args, 0),
@@ -160,6 +174,14 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
         } else {
             result.unwrap(float.to_int(float.trunc(n)))
         }
+    }
+    if copies_array(work.bid) {
+        if work.bid == B_ARR_WITH || work.bid == B_ARR_TO_SPLICED {
+            work.convert = coerce_start(work.callback, false)
+            work.phase = CopyStart
+            return Ok(Continue)
+        }
+        return start_copy(mut vm, mut work)
     }
     if generic_resize(work.bid) {
         return start_generic_resize(mut vm, mut work)
@@ -308,6 +330,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             work.phase = ArrayRead
             return Ok(Continue)
         },
+        CopyStart | CopyDelete | CopyRead | CopyReply => return copy_step(mut vm, mut work, reply),
         MoveIndex
             | MoveReply
             | WriteIndex
@@ -827,6 +850,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
             heap.root(mut roots, w.current)
+            heap.root_list(mut roots, w.insert)
             heap.root_list(mut roots, w.out)
         },
         Sort(w) => {
@@ -1104,6 +1128,11 @@ fn launch_call(
         SearchArray(take search) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
             work.op = BulkArray(take search)
+            list.push(mut vm.callback_work, take work)
+        },
+        SortCopy(take sort) => {
+            vm.h.heap_bytes -= callback_reservation(work.op)
+            work.op = Sort(take sort)
             list.push(mut vm.callback_work, take work)
         },
         PublishString(take text) => {

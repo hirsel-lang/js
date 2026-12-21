@@ -3548,9 +3548,18 @@ fn dispatch_call(
                 return queue_callback_op(mut vm, Args(take work), ret_reg)
             }
             // Generic methods read and coerce length before any index arguments.
-            if (is_array_search(bid) || bid == B_ARR_SLICE || generic_resize(bid))
+            if (
+                is_array_search(bid)
+                    || bid == B_ARR_SLICE
+                    || generic_resize(bid)
+                    || copies_array(bid)
+            )
                 && !val.is_kind(target, val.KIND_ARR) {
                 let mut work = start_array_work(mut vm, bid, target, args)?
+                if bid == B_ARR_TO_SPLICED && list.len(args) > 2 {
+                    charge_out(mut vm, mut work, list.len(args) - 2)?
+                    work.insert = clone(list.slice(args, 2, list.len(args)))
+                }
                 if bid == B_ARR_PUSH || bid == B_ARR_UNSHIFT {
                     charge_out(mut vm, mut work, list.len(args))?
                     work.out = take args

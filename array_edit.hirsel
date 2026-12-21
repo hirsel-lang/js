@@ -357,3 +357,98 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     let removed = replace(mut work.removed, list.new())
     array_edit_result(mut vm, mut work, take removed)
 }
+
+// Change-by-copy methods on array-like receivers read through holes. Get
+// only retained positions, in result order, and sort after every getter.
+fn copies_array(bid: u32) -> bool {
+    bid == B_ARR_TO_REVERSED
+        || bid == B_ARR_TO_SORTED
+        || bid == B_ARR_WITH
+        || bid == B_ARR_TO_SPLICED
+}
+
+fn start_copy(mut vm: Vm, mut w: ArrayWork) -> Result[CallbackNext, u64] {
+    w.size = w.size - w.skip + list.len(w.insert)
+    if w.size > 9007199254740991 {
+        return Err_type(mut vm, "too many array elements")
+    }
+    if w.size > 4294967295 {
+        return Err_range(mut vm, "invalid array length")
+    }
+    w.phase = CopyRead
+    Ok(Continue)
+}
+
+fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if let CopyStart | CopyDelete = w.phase {
+        let v = match coerce_step(mut vm, mut w.convert, reply)? {
+            Complete(x) => x,
+            take pending => return Ok(take pending),
+        }
+        let length: i64 = int.narrow(w.size)
+        let n = search_start(mut vm, v, length)?
+        if let CopyDelete = w.phase {
+            let count: u64 = int.narrow(order.max(n, 0))
+            w.skip = order.min(count, w.size - w.index)
+        } else if w.bid == B_ARR_WITH {
+            if n < -length || n >= length {
+                return Err_range(mut vm, "invalid replacement index")
+            }
+            w.index = int.narrow(array_clamp(n, length))
+        } else {
+            w.index = int.narrow(array_clamp(n, length))
+            if w.argc > 1 {
+                w.convert = coerce_start(w.this_arg, false)
+                w.phase = CopyDelete
+                return Ok(Continue)
+            }
+            if w.argc == 1 {
+                w.skip = w.size - w.index
+            }
+        }
+        return start_copy(mut vm, mut w)
+    }
+    let i = list.len(w.out)
+    if i == w.size {
+        let elems = replace(mut w.out, list.new())
+        let moved = i * bytes[u64]
+        vm.h.heap_bytes -= moved
+        w.reserved -= moved
+        let aid = match heap.alloc_arr(mut vm.h, take elems) {
+            Ok(id) => id,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        let result = val.box_obj(val.KIND_ARR, aid)
+        if w.bid == B_ARR_TO_SORTED {
+            return Ok(SortCopy(start_sort_work(mut vm, B_ARR_SORT, result, [w.callback])?))
+        }
+        return Ok(Complete(result))
+    }
+    let value = if let Some(v) = reply {
+        v
+    } else if w.bid == B_ARR_WITH && i == w.index {
+        w.this_arg
+    } else if i >= w.index && i - w.index < list.len(w.insert) {
+        w.insert[i - w.index]
+    } else {
+        let at = if w.bid == B_ARR_TO_REVERSED {
+            w.size - 1 - i
+        } else if i >= w.index {
+            i - list.len(w.insert) + w.skip
+        } else {
+            i
+        }
+        let key = intern_or_throw(mut vm, "\(at)")?
+        match read_prop(mut vm, w.recv, key)? {
+            Getter(g) => {
+                w.phase = CopyReply
+                return Ok(Invoke(g, w.recv, list.new()))
+            },
+            Value(v) => v,
+        }
+    }
+    charge_out(mut vm, mut w, 1)?
+    list.push(mut w.out, value)
+    w.phase = CopyRead
+    Ok(Continue)
+}

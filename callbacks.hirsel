@@ -859,7 +859,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Finally(_) => 0,
         Entries(w) => w.reserved,
         SetOperation(_) => 0,
-        Spread(_) => 0,
+        Spread(w) => w.reserved,
         ErrorText(_) => 0,
         ToKey(_) => 0,
     }
@@ -1108,6 +1108,8 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         Spread(w) => {
             heap.root(mut roots, w.target)
             heap.root(mut roots, w.source)
+            heap.root(mut roots, w.exclude)
+            heap.root_list(mut roots, w.keys)
             heap.root(mut roots, heap.shape_value(w.shape))
             heap.root(mut roots, heap.key_value(w.key))
         },

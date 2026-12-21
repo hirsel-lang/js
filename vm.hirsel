@@ -1214,43 +1214,6 @@ fn read_elem(mut vm: Vm, target: u64, idx_val: u64) -> Result[PropertyRead, u64]
     read_prop(mut vm, target, key)
 }
 
-fn rest_width(vm: Vm, src: u64) -> u64 {
-    if val.is_kind(src, val.KIND_OBJ) {
-        list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(val.unbox_handle(src))].shape)].props)
-    } else {
-        0
-    }
-}
-
-/// A new object with the own enumerable properties of `src` whose keys are not in `keys`, which
-/// are primitives (`OP_TO_KEY` converts a computed key); the caller admits the work.
-fn object_rest(mut vm: Vm, src: u64, keys: List[u64]) -> Result[u64, u64] {
-    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    if val.is_kind(src, val.KIND_OBJ) {
-        let mut skip: Map[u32, bool] = map.new()
-        for key in keys {
-            let k = to_prop_key(mut vm, key)?
-            map.insert(mut skip, k, true)
-        }
-        let sid = val.unbox_handle(src)
-        let sh = vm.h.objs[int.widen(sid)].shape
-        let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-        for pr in props {
-            if !pr.enumerable || map.contains(skip, pr.key) {
-                continue
-            }
-            let pv = vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)]
-            if let Error(take e) = heap.obj_set_data(mut vm.h, oid, pr.key, pv, true) {
-                return Err_range(mut vm, take e)
-            }
-        }
-    }
-    Ok(val.box_obj(val.KIND_OBJ, oid))
-}
-
 pkg fn set_elem(mut vm: Vm, target: u64, idx_val: u64, value: u64) -> Result[(), u64] {
     write_elem(mut vm, target, idx_val, value, None)
 }
@@ -2686,10 +2649,9 @@ fn exec_op(
         51u32 => {
             let target = vm.regs[base + a]
             let src = vm.regs[base + bc.dec_b(ins)]
-            if val.is_kind(src, val.KIND_OBJ) {
-                let shape: u64 = int.widen(vm.h.objs[int.widen(val.unbox_handle(src))].shape)
-                let work = SpreadWork(target: target, source: src, shape: shape, cursor: 0, key: 0)
-                queue_callback_op(mut vm, Spread(work), base + a)?
+            if !nullish(src) {
+                let work = start_spread(vm, target, src, val.UNDEFINED)
+                queue_callback_op(mut vm, Spread(take work), base + a)?
             }
             Ok(None)
         },
@@ -3414,19 +3376,12 @@ fn exec_op(
         71u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
             let excl = vm.regs[base + bc.dec_c(ins)]
-            let excluded = if val.is_kind(excl, val.KIND_ARR) {
-                list.len(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
-            } else {
-                0
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
             }
-            admit_bulk(mut vm, excluded + rest_width(vm, src))?
-            let keys: List[u64] = if val.is_kind(excl, val.KIND_ARR) {
-                clone(vm.h.arrs[int.widen(val.unbox_handle(excl))].elems)
-            } else {
-                list.new()
-            }
-            let rest = object_rest(mut vm, src, keys)?
-            vm.regs[base + a] = rest
+            let work = start_spread(vm, val.box_obj(val.KIND_OBJ, oid), src, excl)
+            queue_callback_op(mut vm, Spread(take work), base + a)?
             Ok(None)
         },
         72u32 => {

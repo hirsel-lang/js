@@ -241,13 +241,59 @@ pkg fn entries_roots(work: EntriesWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.out)
 }
 
-// Object spread copies own enumerable properties one at a time, so a getter runs as a frame.
+// Spread and rest share CopyDataProperties. Snapshot the initial keys but
+// recheck the descriptor after each getter. Excluded keys never invoke Get.
 pkg type SpreadWork: send {
     target: u64,
     source: u64,
+    exclude: u64,
+    skip: Map[u32, bool],
+    keys: List[u64],
+    reserved: u64,
+    owner: u32,
+    elements: u64,
     shape: u64,
     cursor: u64,
     key: u32
+}
+
+fn start_spread(vm: Vm, target: u64, source: u64, exclude: u64) -> SpreadWork {
+    let id: u64 = int.widen(val.unbox_handle(source))
+    let array = val.is_kind(source, val.KIND_ARR)
+    let owner = if array {
+        vm.h.arrs[id].props
+    } else if val.is_kind(source, val.KIND_CLOSURE) {
+        vm.h.closures[id].static_obj
+    } else if val.is_kind(source, val.KIND_OBJ) {
+        val.unbox_handle(source)
+    } else {
+        builtin_props(vm, source)
+    }
+    let shape: u64 = if owner == heap.NO_HANDLE {
+        0
+    } else {
+        int.widen(vm.h.objs[int.widen(owner)].shape)
+    }
+    let elements: u64 = if array {
+        list.len(vm.h.arrs[id].elems)
+    } else if val.is_str(source) {
+        int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(source)))
+    } else {
+        0
+    }
+    SpreadWork(
+        target: target,
+        source: source,
+        exclude: exclude,
+        skip: map.new(),
+        keys: list.new(),
+        reserved: 0,
+        owner: owner,
+        elements: elements,
+        shape: shape,
+        cursor: 0,
+        key: 0,
+    )
 }
 
 pkg fn spread_step(
@@ -257,13 +303,57 @@ pkg fn spread_step(
 ) -> Result[CallbackNext, u64] {
     if let Some(value) = reply {
         spread_store(mut vm, work, work.key, value)?
+        return Ok(Continue)
     }
-    let sid: u64 = int.widen(val.unbox_handle(work.source))
-    if work.cursor >= list.len(vm.h.shapes[work.shape].props) {
+    if work.exclude != val.UNDEFINED {
+        let arr: u64 = int.widen(val.unbox_handle(work.exclude))
+        let index = list.len(work.keys)
+        if index < list.len(vm.h.arrs[arr].elems) {
+            let item = vm.h.arrs[arr].elems[index]
+            let key = to_prop_key(mut vm, item)?
+            let cost = bytes[u64] + bytes[(u32, bool)]
+            if let Error(_) = heap.charge(mut vm.h, cost) {
+                return Error(val.UNDEFINED)
+            }
+            work.reserved += cost
+            list.push(mut work.keys, heap.key_value(key))
+            map.insert(mut work.skip, key, true)
+            return Ok(Continue)
+        }
+        work.exclude = val.UNDEFINED
+    }
+    let at = work.cursor
+    if at < work.elements {
+        let key = intern_or_throw(mut vm, "\(at)")?
+        work.cursor += 1
+        if map.contains(work.skip, key) {
+            return Ok(Continue)
+        }
+        let value = if val.is_str(work.source) {
+            str_slice(mut vm, val.unbox_str(work.source), int.narrow(at), int.narrow(at + 1))?
+        } else {
+            let id: u64 = int.widen(val.unbox_handle(work.source))
+            if at >= list.len(vm.h.arrs[id].elems) || vm.h.arrs[id].elems[at] == val.HOLE {
+                return Ok(Continue)
+            }
+            vm.h.arrs[id].elems[at]
+        }
+        spread_store(mut vm, work, key, value)?
+        return Ok(Continue)
+    }
+    if work.owner == heap.NO_HANDLE
+        || at - work.elements >= list.len(vm.h.shapes[work.shape].props) {
         return Ok(Complete(work.target))
     }
-    let prop = vm.h.shapes[work.shape].props[work.cursor]
+    let sid: u64 = int.widen(work.owner)
+    let key = vm.h.shapes[work.shape].props[at - work.elements].key
     work.cursor += 1
+    if map.contains(work.skip, key) || heap.private_key(vm.h, key) {
+        return Ok(Continue)
+    }
+    let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[sid].shape, key) else {
+        return Ok(Continue)
+    }
     if !prop.enumerable {
         return Ok(Continue)
     }

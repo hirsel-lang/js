@@ -3684,6 +3684,14 @@ fn exec_set_global(
     let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
     let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
     let sid = intern_bytes(mut vm, take kbs)?
+    if option.is_none(global_get(vm, sid)) {
+        return Err_ref(mut vm, string.from("assignment to an unresolvable reference"))
+    }
+    if str_js.existing(vm.h.strs, string.as_bytes("undefined")) == Some(sid)
+        || str_js.existing(vm.h.strs, string.as_bytes("Infinity")) == Some(sid)
+        || str_js.existing(vm.h.strs, string.as_bytes("NaN")) == Some(sid) {
+        return Err_type(mut vm, string.from("cannot assign to a read-only global"))
+    }
     global_set(mut vm, sid, vm.regs[base + a])
     Ok(None)
 }

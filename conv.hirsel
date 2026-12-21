@@ -256,7 +256,7 @@ pkg fn str_to_number(s: String) -> f64 {
         neg = true;
         pos0 = 1u64
     }
-    if !neg && pos0 + 2u64 <= n && raw[pos0] == b'0' {
+    if pos0 == 0 && pos0 + 2u64 <= n && raw[pos0] == b'0' {
         let c1 = raw[pos0 + 1u64]
         let rad: u32 = if c1 == b'x' || c1 == b'X' {
             16u32
@@ -275,10 +275,36 @@ pkg fn str_to_number(s: String) -> f64 {
             }
         }
     }
-    let clean = if raw[0u64] == b'+' {
-        result.unwrap(string.from_utf8(clone(list.slice(raw, 1u64, n))))
+    // The host parser uses JSON decimal syntax. ECMAScript also permits
+    // leading zeroes, an omitted integer part and a trailing decimal point.
+    let mut at = pos0
+    if at == n || (raw[at] != b'.' && (raw[at] < b'0' || raw[at] > b'9')) {
+        return std.float.NAN
+    }
+    while at + 1 < n && raw[at] == b'0' && raw[at + 1] >= b'0' && raw[at + 1] <= b'9' {
+        at += 1
+    }
+    let mut clean = string.new()
+    if neg {
+        string.push(mut clean, "-")
+    }
+    if at < n && raw[at] == b'.' {
+        if at + 1 >= n || raw[at + 1] < b'0' || raw[at + 1] > b'9' {
+            return std.float.NAN
+        }
+        string.push(mut clean, "0")
+    }
+    let mut dot = at
+    while dot < n && raw[dot] >= b'0' && raw[dot] <= b'9' {
+        dot += 1
+    }
+    if dot < n
+        && raw[dot] == b'.'
+        && (dot + 1 == n || raw[dot + 1] == b'e' || raw[dot + 1] == b'E') {
+        string.push(mut clean, string.slice(trimmed, at, dot))
+        string.push(mut clean, string.slice(trimmed, dot + 1, n))
     } else {
-        clone(trimmed)
+        string.push(mut clean, string.slice(trimmed, at, n))
     }
     match std.float.parse64(clean) {
         Ok(f) => f,

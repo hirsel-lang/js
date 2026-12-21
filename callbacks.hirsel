@@ -109,10 +109,15 @@ fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Resul
     if nullish(target) {
         return Err_type(mut vm, string.from("array method requires a receiver"))
     }
+    let receiver = if val.is_str(target) || val.is_bool(target) || val.is_number(target) {
+        box_primitive(mut vm, target)?
+    } else {
+        target
+    }
     let reducing = bid == B_ARR_REDUCE || bid == B_ARR_REDUCE_RIGHT
     Ok(ArrayWork(
         bid: bid,
-        recv: target,
+        recv: receiver,
         callback: arg_or(args, 0),
         this_arg: if reducing {
             val.UNDEFINED

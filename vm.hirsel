@@ -663,6 +663,50 @@ fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
     Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)])
 }
 
+// An array's named-property object also represents the array in a chain
+// of ordinary prototypes. Its indexed properties and length stay live.
+fn array_props(mut vm: Vm, target: u64) -> Result[u32, u64] {
+    let id: u64 = int.widen(val.unbox_handle(target))
+    if vm.h.arrs[id].props == heap.NO_HANDLE {
+        let proto = vm.h.arrs[int.widen(vm.h.proto_array)].props
+        let props = match heap.alloc_obj(mut vm.h, proto) {
+            Ok(p) => p,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        heap.gc_shade_obj(mut vm.h, props)
+        vm.h.arrs[id].props = props
+    }
+    let props = vm.h.arrs[id].props
+    heap.gc_shade(mut vm.h, target)
+    vm.h.objs[int.widen(props)].sub_kind = heap.SUB_ARRAY_PROPS
+    vm.h.objs[int.widen(props)].boxed = target
+    Ok(props)
+}
+
+fn inherited_array(vm: Vm, oid: u32) -> Option[u64] {
+    let mut cur = vm.h.objs[int.widen(oid)].proto
+    let mut hops = 0u32
+    while cur != heap.NO_HANDLE && hops < 64u32 {
+        let obj = view vm.h.objs[int.widen(cur)]
+        if obj.sub_kind == heap.SUB_ARRAY_PROPS {
+            return Some(obj.boxed)
+        }
+        cur = obj.proto
+        hops += 1u32
+    }
+    None
+}
+
+fn inherited_array_key(vm: Vm, oid: u32, key: u32) -> bool {
+    let Some(array) = inherited_array(vm, oid) else {
+        return false
+    }
+    if let Some(i) = key_index(vm, key) {
+        return array_property(vm, int.widen(val.unbox_handle(array)), i) != val.HOLE
+    }
+    key == vm.key_length || option.is_some(intrinsic(vm, CLS_ARR, key))
+}
+
 fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
     if !val.is_kind(target, val.KIND_ARR) {
         return false
@@ -798,6 +842,9 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             }
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
+        if let Some(array) = inherited_array(vm, oid) {
+            return read_prop(mut vm, array, key)
+        }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }
     let props = promise_props(vm, target)
@@ -845,6 +892,9 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 return Ok(Value(vm.h.function_value))
             }
             if cp != heap.NO_HANDLE {
+                if vm.h.objs[int.widen(cp)].sub_kind == heap.SUB_ARRAY_PROPS {
+                    return Ok(Value(vm.h.objs[int.widen(cp)].boxed))
+                }
                 return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
             }
         }
@@ -983,6 +1033,12 @@ fn write_prop(
             vm.h.closures[int.widen(cid)].class_proto = vm.h.proto_function
             return Ok(())
         }
+        if key == vm.key_prototype && val.is_kind(value, val.KIND_ARR) {
+            let props = array_props(mut vm, value)?
+            heap.gc_shade_obj(mut vm.h, props)
+            vm.h.closures[int.widen(cid)].class_proto = props
+            return Ok(())
+        }
         if key == vm.key_prototype && val.is_kind(value, val.KIND_OBJ) {
             heap.gc_shade(mut vm.h, value)
             vm.h.closures[int.widen(cid)].class_proto = val.unbox_handle(value)
@@ -1018,17 +1074,7 @@ fn write_prop(
         if let Some(take work) = array_resize(mut vm, target, key, value)? {
             return write_resize(mut vm, take work, destination)
         }
-        let id: u64 = int.widen(val.unbox_handle(target))
-        if vm.h.arrs[id].props == heap.NO_HANDLE {
-            let proto = vm.h.arrs[int.widen(vm.h.proto_array)].props
-            let props = match heap.alloc_obj(mut vm.h, proto) {
-                Ok(p) => p,
-                Error(take e) => return Err_range(mut vm, take e),
-            }
-            heap.gc_shade_obj(mut vm.h, props)
-            vm.h.arrs[id].props = props
-        }
-        let props = vm.h.arrs[id].props
+        let props = array_props(mut vm, target)?
         match heap.obj_set_data(mut vm.h, props, key, value, true) {
             Ok(true) => Ok(()),
             Ok(false) => Err_type(mut vm, string.from("Cannot write array property")),
@@ -2105,7 +2151,7 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             } else if val.is_kind(target, val.KIND_OBJ) {
                 match heap.obj_find(vm.h, val.unbox_handle(target), key) {
                     Some(_) => true,
-                    None => false
+                    None => inherited_array_key(vm, val.unbox_handle(target), key)
                 }
             } else if val.is_kind(target, val.KIND_ARR) {
                 if key == vm.key_length {
@@ -2783,6 +2829,10 @@ fn exec_op(
                 vm.h.objs[int.widen(val.unbox_handle(target))].proto = heap.NO_HANDLE
             } else if !iter_object(proto) {
                 return Err_type(mut vm, "class parent has an invalid prototype")
+            } else if val.is_kind(proto, val.KIND_ARR) {
+                let props = array_props(mut vm, proto)?
+                heap.gc_shade_obj(mut vm.h, props)
+                vm.h.objs[int.widen(val.unbox_handle(target))].proto = props
             } else if val.is_kind(target, val.KIND_OBJ) && val.is_kind(proto, val.KIND_OBJ) {
                 heap.gc_shade(mut vm.h, proto)
                 vm.h.objs[int.widen(val.unbox_handle(target))].proto = val.unbox_handle(proto)
@@ -3587,6 +3637,10 @@ fn native_instance(vm: Vm, lhs: u64, rhs: u64) -> bool {
         let n = view vm.h.natives[int.widen(val.unbox_handle(rhs))]
         if n.name == "Array" {
             return val.is_kind(lhs, val.KIND_ARR)
+                || (
+                    val.is_kind(lhs, val.KIND_OBJ)
+                        && option.is_some(inherited_array(vm, val.unbox_handle(lhs)))
+                )
         }
         if n.name == "Number" || n.name == "String" || n.name == "Boolean" {
             if !val.is_kind(lhs, val.KIND_OBJ) {

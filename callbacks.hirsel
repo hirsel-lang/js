@@ -406,6 +406,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
         } else if val.is_kind(recv, val.KIND_OBJ) {
             let key = intern_or_throw(mut vm, "\(i)")?
             if option.is_none(heap.obj_find(vm.h, val.unbox_handle(recv), key))
+                && !inherited_array_key(vm, val.unbox_handle(recv), key)
                 && !has_own_key(vm, recv, key) {
                 None
             } else {

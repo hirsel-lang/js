@@ -171,6 +171,7 @@ type CreateWork: send {
     object: u64,
     source: u64,
     shape: u32,
+    elements: u64,
     cursor: u64,
     count: u64,
     key: u32,
@@ -219,15 +220,14 @@ fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64
         return Err_type(mut vm, "Property descriptor must be an object")
     }
     let index: u64 = int.widen(val.unbox_handle(source))
-    let shape = if val.is_kind(source, val.KIND_OBJ) {
-        vm.h.objs[index].shape
+    let owner = descriptor_owner(vm, source)
+    let shape = if owner != heap.NO_HANDLE {
+        vm.h.objs[int.widen(owner)].shape
     } else {
         0u32
     }
-    let count = if val.is_kind(source, val.KIND_ARR) {
+    let elements = if val.is_kind(source, val.KIND_ARR) {
         list.len(vm.h.arrs[index].elems)
-    } else if val.is_kind(source, val.KIND_OBJ) {
-        list.len(vm.h.shapes[int.widen(shape)].props)
     } else {
         0u64
     }
@@ -245,7 +245,8 @@ fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64
         source: source,
         shape: shape,
         cursor: 0,
-        count: count,
+        elements: elements,
+        count: elements + list.len(vm.h.shapes[int.widen(shape)].props),
         key: 0u32,
         descriptor: arg_or(args, 2),
         attribute: 0,
@@ -608,15 +609,29 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
             let pos = w.cursor
             w.cursor += 1
             let src = w.source
-            if val.is_kind(src, val.KIND_ARR) {
+            if pos < w.elements {
                 let idx: u64 = int.widen(val.unbox_handle(src))
+                w.key = val.unbox_str(index_key(mut vm, pos)?)
                 if pos >= list.len(vm.h.arrs[idx].elems) || vm.h.arrs[idx].elems[pos] == val.HOLE {
+                    let owner = descriptor_owner(vm, src)
+                    if owner == heap.NO_HANDLE {
+                        return Ok(Continue)
+                    }
+                    let Some(
+                        prop,
+                    ) = heap.shape_lookup(vm.h, vm.h.objs[int.widen(owner)].shape, w.key) else {
+                        return Ok(Continue)
+                    }
+                    if !prop.enumerable {
+                        return Ok(Continue)
+                    }
+                }
+            } else {
+                let key = vm.h.shapes[int.widen(w.shape)].props[pos - w.elements].key
+                if val.is_kind(src, val.KIND_ARR) && option.is_some(key_index(vm, key)) {
                     return Ok(Continue)
                 }
-                w.key = val.unbox_str(index_key(mut vm, pos)?)
-            } else {
-                let key = vm.h.shapes[int.widen(w.shape)].props[pos].key
-                let current = vm.h.objs[int.widen(val.unbox_handle(src))].shape
+                let current = vm.h.objs[int.widen(descriptor_owner(vm, src))].shape
                 let Some(prop) = heap.shape_lookup(vm.h, current, key) else {
                     return Ok(Continue)
                 }

@@ -2916,7 +2916,7 @@ fn exec_op(
             if heap.private_key(vm.h, key) {
                 return define_private_field(mut vm, oid, key, value)
             }
-            match heap.obj_set_data(mut vm.h, oid, key, value, true) {
+            match heap.create_data(mut vm.h, oid, key, value) {
                 Ok(true) => Ok(None),
                 Ok(false) => Err_type(mut vm, string.from("cannot define field")),
                 Error(take e) => Err_range(mut vm, take e),

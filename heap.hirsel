@@ -1309,6 +1309,28 @@ pkg fn redefine(
     Ok(())
 }
 
+// CreateDataProperty, unlike assignment, replaces all attributes and
+// never dispatches a setter. Some callers deliberately ignore false.
+pkg fn create_data(mut h: JsHeap, id: u32, key: u32, value: u64) -> Result[bool, String] {
+    let shape = h.objs[int.widen(id)].shape
+    let Some(old) = shape_lookup(h, shape, key) else {
+        return obj_set_data(mut h, id, key, value, true)
+    }
+    if h.objs[int.widen(id)].frozen || !old.configurable {
+        return Ok(false)
+    }
+    let prop = ShapeProp(
+        key: key,
+        slot: old.slot,
+        kind: PROP_DATA,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+    )
+    redefine(mut h, id, prop, value, val.UNDEFINED)?
+    Ok(true)
+}
+
 pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
     let sh_id = h.objs[int.widen(obj_id)].shape
     let Some(sp) = shape_lookup(h, sh_id, key) else {

@@ -138,27 +138,31 @@ pkg fn revive_step(
             return Ok(Complete(rv))
         }
         let holder = val.unbox_handle(child.holder)
-        if val.is_kind(child.holder, val.KIND_ARR) {
+        let key = val.unbox_str(child.key)
+        if rv == val.UNDEFINED {
+            let _ = delete_property(mut vm, child.holder, key)
+        } else if val.is_kind(child.holder, val.KIND_ARR) {
             let parent_at = list.len(work.stack) - 1
             let index = work.stack[parent_at].cursor - 1
             let aid: u64 = int.widen(holder)
-            if index < list.len(vm.h.arrs[aid].elems) {
-                heap.gc_shade(mut vm.h, rv)
-                vm.h.arrs[aid].elems[index] = if rv == val.UNDEFINED {
-                    val.HOLE
-                } else {
-                    rv
+            let props = vm.h.arrs[aid].props
+            if is_frozen(vm, child.holder) {
+                return Ok(Continue)
+            }
+            if props != heap.NO_HANDLE
+                && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key)) {
+                if let Error(take e) = heap.create_data(mut vm.h, props, key, rv) {
+                    return Err_range(mut vm, take e)
                 }
-            } else if rv != val.UNDEFINED {
-                set_elem(mut vm, child.holder, array_index(index), rv)?
+            } else if index < list.len(vm.h.arrs[aid].elems) {
+                heap.gc_shade(mut vm.h, rv)
+                vm.h.arrs[aid].elems[index] = rv
+            } else if !vm.h.arrs[aid].fixed_length {
+                let resize = prepare_resize(mut vm, child.holder, index + 1, Some(index), rv)?
+                write_resize(mut vm, take resize, None)?
             }
-        } else {
-            let key = val.unbox_str(child.key)
-            if rv == val.UNDEFINED {
-                let _ = heap.obj_delete(mut vm.h, holder, key)
-            } else if let Error(take e) = heap.obj_set_data(mut vm.h, holder, key, rv, true) {
-                return Err_range(mut vm, take e)
-            }
+        } else if let Error(take e) = heap.create_data(mut vm.h, holder, key, rv) {
+            return Err_range(mut vm, take e)
         }
         return Ok(Continue)
     }
@@ -174,8 +178,13 @@ pkg fn revive_step(
     work.stack[at].cursor += 1
     if val.is_kind(value, val.KIND_ARR) {
         let key = index_key(mut vm, cursor)?
-        let current = array_slot(vm, value, cursor)
-        push_revive(mut vm, mut work, value, key, current)?
+        match read_prop(mut vm, value, val.unbox_str(key))? {
+            Value(current) => push_revive(mut vm, mut work, value, key, current)?,
+            Getter(g) => {
+                work.reading = Some((value, key))
+                return Ok(Invoke(g, value, list.new()))
+            },
+        }
     } else {
         let shape = work.stack[at].shape
         let prop = vm.h.shapes[shape].props[cursor]

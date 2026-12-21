@@ -143,24 +143,7 @@ fn from_push(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext,
         if val.is_kind(work.target, val.KIND_OBJ) {
             let key = intern_or_throw(mut vm, "\(at)")?
             let oid = val.unbox_handle(work.target)
-            if let Some(old) = heap.shape_lookup(vm.h, vm.h.objs[int.widen(oid)].shape, key) {
-                if !old.configurable || is_frozen(vm, work.target) {
-                    return Err_type(mut vm, "cannot redefine array element")
-                }
-                let prop = heap.ShapeProp(
-                    key: key,
-                    slot: old.slot,
-                    kind: heap.PROP_DATA,
-                    enumerable: true,
-                    writable: true,
-                    configurable: true,
-                )
-                if let Error(take e) = heap.redefine(mut vm.h, oid, prop, value, val.UNDEFINED) {
-                    return Err_range(mut vm, take e)
-                }
-                return Ok(Continue)
-            }
-            match heap.obj_set_data(mut vm.h, oid, key, value, true) {
+            match heap.create_data(mut vm.h, oid, key, value) {
                 Ok(true) => (),
                 Ok(false) => return Err_type(mut vm, "cannot define array element"),
                 Error(take e) => return Err_range(mut vm, take e),

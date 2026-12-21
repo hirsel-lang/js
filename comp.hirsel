@@ -2920,13 +2920,6 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
                             _ => false,
                         }
-                        if let KIdent(name) = key {
-                            if pk == PInit && !infer {
-                                compile_expr_into(mut c, val_e, vr)?
-                                emit_set_prop_name(mut c, dst, name, vr, sp)?
-                                continue
-                            }
-                        }
                         // Compute and coerce the property key before the value.
                         let kr = compile_prop_key_reg(mut c, clone(key), sp)?
                         if let KComputed(_) = key {

@@ -67,6 +67,7 @@ pkg type CallbackOp: send =
     | BulkArray(BulkArrayWork)
     | Object(ObjectWork)
     | Create(CreateWork)
+    | Bind(BindWork)
     | ObjectTag(u64)
     | Resize(ResizeWork)
     | ArrayEdit(ArrayEditWork)
@@ -584,6 +585,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || uses_regex_work(bid, args)
         || uses_object_work(bid)
         || uses_descriptors(bid)
+        || bid == B_FN_BIND
         || bid == B_OBJECT_TAG
         || bid == B_JSON_STRINGIFY
         || bid == B_JSON_PARSE
@@ -830,6 +832,9 @@ fn prepare_callback_op(
     if uses_descriptors(bid) {
         return Ok(Create(start_create(mut vm, bid, args)?))
     }
+    if bid == B_FN_BIND {
+        return Ok(Bind(start_bind(mut vm, recv, args)?))
+    }
     Ok(Array(start_array_work(mut vm, bid, recv, args)?))
 }
 
@@ -846,6 +851,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         BulkArray(mut work) => bulk_array_step(mut vm, mut work),
         Object(mut work) => object_step(mut vm, mut work, reply),
         Create(mut work) => create_step(mut vm, mut work, reply),
+        Bind(mut work) => bind_step(mut vm, mut work, reply),
         ObjectTag(target) => object_tag(mut vm, target, reply),
         Resize(mut work) => resize_step(mut vm, mut work),
         ArrayEdit(mut work) => array_edit_step(mut vm, mut work),
@@ -896,6 +902,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
                 }
             ),
         ObjectTag(_) => 0,
+        Bind(w) => list.len(w.args) * bytes[u64],
         Resize(w) => w.unfilled,
         ArrayEdit(w) => w.reserved,
         Regex(w) => w.reserved + w.match_reservation,
@@ -1059,6 +1066,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root_list(mut roots, w.out)
         },
         Create(w) => create_roots(w, mut roots),
+        Bind(w) => {
+            heap.root(mut roots, w.target)
+            heap.root(mut roots, w.receiver)
+            heap.root_list(mut roots, w.args)
+        },
         ObjectTag(target) => heap.root(mut roots, target),
         Object(w) => {
             heap.root(mut roots, w.target)
@@ -1369,5 +1381,85 @@ pkg fn drop_unwound_callback_work(mut vm: Vm) {
         }
         let work = option.unwrap(list.pop(mut vm.callback_work))
         release_callback_work(mut vm, work)
+    }
+}
+
+// Function.prototype.bind observes the target's own length and then its
+// name. Both can run guest getters, including a getter that throws.
+type BindPhase: send = BindLength | BindLengthReply | BindName | BindNameReply
+
+type BindWork: send {
+    phase: BindPhase,
+    target: u64,
+    receiver: u64,
+    length: u64,
+    args: List[u64]
+}
+
+fn start_bind(mut vm: Vm, target: u64, args: List[u64]) -> Result[BindWork, u64] {
+    if !is_callable(target) {
+        return Err_type(mut vm, "bind requires a callable receiver")
+    }
+    let count = list.len(args)
+    admit_bulk(mut vm, count)?
+    let start = order.min(1u64, count)
+    if let Error(_) = heap.charge(mut vm.h, (count - start) * bytes[u64]) {
+        return Error(val.UNDEFINED)
+    }
+    Ok(BindWork(
+        phase: BindLength,
+        target: target,
+        receiver: arg_or(args, 0),
+        length: val.box_i32(0),
+        args: clone(list.slice(args, start, count)),
+    ))
+}
+
+fn bind_step(mut vm: Vm, mut w: BindWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
+    if let BindLength | BindLengthReply = w.phase {
+        let v = if let Some(value) = reply {
+            value
+        } else if has_own_key(vm, w.target, vm.key_length) {
+            match read_prop(mut vm, w.target, vm.key_length)? {
+                Getter(g) => {
+                    w.phase = BindLengthReply
+                    return Ok(Invoke(g, w.target, list.new()))
+                },
+                Value(value) => value,
+            }
+        } else {
+            val.UNDEFINED
+        }
+        if val.is_number(v) {
+            let remaining = float.trunc(val.unbox_f64(v)) - float.from_int(list.len(w.args))
+            if float.gt(remaining, 0.0) {
+                w.length = val.box_num(remaining)
+            }
+        }
+        w.phase = BindName
+        return Ok(Continue)
+    }
+    let v = if let Some(value) = reply {
+        value
+    } else {
+        match read_prop(mut vm, w.target, vm.key_name)? {
+            Getter(g) => {
+                w.phase = BindNameReply
+                return Ok(Invoke(g, w.target, list.new()))
+            },
+            Value(value) => value,
+        }
+    }
+    let suffix = if val.is_str(v) {
+        to_string_native(mut vm, v)?
+    } else {
+        string.new()
+    }
+    let name = alloc_str_val(mut vm, "bound \(suffix)")?
+    let args = replace(mut w.args, list.new())
+    vm.h.heap_bytes -= list.len(args) * bytes[u64]
+    match heap.alloc_bound(mut vm.h, w.target, name, w.length, w.receiver, take args) {
+        Ok(id) => Ok(Complete(val.box_obj(val.KIND_BOUND, id))),
+        Error(take e) => Err_range(mut vm, take e),
     }
 }

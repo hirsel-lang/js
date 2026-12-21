@@ -289,6 +289,9 @@ fn descriptor_read(
 
 // Reading a descriptor copies the slots, without invoking the getter.
 fn descriptor_owner(vm: Vm, target: u64) -> u32 {
+    if target == vm.h.function_value {
+        return vm.h.proto_function
+    }
     let id: u64 = int.widen(val.unbox_handle(target))
     if val.is_kind(target, val.KIND_OBJ) {
         return val.unbox_handle(target)

@@ -2656,46 +2656,6 @@ fn invoke_builtin(
                 Ok(()) => alloc_str_val(mut vm, take out),
                 Error(_) => Err_syntax(mut vm, string.from("URIError: URI malformed")),
             }
-            // ---- Function.prototype.call / apply / bind ----
-        }
-    }
-    if bid == B_FN_BIND {
-        if !is_callable(recv) {
-            return Err_type(mut vm, string.from("bind requires a callable receiver"))
-        }
-        return {
-            let tv = arg_or(args, 0u64)
-            admit_bulk(mut vm, list.len(args))?
-            let mut rest: List[u64] = list.new()
-            let mut i: u64 = 1u64
-            while i < list.len(args) {
-                list.push(mut rest, args[i]);
-                i += 1u64
-            }
-            let id: u64 = int.widen(val.unbox_handle(recv))
-            let (arity, take target_name) = if val.is_kind(recv, val.KIND_BOUND) {
-                (vm.h.bounds[id].arity, to_string_native(mut vm, vm.h.bounds[id].name)?)
-            } else if val.is_kind(recv, val.KIND_CLOSURE) {
-                let proto = vm.h.closures[id].proto_idx
-                (int.widen(vm.prog.protos[int.widen(proto)].arity), clone(vm.h.closures[id].name))
-            } else {
-                (native_arity(vm.h.natives[id]), clone(vm.h.natives[id].name))
-            }
-            let remaining = if function_owns(vm, recv, vm.key_length) {
-                arity - order.min(arity, list.len(rest))
-            } else {
-                0
-            }
-            let name = if function_owns(vm, recv, vm.key_name) {
-                alloc_str_val(mut vm, "bound \(target_name)")?
-            } else {
-                alloc_str_val(mut vm, "bound ")?
-            }
-            let bid_h = match heap.alloc_bound(mut vm.h, recv, name, remaining, tv, take rest) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_obj(val.KIND_BOUND, bid_h))
         }
     }
     if bid == B_GEN_RETURN || bid == B_GEN_THROW || bid == B_GEN_NEXT {

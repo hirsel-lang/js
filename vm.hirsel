@@ -935,7 +935,9 @@ fn native_is(vm: Vm, value: u64, bid: u32) -> bool {
 }
 
 fn builtin_props(vm: Vm, target: u64) -> u32 {
-    if val.is_kind(target, val.KIND_PROMISE) {
+    if val.is_kind(target, val.KIND_BOUND) {
+        vm.h.bounds[int.widen(val.unbox_handle(target))].props
+    } else if val.is_kind(target, val.KIND_PROMISE) {
         vm.h.promises[int.widen(val.unbox_handle(target))].props
     } else if val.is_kind(target, val.KIND_MAP) {
         vm.h.maps[int.widen(val.unbox_handle(target))].props
@@ -953,7 +955,9 @@ fn builtin_props(vm: Vm, target: u64) -> u32 {
 fn set_builtin_props(mut vm: Vm, target: u64, props: u32) {
     let id: u64 = int.widen(val.unbox_handle(target))
     heap.gc_shade_obj(mut vm.h, props)
-    if val.is_kind(target, val.KIND_PROMISE) {
+    if val.is_kind(target, val.KIND_BOUND) {
+        vm.h.bounds[id].props = props
+    } else if val.is_kind(target, val.KIND_PROMISE) {
         vm.h.promises[id].props = props
     } else if val.is_kind(target, val.KIND_MAP) {
         vm.h.maps[id].props = props
@@ -1046,11 +1050,13 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(Value(vm.h.bounds[id].name))
         }
         if key == vm.key_length {
-            return Ok(Value(array_index(vm.h.bounds[id].arity)))
+            return Ok(Value(vm.h.bounds[id].arity))
         }
         if restricted_function_key(vm, key) {
             return Err_type(mut vm, string.from("restricted function property"))
         }
+        let proto = val.box_obj(val.KIND_OBJ, vm.h.proto_function)
+        return read_prop(mut vm, proto, key)
     }
     if val.is_kind(target, val.KIND_NATIVE) {
         let id: u64 = int.widen(val.unbox_handle(target))
@@ -4540,7 +4546,11 @@ fn member_object(mut vm: Vm, target: u64) -> Result[u32, u64] {
         Ok(val.unbox_handle(target))
     } else if val.is_kind(target, val.KIND_ARR) {
         array_props(mut vm, target)
-    } else if builtin_parent(vm, target) != heap.NO_HANDLE {
+    } else if target == vm.h.function_value {
+        Ok(vm.h.proto_function)
+    } else if builtin_parent(vm, target) != heap.NO_HANDLE
+        || native_is(vm, target, B_PROM_CTOR)
+        || val.is_kind(target, val.KIND_BOUND) {
         let props = builtin_props(vm, target)
         if props != heap.NO_HANDLE {
             return Ok(props)

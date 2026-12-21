@@ -189,6 +189,16 @@ fn next_conversion(
     args: List[u64],
     from: u64,
 ) -> Result[Option[(u64, ArgHint)], u64] {
+    // split applies ToUint32(limit) before ToString(separator). Re-enter
+    // with the primitive limit to process the separator only afterwards.
+    if bid == B_STR_SPLIT && from == 0 && list.len(args) >= 2 {
+        if converts_on_driver(vm, args[1]) {
+            return Ok(Some((1, NumberArg)))
+        }
+        if val.is_kind(args[1], val.KIND_SYMBOL) || val.is_kind(args[1], val.KIND_BIGINT) {
+            return Err_type(mut vm, "invalid split limit")
+        }
+    }
     let mut at = from
     while at < list.len(args) {
         let value = args[at]

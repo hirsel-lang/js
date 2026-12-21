@@ -649,8 +649,6 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
         Some(CLS_BYTES)
     } else if val.is_kind(target, val.KIND_GEN) {
         Some(CLS_GEN)
-    } else if val.is_kind(target, val.KIND_OBJ) {
-        Some(CLS_OBJECT)
     } else {
         None
     }
@@ -711,8 +709,10 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
         } else {
             CLS_OBJECT
         }
-        if let Some(entry) = intrinsic(vm, class, key) {
-            return read_intrinsic(mut vm, target, entry)
+        if class != CLS_OBJECT {
+            if let Some(entry) = intrinsic(vm, class, key) {
+                return read_intrinsic(mut vm, target, entry)
+            }
         }
     }
     if let Some(class) = receiver_class(vm, target) {
@@ -720,10 +720,22 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
             return read_intrinsic(mut vm, target, entry)
         }
     }
-    match intrinsic(vm, CLS_OBJECT, key) {
-        Some(entry) => read_intrinsic(mut vm, target, entry),
-        None => Ok(val.UNDEFINED),
+    let Some(entry) = intrinsic(vm, CLS_OBJECT, key) else {
+        return Ok(val.UNDEFINED)
     }
+    // Object.create(null) and its descendants do not inherit Object methods.
+    if val.is_kind(target, val.KIND_OBJ) {
+        let mut current = val.unbox_handle(target)
+        let mut hops = 0u32
+        while current != vm.h.proto_object {
+            if current == heap.NO_HANDLE || hops >= 64u32 {
+                return Ok(val.UNDEFINED)
+            }
+            current = vm.h.objs[int.widen(current)].proto
+            hops += 1
+        }
+    }
+    read_intrinsic(mut vm, target, entry)
 }
 
 fn read_intrinsic(mut vm: Vm, target: u64, entry: Intrinsic) -> Result[u64, u64] {

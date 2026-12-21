@@ -294,6 +294,16 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         def_method(mut vm, statics2, string.from(name), bid)?
     }
     let statics3 = ctor_class(vm, string.from("String"))?
+    let string_proto = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_string = string_proto
+    vm.h.objs[int.widen(string_proto)].sub_kind = heap.SUB_STRING_PROTO
+    let string_name = heap.intern_str(mut vm.h, "String")?
+    let string_ctor = option.unwrap(global_get(vm, string_name))
+    let length = heap.intern_str(mut vm.h, "length")?
+    let _ = heap.obj_set_data(mut vm.h, string_proto, length, val.box_i32(0i32), false)?
+    let _ = heap.obj_set_data(mut vm.h, string_proto, constructor, string_ctor, false)?
+    def_intrinsic(mut vm, statics3, "prototype", Fixed(val.box_obj(val.KIND_OBJ, string_proto)))?
+    def_intrinsic(mut vm, CLS_STR, "constructor", Fixed(string_ctor))?
     for (
         name,
         bid,
@@ -456,7 +466,9 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
     }
     if val.is_kind(target, val.KIND_OBJ) {
         let sub = vm.h.objs[int.widen(val.unbox_handle(target))].sub_kind
-        let class = if sub == heap.SUB_DATE {
+        let class = if sub == heap.SUB_STRING_PROTO {
+            CLS_STR
+        } else if sub == heap.SUB_DATE {
             CLS_DATE
         } else if sub == heap.SUB_URL_PARAMS {
             CLS_URLP

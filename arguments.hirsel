@@ -22,6 +22,7 @@ pkg type ArgsWork: send {
     elements: Option[List[u64]],
     element: u64,
     converting: bool,
+    converting_receiver: bool,
     convert: CoerceWork,
     called: bool,
     reserved: u64
@@ -242,6 +243,7 @@ fn start_args_work(
         elements: None,
         element: 0,
         converting: false,
+        converting_receiver: false,
         convert: coerce_start(val.UNDEFINED, false),
         called: false,
         reserved: 0,
@@ -263,6 +265,26 @@ fn args_keep_element(mut vm: Vm, mut work: ArgsWork, value: u64) -> Result[(), u
 fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
     if work.called {
         return Ok(Complete(option.unwrap(reply)))
+    }
+    // Generic string methods apply RequireObjectCoercible and ToString
+    // to this before any argument conversions, including guest callbacks.
+    if work.converting_receiver {
+        let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
+            Complete(value) => value,
+            take pending => return Ok(take pending),
+        }
+        if val.is_kind(primitive, val.KIND_SYMBOL) {
+            return Err_type(mut vm, string.from("Cannot convert a Symbol to a string"))
+        }
+        let text = if primitive == val.box_obj(val.KIND_OBJ, vm.h.proto_string) {
+            alloc_str_val(mut vm, string.new())?
+        } else {
+            to_str_val(mut vm, primitive)?
+        }
+        work.receiver = text
+        work.this_arg = text
+        work.converting_receiver = false
+        return Ok(Continue)
     }
     if work.converting {
         let value = match coerce_step(mut vm, mut work.convert, reply)? {

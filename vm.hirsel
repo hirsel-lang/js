@@ -2708,6 +2708,15 @@ fn dispatch_call(
             }
         }
         if let Some((bid, target)) = receiver {
+            if bid >= B_STR_CHAR_AT && bid <= B_STR_CONCAT && !val.is_str(target) {
+                if nullish(target) {
+                    return Err_type(mut vm, string.from("string method requires a receiver"))
+                }
+                let mut work = start_args_work(vm, fn_v, this_v, target, bid, is_new, take args)
+                work.converting_receiver = true
+                work.convert = coerce_start(target, true)
+                return queue_callback_op(mut vm, Args(take work), ret_reg)
+            }
             // Generic search reads and coerces length before fromIndex.
             if is_array_search(bid) && !val.is_kind(target, val.KIND_ARR) {
                 let work = start_array_work(mut vm, bid, target, args)?

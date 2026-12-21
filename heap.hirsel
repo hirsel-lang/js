@@ -77,6 +77,8 @@ pkg const SUB_ITER: u8 = 5u8
 
 pkg const SUB_GUEST_ITER: u8 = 6u8
 
+pkg const SUB_STRING_PROTO: u8 = 7u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`
@@ -312,6 +314,7 @@ pkg type JsHeap: send {
     // Builtin prototype object handles
     proto_object: u32,
     proto_array: u32,
+    proto_string: u32,
     proto_error: u32,
     error_prototypes: Map[String, u32],
     // Logical heap byte accounting
@@ -397,6 +400,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         symbol_floor: 0,
         proto_object: NO_HANDLE,
         proto_array: NO_HANDLE,
+        proto_string: NO_HANDLE,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         heap_bytes: 0u64,
@@ -1395,6 +1399,9 @@ pkg fn gc_begin(mut h: JsHeap) {
     h.gc_outer = 0
     h.gc_inner = 0
     gc_shade_obj(mut h, h.proto_object)
+    if h.proto_string != NO_HANDLE {
+        gc_shade_obj(mut h, h.proto_string)
+    }
     if h.proto_array != NO_HANDLE {
         gc_shade(mut h, val.box_obj(val.KIND_ARR, h.proto_array))
     }

@@ -31,6 +31,7 @@ pkg type ReplaceWork: send {
     end: u64,
     replacement: u64,
     copied: u64,
+    name_end: u64,
     out: Bytes,
     reserved: u64
 }
@@ -93,6 +94,7 @@ pkg fn start_replace_work(
         end: 0,
         replacement: replacement,
         copied: 0,
+        name_end: 0,
         out: list.new(),
         reserved: 0,
     ))
@@ -180,10 +182,20 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
         work.offset_units += int.widen(count)
         return Ok(Continue)
     }
+    let groups = if regex {
+        let rid: u64 = int.widen(val.unbox_handle(work.pattern))
+        admit_bulk(mut vm, re_js.names_size(vm.h.regexes[rid].compiled))?
+        capture_object(mut vm, rid, work.capture_args)?
+    } else {
+        val.UNDEFINED
+    }
     let offset = array_index(work.offset_units)
     let receiver = work.recv
     replace_call_arg(mut vm, mut work, offset)?
     replace_call_arg(mut vm, mut work, receiver)?
+    if groups != val.UNDEFINED {
+        replace_call_arg(mut vm, mut work, groups)?
+    }
     let args = replace(mut work.capture_args, list.new())
     let moved = list.len(args) * bytes[u64]
     work.reserved -= moved
@@ -227,6 +239,38 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
     if at == count {
         return Ok(true)
     }
+    if first == b'$' && next == b'<' {
+        let rid: u64 = int.widen(val.unbox_handle(work.pattern))
+        let cost = re_js.names_size(vm.h.regexes[rid].compiled)
+        if cost > 0 {
+            // Scan at most one byte per transition and remember a missing
+            // delimiter so later openers do not re-scan the same suffix.
+            let end = order.max(work.name_end, at + 2)
+            if end < count && str_js.raw_bytes(vm.h.strs, sid)[end] != b'>' {
+                work.name_end = end + 1
+                return Ok(false)
+            }
+            if end < count {
+                admit_bulk(mut vm, cost)?
+                let raw = str_js.raw_bytes(vm.h.strs, sid)
+                let name = list.slice(raw, at + 2, end)
+                for (key, slot) in re_js.named_slots(vm.h.regexes[rid].compiled) {
+                    if string.as_bytes(key) == name {
+                        if let Some(m) = view work.capture_spans {
+                            if slot <= list.len(m.groups) {
+                                if let Some(span) = m.groups[slot - 1] {
+                                    work.expansion = Some((span.start, span.end))
+                                }
+                            }
+                        }
+                        break
+                    }
+                }
+                work.copied = end + 1
+                return Ok(false)
+            }
+        }
+    }
     work.copied += 1
     if first == b'$' && at + 1 < count {
         if next == b'$' {
@@ -260,6 +304,7 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
 }
 
 fn finish_replacement(mut vm: Vm, mut work: ReplaceWork, size: u64) {
+    work.name_end = 0
     work.capture_spans = None
     vm.h.heap_bytes -= work.match_reservation
     work.match_reservation = 0

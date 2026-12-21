@@ -773,7 +773,7 @@ pkg fn clear_collection(mut h: JsHeap, is_map: bool, id: u64) {
 }
 
 pkg fn alloc_regex(mut h: JsHeap, take compiled: re_js.Compiled) -> Result[u32, String] {
-    charge(mut h, REGEX_BYTES)?
+    charge(mut h, REGEX_BYTES + re_js.names_size(compiled))?
     let regex = JsRegex(
         alive: true,
         mark: gc_new_mark(h),
@@ -2044,6 +2044,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             freed
         },
         9u8 => {
+            let freed = REGEX_BYTES + re_js.names_size(h.regexes[i].compiled)
             h.regexes[
                 i
             ] = JsRegex(
@@ -2054,7 +2055,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 last_index: 0u32,
             )
             list.push(mut h.free_regexes, id)
-            REGEX_BYTES
+            freed
         },
         10u8 => {
             let freed = 32u64 + list.len(h.bigints[i].value.limbs) * 4u64

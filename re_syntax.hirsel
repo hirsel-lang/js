@@ -334,11 +334,21 @@ fn validate_class(pat: String, mut at: u64, unicode: bool) -> Result[(), String]
 // The stack records whether a closed group can be quantified. Forward
 // references are resolved once, after all capture declarations are known.
 pkg fn validate(pat: String, flags: String) -> Result[Flags, String] {
+    let (f, _, _) = parse_pattern(pat, flags)?
+    Ok(f)
+}
+
+fn parse_pattern(
+    pat: String,
+    flags: String,
+) -> Result[(Flags, PatternInfo, Map[u64, (u32, u64)]), String] {
     let f = parse_flags(flags)?
     let raw = string.as_bytes(pat)
     let n = list.len(raw)
     let mut groups: List[bool] = list.new()
-    let mut names: Map[String, bool] = map.new()
+    let mut names: Map[String, u64] = map.new()
+    let mut info = PatternInfo(source: clone(pat), names: list.new(), retained: 0)
+    let mut links: Map[u64, (u32, u64)] = map.new()
     let mut refs: List[u64] = list.new()
     let mut ranges = NameRanges(start: list.new(), part: list.new())
     let mut named = false
@@ -373,9 +383,11 @@ pkg fn validate(pat: String, flags: String) -> Result[Flags, String] {
                     if map.contains(names, name) {
                         return Error(string.from("duplicate capture name"))
                     }
-                    map.insert(mut names, take name, true)
                     named = true
                     count += 1
+                    info.retained += string.byte_len(name) + bytes[(String, u64)]
+                    list.push(mut info.names, (clone(name), count))
+                    map.insert(mut names, take name, count)
                 }
             } else {
                 count += 1
@@ -457,10 +469,11 @@ pkg fn validate(pat: String, flags: String) -> Result[Flags, String] {
             let Some(take name) = capture_name(pat, mut next, mut ranges) else {
                 return Error(string.from("invalid named backreference"))
             }
-            if !map.contains(names, name) {
+            let Some(slot) = map.get(names, name) else {
                 return Error(string.from("unknown capture name"))
             }
+            map.insert(mut links, pos, (int.narrow(slot), next))
         }
     }
-    Ok(f)
+    Ok((f, take info, take links))
 }

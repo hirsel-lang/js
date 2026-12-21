@@ -207,6 +207,23 @@ fn regex_advance(mut vm: Vm, mut work: RegexWork, at: u64) {
     work.phase = RegexSearch
 }
 
+// A named capture is an ordinary indexed capture as well. Reuse its
+// already materialized string and preserve unmatched names as undefined.
+fn capture_object(mut vm: Vm, rid: u64, values: List[u64]) -> Result[u64, u64] {
+    let slots = clone(re_js.named_slots(vm.h.regexes[rid].compiled))
+    if list.len(slots) == 0 {
+        return Ok(val.UNDEFINED)
+    }
+    let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    for (name, index) in slots {
+        def_data_prop(mut vm, id, name, arg_or(values, index))?
+    }
+    Ok(val.box_obj(val.KIND_OBJ, id))
+}
+
 fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
     let (first, end, count, span) = {
         let Some(m) = view work.current else {
@@ -273,7 +290,8 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     // Track a UTF-16 cursor so successive matchAll entries never rescan
     // earlier prefixes. Publish the match metadata on the result array.
     let width = first - work.indexed_bytes
-    if !admit_native_leaf(mut vm, width)? {
+    let rid: u64 = int.widen(val.unbox_handle(work.regex))
+    if !admit_native_leaf(mut vm, width + re_js.names_size(vm.h.regexes[rid].compiled))? {
         return Ok(Continue)
     }
     let units = {
@@ -282,12 +300,15 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     }
     work.indexed_units += int.widen(units)
     work.indexed_bytes = first
+    let groups = capture_object(mut vm, rid, work.captures)?
     let values = replace(mut work.captures, list.new())
     let entry = regex_array(mut vm, mut work, take values)?
     let index = intern_or_throw(mut vm, string.from("index"))?
     let input = intern_or_throw(mut vm, string.from("input"))?
     write_prop(mut vm, entry, index, array_index(work.indexed_units), None)?
     write_prop(mut vm, entry, input, work.input, None)?
+    let key = intern_or_throw(mut vm, "groups")?
+    write_prop(mut vm, entry, key, groups, None)?
     if !work.repeated {
         return Ok(Complete(entry))
     }

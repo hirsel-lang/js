@@ -105,9 +105,29 @@ type BtProg: send {
     flags: Flags
 }
 
+type PatternInfo: send {
+    source: String,
+    names: List[(String, u64)],
+    retained: u64
+}
+
 pkg opaque type Compiled: send =
-    Linear(regex.Regex, regex.Cache, Flags, String)
-    | Backtrack(BtProg, String)
+    Linear(regex.Regex, regex.Cache, Flags, PatternInfo)
+    | Backtrack(BtProg, PatternInfo)
+
+pkg fn named_slots(c: Compiled) -> View[List[(String, u64)]] in c {
+    match c {
+        Linear(_, _, _, info) => view info.names,
+        Backtrack(_, info) => view info.names,
+    }
+}
+
+pkg fn names_size(c: Compiled) -> u64 {
+    match c {
+        Linear(_, _, _, info) => info.retained,
+        Backtrack(_, info) => info.retained,
+    }
+}
 
 /// A pattern with no program: what the slot of a freed regular expression holds.
 pkg fn vacant() -> Compiled {
@@ -125,7 +145,7 @@ pkg fn vacant() -> Compiled {
                 unicode: false,
             ),
         ),
-        string.new(),
+        PatternInfo(source: string.new(), names: list.new(), retained: 0),
     )
 }
 
@@ -163,8 +183,8 @@ pkg fn match_scratch(c: Compiled, allowance: u64) -> u64 {
 
 pkg fn source_of(c: Compiled) -> String {
     match c {
-        Linear(_, _, _, s) => clone(s),
-        Backtrack(_, s) => clone(s),
+        Linear(_, _, _, info) => clone(info.source),
+        Backtrack(_, info) => clone(info.source),
     }
 }
 
@@ -238,6 +258,7 @@ fn to_std_pattern(pat: String, f: Flags) -> String {
 
 // ---- Backtracker parser ----
 type BtParser {
+    links: Map[u64, (u32, u64)],
     src: Bytes,
     pos: u64,
     nodes: List[Node],
@@ -512,6 +533,16 @@ fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
                 return Error(string.from("trailing backslash"))
             }
             p.pos += 1u64
+            if e == b'k' {
+                let link = match map.get(p.links, p.pos) {
+                    Some((slot, next)) => Some((slot, next)),
+                    None => None,
+                }
+                if let Some((slot, next)) = link {
+                    p.pos = next
+                    return Ok(bt_add(mut p, BackRef(slot)))
+                }
+            }
             Ok(
                 match e {
                     b'd' => bt_add(mut p, Digit(false)),
@@ -546,16 +577,17 @@ fn bt_parse_atom(mut p: BtParser, depth: u32) -> Result[u32, String] {
 }
 
 pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
-    let f = validate(pat, flags_str)?
+    let (f, take info, take links) = parse_pattern(pat, flags_str)?
     let std_pat = to_std_pattern(pat, f)
     match regex.new(std_pat) {
         Ok(take re) => {
             let cache = regex.cache_with_budget(re, 65536u64)
-            Ok(Linear(take re, take cache, f, clone(pat)))
+            Ok(Linear(take re, take cache, f, take info))
         },
         Error(Syntax(se)) => {
             // Fall back to fuel-charged backtracker for lookarounds & backreferences!
             let mut p = BtParser(
+                links: take links,
                 src: clone(string.as_bytes(pat)),
                 pos: 0u64,
                 nodes: list.new(),
@@ -568,7 +600,7 @@ pkg fn compile(pat: String, flags_str: String) -> Result[Compiled, String] {
             let BtParser(nodes: take bt_nodes, groups: bt_groups, ..) = take p
             Ok(Backtrack(
                 BtProg(nodes: take bt_nodes, root: root, num_groups: bt_groups, flags: f),
-                clone(pat),
+                take info,
             ))
         },
         Error(TooBig(_)) => Error(string.from("regular expression too large")),

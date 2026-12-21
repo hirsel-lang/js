@@ -566,7 +566,11 @@ fn prepare_callback_op(
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
     }
     if uses_regex_work(bid, args) {
-        return Ok(Regex(start_regex_work(bid, recv, args)))
+        let mut work = start_regex_work(bid, recv, args)
+        if bid == B_STR_SPLIT {
+            work.limit = split_limit(mut vm, args)?
+        }
+        return Ok(Regex(take work))
     }
     if bid == B_ARR_SORT || bid == B_ARR_TO_SORTED {
         return Ok(Sort(start_sort_work(mut vm, bid, recv, args)?))

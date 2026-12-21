@@ -1416,19 +1416,23 @@ fn invoke_builtin(
     }
     if bid == B_STR_SPLIT {
         return {
+            let limit = split_limit(mut vm, args)?
             let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
             let sep_v = arg_or(args, 0u64)
             let mut out: List[u64] = list.new()
-            if sep_v == val.UNDEFINED {
+            if limit == 0 {
+                // ToString(separator) may still fail, even for an empty result.
+                let _ = to_string_native(mut vm, sep_v)?
+            } else if sep_v == val.UNDEFINED {
                 list.push(mut out, recv)
             } else {
                 let sep = to_string_native(mut vm, sep_v)?
                 if string.byte_len(sep) == 0u64 {
                     let sid = val.unbox_str(recv)
                     let len = str_js.utf16_len(vm.h.strs, sid)
-                    admit_bulk(mut vm, int.widen(len))?
+                    admit_bulk(mut vm, order.min(limit, int.widen(len)))?
                     let mut i: u32 = 0u32
-                    while i < len {
+                    while i < len && list.len(out) < limit {
                         list.push(mut out, str_slice(mut vm, sid, i, i + 1u32)?)
                         i += 1u32
                     }
@@ -1437,6 +1441,9 @@ fn invoke_builtin(
                     let mut at: u64 = 0u64
                     while let Some((piece, next)) = std.string.next_split(s, at, sep) {
                         list.push(mut out, alloc_str_val(mut vm, string.from(piece))?)
+                        if list.len(out) == limit {
+                            break
+                        }
                         at = next
                     }
                 }

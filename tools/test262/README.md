@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 20,519
+859 source-limit cases and 66 execution-limit cases. The floor is 20,547
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -83,3 +83,6 @@ The full run had 4,699 semantic failures (1,423 depend on descriptor APIs), 859 
 The descriptor count is a subset of semantic failures. It counts distinct
 failing test files containing a direct `Object.defineProperty(` or
 `Object.defineProperties(` call. It does not change the partition or floor.
+
+String split limits, capture insertion and empty regular expression matches raised the floor from 20,519 to 20,547.
+The full run had 4,671 semantic failures (1,423 depend on descriptor APIs), 859 source limits and 66 execution limits.

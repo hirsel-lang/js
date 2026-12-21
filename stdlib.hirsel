@@ -2281,7 +2281,7 @@ fn invoke_builtin(
                     }
                 }
             }
-            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+            let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_date) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)
             }

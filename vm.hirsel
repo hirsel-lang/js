@@ -792,6 +792,25 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
         }
     }
+    let prototype = if val.is_kind(target, val.KIND_MAP) {
+        vm.h.proto_map
+    } else if val.is_kind(target, val.KIND_SET) {
+        vm.h.proto_set
+    } else if val.is_kind(target, val.KIND_PROMISE) {
+        vm.h.proto_promise
+    } else if val.is_kind(target, val.KIND_REGEX) {
+        vm.h.proto_regex
+    } else {
+        heap.NO_HANDLE
+    }
+    if prototype != heap.NO_HANDLE {
+        if let Some(class) = receiver_class(vm, target) {
+            if let Some(entry) = intrinsic(vm, class, key) {
+                return Ok(Value(read_intrinsic(mut vm, target, entry)?))
+            }
+        }
+        return read_prop(mut vm, val.box_obj(val.KIND_OBJ, prototype), key)
+    }
     if val.is_kind(target, val.KIND_BOUND) {
         let id: u64 = int.widen(val.unbox_handle(target))
         if key == vm.key_name {
@@ -3120,7 +3139,21 @@ fn dispatch_call(
                 _ => None,
             }
         }
-        if let Some((bid, _)) = receiver {
+        if let Some((bid, target)) = receiver {
+            if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))
+                || (bid >= B_SET_ADD && bid <= B_SET_DIFF && !val.is_kind(target, val.KIND_SET))
+                || ((bid == B_RE_EXEC || bid == B_RE_TEST) && !val.is_kind(target, val.KIND_REGEX))
+                || (
+                    bid >= B_DATE_GET_TIME
+                        && bid <= B_DATE_TO_LOCALE
+                        && (
+                            !val.is_kind(target, val.KIND_OBJ)
+                                || vm.h.objs[int.widen(val.unbox_handle(target))].sub_kind
+                                    != heap.SUB_DATE
+                        )
+                ) {
+                return Err_type(mut vm, "incompatible builtin receiver")
+            }
             if let Some(slot) = iterable_slot(bid) {
                 if slot < list.len(args) && val.is_kind(args[slot], val.KIND_GEN) {
                     let gid = val.unbox_handle(args[slot])

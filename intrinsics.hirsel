@@ -24,8 +24,6 @@ const CLS_MAP: u64 = 5
 
 const CLS_SET: u64 = 6
 
-const CLS_PROMISE: u64 = 7
-
 const CLS_REGEX: u64 = 8
 
 const CLS_BYTES: u64 = 9
@@ -33,8 +31,6 @@ const CLS_BYTES: u64 = 9
 const CLS_GEN: u64 = 10
 
 const CLS_CALLABLE: u64 = 11
-
-const CLS_DATE: u64 = 12
 
 const CLS_URLP: u64 = 13
 
@@ -71,6 +67,16 @@ fn ctor_class(vm: Vm, name: String) -> Result[u64, String] {
         return Error(string.from("constructor is not a global"))
     }
     Ok(CLS_CTOR_BASE + int.widen(val.unbox_handle(ctor)))
+}
+
+fn builtin_prototype(mut vm: Vm, name: String) -> Result[u32, String] {
+    let class = ctor_class(vm, name)?
+    let sid = heap.intern_str(mut vm.h, name)?
+    let ctor = option.unwrap(global_get(vm, sid))
+    let proto = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
+    def_obj_prop(mut vm, proto, "constructor", ctor)?
+    def_intrinsic(mut vm, class, "prototype", Fixed(val.box_obj(val.KIND_OBJ, proto)))?
+    Ok(proto)
 }
 
 /// Installs every builtin property of non-object receivers and the constructors' statics. Runs
@@ -166,6 +172,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     for (name, bid) in [("toString", B_BIGINT_TO_STR), ("toLocaleString", B_BIGINT_TO_STR)] {
         def_method(mut vm, CLS_BIGINT, string.from(name), bid)?
     }
+    let map_proto = builtin_prototype(mut vm, "Map")?
+    vm.h.proto_map = map_proto
     def_intrinsic(mut vm, CLS_MAP, string.from("size"), Size)?
     for (
         name,
@@ -181,8 +189,17 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("entries", B_MAP_ENTRIES),
         ("forEach", B_MAP_FOR_EACH),
     ] {
-        def_method(mut vm, CLS_MAP, string.from(name), bid)?
+        def_obj_native(mut vm, map_proto, name, bid)?
     }
+    let entries_key = heap.intern_str(mut vm.h, "entries")?
+    let Some((_, entry)) = heap.obj_find(vm.h, map_proto, entries_key) else {
+        return Error("missing Map.prototype.entries")
+    }
+    let entries = vm.h.objs[int.widen(map_proto)].slots[int.widen(entry.slot)]
+    let iterator = heap.key_from_sym(heap.SYM_ITERATOR)
+    let _ = heap.obj_set_data(mut vm.h, map_proto, iterator, entries, false)?
+    let set_proto = builtin_prototype(mut vm, "Set")?
+    vm.h.proto_set = set_proto
     def_intrinsic(mut vm, CLS_SET, string.from("size"), Size)?
     for (
         name,
@@ -198,18 +215,23 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("intersection", B_SET_INTERSECT),
         ("difference", B_SET_DIFF),
     ] {
-        def_method(mut vm, CLS_SET, string.from(name), bid)?
+        def_obj_native(mut vm, set_proto, name, bid)?
     }
     // ECMA-262 §24.2.4.10: the initial `keys` is the same function object as `values`.
     let values = mk_native(mut vm, B_SET_VALUES, string.from("values"))?
-    def_intrinsic(mut vm, CLS_SET, string.from("values"), Fixed(values))?
-    def_intrinsic(mut vm, CLS_SET, string.from("keys"), Fixed(values))?
+    def_obj_prop(mut vm, set_proto, "values", values)?
+    def_obj_prop(mut vm, set_proto, "keys", values)?
+    let _ = heap.obj_set_data(mut vm.h, set_proto, iterator, values, false)?
+    let promise_proto = builtin_prototype(mut vm, "Promise")?
+    vm.h.proto_promise = promise_proto
     for (
         name,
         bid,
     ) in [("then", B_PROM_THEN), ("catch", B_PROM_CATCH), ("finally", B_PROM_FINALLY)] {
-        def_method(mut vm, CLS_PROMISE, string.from(name), bid)?
+        def_obj_native(mut vm, promise_proto, name, bid)?
     }
+    let regex_proto = builtin_prototype(mut vm, "RegExp")?
+    vm.h.proto_regex = regex_proto
     def_intrinsic(mut vm, CLS_REGEX, string.from("source"), RegexSource)?
     def_intrinsic(mut vm, CLS_REGEX, string.from("lastIndex"), RegexLastIndex)?
     let mut flag: u8 = 0u8
@@ -218,7 +240,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         flag += 1u8
     }
     for (name, bid) in [("test", B_RE_TEST), ("exec", B_RE_EXEC)] {
-        def_method(mut vm, CLS_REGEX, string.from(name), bid)?
+        def_obj_native(mut vm, regex_proto, name, bid)?
     }
     def_intrinsic(mut vm, CLS_BYTES, string.from("length"), ByteLength)?
     def_intrinsic(mut vm, CLS_BYTES, string.from("byteLength"), ByteLength)?
@@ -239,6 +261,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         def_intrinsic(mut vm, CLS_CALLABLE, name, Fixed(method))?
         def_obj_prop(mut vm, methods, name, method)?
     }
+    let date_proto = builtin_prototype(mut vm, "Date")?
+    vm.h.proto_date = date_proto
     for (
         name,
         bid,
@@ -250,7 +274,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("toLocaleString", B_DATE_TO_LOCALE),
         ("toLocaleDateString", B_DATE_TO_LOCALE),
     ] {
-        def_method(mut vm, CLS_DATE, string.from(name), bid)?
+        def_obj_native(mut vm, date_proto, name, bid)?
     }
     for (
         name,
@@ -484,8 +508,6 @@ fn receiver_class(vm: Vm, target: u64) -> Option[u64] {
         Some(CLS_MAP)
     } else if val.is_kind(target, val.KIND_SET) {
         Some(CLS_SET)
-    } else if val.is_kind(target, val.KIND_PROMISE) {
-        Some(CLS_PROMISE)
     } else if val.is_kind(target, val.KIND_REGEX) {
         Some(CLS_REGEX)
     } else if val.is_kind(target, val.KIND_BYTES) {
@@ -522,8 +544,6 @@ pkg fn lookup_builtin_prop(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64
             CLS_BOOL
         } else if sub == heap.SUB_ERROR {
             CLS_ERROR
-        } else if sub == heap.SUB_DATE {
-            CLS_DATE
         } else if sub == heap.SUB_URL_PARAMS {
             CLS_URLP
         } else {

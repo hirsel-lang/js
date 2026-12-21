@@ -333,6 +333,11 @@ pkg type JsHeap: send {
     proto_string: u32,
     proto_number: u32,
     proto_boolean: u32,
+    proto_map: u32,
+    proto_set: u32,
+    proto_promise: u32,
+    proto_regex: u32,
+    proto_date: u32,
     proto_error: u32,
     error_prototypes: Map[String, u32],
     // Logical heap byte accounting
@@ -421,6 +426,11 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_string: NO_HANDLE,
         proto_number: NO_HANDLE,
         proto_boolean: NO_HANDLE,
+        proto_map: NO_HANDLE,
+        proto_set: NO_HANDLE,
+        proto_promise: NO_HANDLE,
+        proto_regex: NO_HANDLE,
+        proto_date: NO_HANDLE,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         heap_bytes: 0u64,
@@ -1493,6 +1503,11 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_object)
     gc_shade_obj(mut h, h.proto_number)
     gc_shade_obj(mut h, h.proto_boolean)
+    gc_shade_obj(mut h, h.proto_map)
+    gc_shade_obj(mut h, h.proto_set)
+    gc_shade_obj(mut h, h.proto_promise)
+    gc_shade_obj(mut h, h.proto_regex)
+    gc_shade_obj(mut h, h.proto_date)
     if h.proto_string != NO_HANDLE {
         gc_shade_obj(mut h, h.proto_string)
     }

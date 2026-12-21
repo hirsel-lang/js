@@ -354,7 +354,14 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
         RegexConvert => {
             match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(value) => {
-                    let text = to_str_val(mut vm, value)?
+                    if val.is_kind(value, val.KIND_SYMBOL) {
+                        return Err_type(mut vm, "Cannot convert a Symbol to a string")
+                    }
+                    let text = if !direct && value == val.UNDEFINED {
+                        alloc_str_val(mut vm, string.new())?
+                    } else {
+                        to_str_val(mut vm, value)?
+                    }
                     if direct {
                         work.input = text
                         work.phase = RegexText
@@ -373,7 +380,12 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
                 return Ok(Continue)
             }
             let text = str_js.to_utf8_string(vm.h.strs, sid)
-            let comp = match re_js.compile(text, string.new()) {
+            let flags = if work.bid == B_STR_MATCH_ALL {
+                string.from("g")
+            } else {
+                string.new()
+            }
+            let comp = match re_js.compile(text, flags) {
                 Ok(take c) => take c,
                 Error(take e) => return Err_syntax(mut vm, take e),
             }

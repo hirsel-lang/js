@@ -932,6 +932,10 @@ pkg fn invoke_native(
             this_v
         }
         match native.id {
+            NBuiltin(
+                id,
+            ) if id == B_FINALLY_VALUE
+                || id == B_FINALLY_THROW => (Some(id), native.bound_receiver),
             NBuiltin(id) => (Some(id), recv),
             _ => (None, recv),
         }
@@ -2157,10 +2161,20 @@ fn invoke_builtin(
         def_data_prop(mut vm, id, "reject", arg_or(args, 1))?
         return Ok(val.UNDEFINED)
     }
+    if bid == B_FINALLY_VALUE || bid == B_FINALLY_THROW {
+        if is_new {
+            return Err_type(mut vm, "finally continuation is not a constructor")
+        }
+        if bid == B_FINALLY_THROW {
+            return Error(recv)
+        }
+        return Ok(recv)
+    }
     if bid == B_PROM_RESOLVE {
         return {
             let v = arg_or(args, 0u64)
-            if val.is_kind(v, val.KIND_PROMISE) {
+            if val.is_kind(v, val.KIND_PROMISE)
+                && get_prop_by_str(mut vm, v, "constructor")? == recv {
                 return Ok(v)
             }
             let pid = match heap.alloc_promise(mut vm.h) {
@@ -3049,8 +3063,12 @@ const B_PROM_CAPABILITY: u32 = 297u32
 
 const B_ERROR_TEXT: u32 = 298u32
 
+const B_FINALLY_VALUE: u32 = 299u32
+
+const B_FINALLY_THROW: u32 = 300u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 299u32
+pkg const BUILTIN_END: u32 = 301u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

@@ -209,7 +209,14 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
     if let Some((at, end)) = work.expansion {
         let stop = order.min(end, at + 64)
         replace_reserve(mut vm, mut work, stop - at)?
-        list.append(mut work.out, list.slice(string.as_bytes(work.regex_text), at, stop))
+        if val.is_kind(work.pattern, val.KIND_REGEX) {
+            list.append(mut work.out, list.slice(string.as_bytes(work.regex_text), at, stop))
+        } else {
+            list.append(
+                mut work.out,
+                list.slice(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)), at, stop),
+            )
+        }
         work.expansion = if stop == end {
             None
         } else {
@@ -239,7 +246,7 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
     if at == count {
         return Ok(true)
     }
-    if first == b'$' && next == b'<' {
+    if first == b'$' && next == b'<' && val.is_kind(work.pattern, val.KIND_REGEX) {
         let rid: u64 = int.widen(val.unbox_handle(work.pattern))
         let cost = re_js.names_size(vm.h.regexes[rid].compiled)
         if cost > 0 {
@@ -275,27 +282,39 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
     if first == b'$' && at + 1 < count {
         if next == b'$' {
             work.copied += 1
-        } else if next == b'&' || (next >= b'1' && next <= b'9') {
-            let span = {
-                let Some(m) = view work.capture_spans else {
-                    fail("missing replacement match")
-                }
-                if next == b'&' {
-                    Some(m.full)
-                } else {
-                    let i: u64 = int.widen(next - b'1')
-                    if i < list.len(m.groups) {
-                        m.groups[i]
-                    } else {
-                        None
-                    }
-                }
-            }
-            if let Some(piece) = span {
-                work.expansion = Some((piece.start, piece.end))
+        } else if next == b'&' || next == 0x60u8 || next == 0x27u8 {
+            work.expansion = if next == b'&' {
+                Some((work.match_start, work.end))
+            } else if next == 0x60u8 {
+                Some((0, work.match_start))
+            } else {
+                Some((work.end, replace_size(vm, work)))
             }
             work.copied += 1
             return Ok(false)
+        } else if next >= b'0' && next <= b'9' {
+            // Take the longest valid capture number. An unmatched capture
+            // expands to empty, while a nonexistent one stays literal.
+            if let Some(m) = view work.capture_spans {
+                let mut n: u64 = int.widen(next - b'0')
+                if at + 2 < count {
+                    let digit = str_js.raw_bytes(vm.h.strs, sid)[at + 2]
+                    if digit >= b'0' && digit <= b'9' {
+                        let pair = n * 10 + int.widen(digit - b'0')
+                        if pair > 0 && pair <= list.len(m.groups) {
+                            n = pair
+                            work.copied += 1
+                        }
+                    }
+                }
+                if n > 0 && n <= list.len(m.groups) {
+                    if let Some(piece) = m.groups[n - 1] {
+                        work.expansion = Some((piece.start, piece.end))
+                    }
+                    work.copied += 1
+                    return Ok(false)
+                }
+            }
         }
     }
     replace_reserve(mut vm, mut work, 1)?
@@ -344,6 +363,9 @@ fn replace_conversion(
     }
     match coerce_step(mut vm, mut work.convert, answer)? {
         Complete(value) => {
+            if val.is_kind(value, val.KIND_SYMBOL) {
+                return Err_type(mut vm, "Cannot convert a Symbol to a string")
+            }
             let text = to_str_val(mut vm, value)?
             if is_pattern {
                 work.pattern = text
@@ -446,9 +468,7 @@ pkg fn replace_step(
             if work.from < work.match_start {
                 replace_append_source(mut vm, mut work, work.match_start)?
             } else {
-                work
-                    .phase = if !is_callable(work.callback)
-                    && val.is_kind(work.pattern, val.KIND_REGEX) {
+                work.phase = if !is_callable(work.callback) {
                     Expand
                 } else {
                     Replacement

@@ -456,6 +456,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     def_intrinsic(mut vm, number, string.from("NEGATIVE_INFINITY"), Fixed(val.NEG_INF_BITS))?
     def_intrinsic(mut vm, number, string.from("NaN"), Fixed(val.NAN_CANON))?
     let statics5 = ctor_class(vm, string.from("Promise"))?
+    vm.promise_ctor = val.box_obj(val.KIND_NATIVE, int.narrow(statics5 - CLS_CTOR_BASE))
     for (
         name,
         bid,
@@ -611,6 +612,8 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || (bid >= B_MAP_CLEAR && bid <= B_MAP_ENTRIES)
         || (bid >= B_SET_CLEAR && bid <= B_SET_ENTRIES)
         || bid == B_PROM_WITH_RESOLVERS
+        || bid == B_FINALLY_VALUE
+        || bid == B_FINALLY_THROW
         || bid == B_DATE_NOW
         || bid == B_DATE_GET_TIME
         || bid == B_DATE_TO_LOCALE

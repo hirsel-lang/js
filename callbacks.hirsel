@@ -762,7 +762,7 @@ fn prepare_callback_op(
             callback: recv,
             outcome: arg_or(args, 0),
             rejects: bid == B_FINALLY_ERR,
-            started: false,
+            phase: CallFinally,
         )))
     }
     if bid == B_GEN_NEXT || bid == B_GEN_THROW || bid == B_GEN_RETURN {

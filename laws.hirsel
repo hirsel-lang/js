@@ -2048,6 +2048,17 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    list.push(
+        mut table,
+        (299u32, string.from("await Promise.resolve(1).finally(() => Promise.resolve(2))")),
+    )
+    list.push(
+        mut table,
+        (
+            300u32,
+            string.from("await Promise.reject(1).finally(() => Promise.resolve(2)).catch(e => e)"),
+        ),
+    )
     list.push(mut table, (215u32, string.from("new RegExp('x+')")))
     list.push(
         mut table,

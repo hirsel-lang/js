@@ -83,6 +83,7 @@ pkg opaque type Vm: send {
     // Builtin properties by receiver class and interned key; see intrinsics.hirsel.
     intrinsics: Map[u64, Intrinsic],
     promise_statics: u32,
+    promise_ctor: u64,
     key_length: u32,
     key_prototype: u32,
     key_name: u32,
@@ -288,6 +289,7 @@ pkg fn start(
         root_prom: heap.NO_HANDLE,
         intrinsics: map.new(),
         promise_statics: heap.NO_HANDLE,
+        promise_ctor: val.UNDEFINED,
         key_length: 0,
         key_prototype: 0,
         key_name: 0,
@@ -1642,6 +1644,9 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
     let stage = vm.gc_stage
     let at = vm.gc_at
     if stage == GC_ROOT_GLOBALS {
+        if at == 0 {
+            heap.gc_shade(mut vm.h, vm.promise_ctor)
+        }
         if at == 0 && vm.promise_statics != heap.NO_HANDLE {
             heap.gc_shade_obj(mut vm.h, vm.promise_statics)
         }
@@ -1910,10 +1915,12 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
             if f.async_prom != heap.NO_HANDLE {
                 resolve_promise(mut vm, f.async_prom, val.UNDEFINED)
             }
+            if f.async_prom == heap.NO_HANDLE {
+                vm.regs[f.ret_reg] = val.UNDEFINED
+            }
             if list.len(vm.frames) == target_depth {
                 return Ok(val.UNDEFINED)
             }
-            vm.regs[f.ret_reg] = val.UNDEFINED
             continue
         }
         let ins = vm.prog.protos[p_idx].code[pc]
@@ -3116,11 +3123,13 @@ fn exec_op(
             } else if f.async_prom != heap.NO_HANDLE {
                 resolve_promise(mut vm, f.async_prom, final_v)
             }
-            if list.len(vm.frames) == target_depth {
-                return Ok(Some(final_v))
-            }
+            // A native continuation may be awaiting a synchronous call even
+            // when the guest stack has no caller frame (a reaction job).
             if f.async_prom == heap.NO_HANDLE {
                 vm.regs[f.ret_reg] = final_v
+            }
+            if list.len(vm.frames) == target_depth {
+                return Ok(Some(final_v))
             }
             Ok(None)
         },

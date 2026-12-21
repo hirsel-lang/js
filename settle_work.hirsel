@@ -59,12 +59,15 @@ fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[Callback
     Ok(Invoke(method, w.receiver, [w.fulfilled, w.rejected]))
 }
 
-// Promise.prototype.finally's callback runs before the original outcome passes through.
+// The cleanup result is adopted first. Its rejection replaces the original
+// outcome, while a fulfillment runs a thunk carrying the old value or reason.
+type FinallyPhase: send = CallFinally | ResolveCleanup | ChainCleanup | ReturnCleanup
+
 pkg type FinallyWork: send {
     callback: u64,
     outcome: u64,
     rejects: bool,
-    started: bool
+    phase: FinallyPhase
 }
 
 pkg fn start_promise_executor(mut vm: Vm, args: List[u64]) -> Result[SettleWork, u64] {
@@ -175,15 +178,36 @@ pkg fn finally_step(
     mut work: FinallyWork,
     reply: Option[u64],
 ) -> Result[CallbackNext, u64] {
-    let _ = reply
-    if !work.started && is_callable(work.callback) {
-        work.started = true
-        return Ok(Invoke(work.callback, val.UNDEFINED, list.new()))
+    match work.phase {
+        CallFinally => {
+            work.phase = ResolveCleanup
+            Ok(Invoke(work.callback, val.UNDEFINED, list.new()))
+        },
+        ResolveCleanup => {
+            // PromiseResolve uses the intrinsic even if guest code has
+            // reassigned the global Promise or its public resolve method.
+            let key = intern_or_throw(mut vm, "resolve")?
+            let class = CLS_CTOR_BASE + int.widen(val.unbox_handle(vm.promise_ctor))
+            let Some(Fixed(resolve)) = intrinsic(vm, class, key) else {
+                return Err_type(mut vm, "missing intrinsic promise resolver")
+            }
+            work.phase = ChainCleanup
+            Ok(Invoke(resolve, vm.promise_ctor, [option.unwrap(reply)]))
+        },
+        ChainCleanup => {
+            let promise = option.unwrap(reply)
+            let method = get_prop_by_str(mut vm, promise, "then")?
+            let bid = if work.rejects {
+                B_FINALLY_THROW
+            } else {
+                B_FINALLY_VALUE
+            }
+            let thunk = mk_bound_native(mut vm, bid, "", work.outcome)?
+            work.phase = ReturnCleanup
+            Ok(Invoke(method, promise, [thunk]))
+        },
+        ReturnCleanup => Ok(Complete(option.unwrap(reply))),
     }
-    if work.rejects {
-        return Error(work.outcome)
-    }
-    Ok(Complete(work.outcome))
 }
 
 /// Delivers an exception to the innermost continuation when it awaits a call whose failure it

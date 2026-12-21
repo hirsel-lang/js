@@ -13,6 +13,154 @@ pkg type ArrayEditWork: send {
     reserved: u64
 }
 
+fn generic_resize(bid: u32) -> bool {
+    bid == B_ARR_PUSH || bid == B_ARR_POP || bid == B_ARR_SHIFT || bid == B_ARR_UNSHIFT
+}
+
+// Array-like objects may have sparse keys far beyond the array index range.
+// Move one property per step in the order required by shift or unshift.
+// The original length is retained even when a getter or setter mutates it.
+fn start_generic_resize(mut vm: Vm, mut w: ArrayWork) -> Result[CallbackNext, u64] {
+    let added = list.len(w.out)
+    if added > 9007199254740991 - w.size {
+        return Err_type(mut vm, "array-like length exceeds the safe integer range")
+    }
+    w.acc = val.UNDEFINED
+    if w.bid == B_ARR_PUSH || w.bid == B_ARR_UNSHIFT {
+        w.acc = array_index(w.size + added)
+        if w.bid == B_ARR_UNSHIFT && added != 0 && w.size != 0 {
+            w.index = w.size - 1
+            w.phase = MoveIndex
+        } else {
+            w.phase = InsertItems
+        }
+    } else if w.size == 0 {
+        w.phase = SetLength
+    } else {
+        if w.bid == B_ARR_POP {
+            w.index = w.size - 1
+        }
+        w.phase = MoveIndex
+    }
+    Ok(Continue)
+}
+
+fn generic_set(mut vm: Vm, recv: u64, key: u32, value: u64) -> Result[CallbackNext, u64] {
+    if val.is_kind(recv, val.KIND_OBJ) {
+        let id = val.unbox_handle(recv)
+        if let Some((owner, prop)) = heap.obj_find(vm.h, id, key) {
+            if prop.kind == heap.PROP_ACCESSOR {
+                let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
+                if !is_callable(setter) {
+                    return Err_type(mut vm, "property has no setter")
+                }
+                return Ok(Invoke(setter, recv, [value]))
+            }
+        }
+    }
+    write_prop(mut vm, recv, key, value, None)?
+    Ok(Continue)
+}
+
+fn generic_resize_step(
+    mut vm: Vm,
+    mut w: ArrayWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
+    let recv = w.recv
+    let i = w.index
+    let added = list.len(w.out)
+    match w.phase {
+        MoveIndex => {
+            let key = intern_or_throw(mut vm, "\(i)")?
+            let missing = val.is_kind(recv, val.KIND_OBJ)
+                && option.is_none(heap.obj_find(vm.h, val.unbox_handle(recv), key))
+                && !has_own_key(vm, recv, key)
+            if missing {
+                w.current = val.HOLE
+            } else {
+                match read_prop(mut vm, recv, key)? {
+                    Getter(g) => {
+                        w.phase = MoveReply
+                        return Ok(Invoke(g, recv, list.new()))
+                    },
+                    Value(v) => {
+                        w.current = v
+                    },
+                }
+            }
+            w.phase = WriteIndex
+        },
+        MoveReply => {
+            w.current = option.unwrap(reply)
+            w.phase = WriteIndex
+        },
+        WriteIndex => {
+            if w.bid == B_ARR_POP || (w.bid == B_ARR_SHIFT && i == 0) {
+                w.acc = element_value(w.current)
+                w.phase = SetLength
+                if w.bid == B_ARR_SHIFT && w.size > 1 {
+                    w.index = 1
+                    w.phase = MoveIndex
+                }
+                return Ok(Continue)
+            }
+            let dst = if w.bid == B_ARR_SHIFT {
+                w.index += 1
+                w.phase = if w.index == w.size {
+                    SetLength
+                } else {
+                    MoveIndex
+                }
+                i - 1
+            } else {
+                if i == 0 {
+                    w.phase = InsertItems
+                } else {
+                    w.index -= 1
+                    w.phase = MoveIndex
+                }
+                i + added
+            }
+            let key = intern_or_throw(mut vm, "\(dst)")?
+            if w.current != val.HOLE {
+                return generic_set(mut vm, recv, key, w.current)
+            }
+            if !delete_property(mut vm, recv, key) {
+                return Err_type(mut vm, "cannot delete property")
+            }
+        },
+        InsertItems => {
+            if i < added {
+                let dst = if w.bid == B_ARR_PUSH {
+                    w.size + i
+                } else {
+                    i
+                }
+                let key = intern_or_throw(mut vm, "\(dst)")?
+                w.index += 1
+                return generic_set(mut vm, recv, key, w.out[i])
+            }
+            w.phase = SetLength
+        },
+        SetLength => {
+            let mut size = w.size + added
+            if (w.bid == B_ARR_POP || w.bid == B_ARR_SHIFT) && size != 0 {
+                size -= 1
+                let key = intern_or_throw(mut vm, "\(size)")?
+                if !delete_property(mut vm, recv, key) {
+                    return Err_type(mut vm, "cannot delete final property")
+                }
+            }
+            w.phase = ReturnEdit
+            return generic_set(mut vm, recv, vm.key_length, array_index(size))
+        },
+        ReturnEdit => return Ok(Complete(w.acc)),
+        _ => fail("invalid array-like edit phase"),
+    }
+    Ok(Continue)
+}
+
 fn uses_array_edit(bid: u32) -> bool {
     bid == B_ARR_PUSH
         || bid == B_ARR_POP

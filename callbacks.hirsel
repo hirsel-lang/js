@@ -4,6 +4,14 @@ type ArrayPhase: send =
     | LengthReply
     | ConvertLength
     | ConvertFromIndex
+    | SliceStart
+    | SliceEnd
+    | MoveIndex
+    | MoveReply
+    | WriteIndex
+    | InsertItems
+    | SetLength
+    | ReturnEdit
     | ArrayRead
     | ElementReply
     | ApplyItem
@@ -149,6 +157,14 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
             result.unwrap(float.to_int(float.trunc(n)))
         }
     }
+    if generic_resize(work.bid) {
+        return start_generic_resize(mut vm, mut work)
+    }
+    if work.bid == B_ARR_SLICE {
+        work.convert = coerce_start(work.callback, false)
+        work.phase = SliceStart
+        return Ok(Continue)
+    }
     if is_array_search(work.bid) {
         if work.size > 0 && work.has_from_index {
             work.convert = coerce_start(work.this_arg, false)
@@ -169,7 +185,7 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
 }
 
 fn array_visit(vm: Vm, mut work: ArrayWork, item: u64) -> CallbackNext {
-    if work.bid == B_FN_APPLY {
+    if work.bid == B_FN_APPLY || work.bid == B_ARR_SLICE {
         work.current = item
         work.phase = ApplyItem
         return Continue
@@ -264,6 +280,36 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             return Ok(Continue)
         },
         ElementReply => return Ok(array_visit(vm, mut work, option.unwrap(reply))),
+        SliceStart | SliceEnd => {
+            let value = match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(v) => v,
+                take pending => return Ok(take pending),
+            }
+            let size: i64 = int.narrow(work.size)
+            let offset = search_start(mut vm, value, size)?
+            let at: u64 = int.narrow(array_clamp(offset, size))
+            if let SliceStart = work.phase {
+                work.index = at
+                if work.this_arg != val.UNDEFINED {
+                    work.convert = coerce_start(work.this_arg, false)
+                    work.phase = SliceEnd
+                    return Ok(Continue)
+                }
+            } else {
+                work.size = at
+            }
+            if work.size > work.index + 4294967295 {
+                return Err_range(mut vm, "Invalid array length")
+            }
+            work.phase = ArrayRead
+            return Ok(Continue)
+        },
+        MoveIndex
+            | MoveReply
+            | WriteIndex
+            | InsertItems
+            | SetLength
+            | ReturnEdit => return generic_resize_step(mut vm, mut work, reply),
         ApplyItem => {
             charge_out(mut vm, mut work, 1)?
             list.push(mut work.out, work.current)
@@ -375,7 +421,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             Some(Value(v)) => return Ok(array_visit(vm, mut work, v)),
             None if visit_missing => return Ok(array_visit(vm, mut work, val.UNDEFINED)),
             None => {
-                if bid == B_ARR_MAP {
+                if bid == B_ARR_MAP || bid == B_ARR_SLICE {
                     charge_out(mut vm, mut work, 1)?
                     list.push(mut work.out, val.HOLE)
                 }
@@ -390,7 +436,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
         work.phase = ApplyResult
         return Ok(Invoke(work.callback, work.this_arg, replace(mut work.out, list.new())))
     }
-    if bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP {
+    if bid == B_ARR_MAP || bid == B_ARR_FILTER || bid == B_ARR_FLAT_MAP || bid == B_ARR_SLICE {
         let out = replace(mut work.out, list.new())
         let moved = list.len(out) * bytes[u64]
         vm.h.heap_bytes -= moved

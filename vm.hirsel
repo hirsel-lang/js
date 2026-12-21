@@ -684,6 +684,11 @@ fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
 
 fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
     if val.is_kind(target, val.KIND_OBJ) {
+        let oid: u64 = int.widen(val.unbox_handle(target))
+        if vm.h.objs[oid].sub_kind == heap.SUB_STRING_PROTO
+            && has_own_key(vm, vm.h.objs[oid].boxed, key) {
+            return false
+        }
         return heap.obj_delete(mut vm.h, val.unbox_handle(target), key)
     }
     if val.is_kind(target, val.KIND_ARR) {
@@ -896,6 +901,10 @@ fn write_prop(
     }
     if val.is_kind(target, val.KIND_OBJ) {
         let oid = val.unbox_handle(target)
+        if vm.h.objs[int.widen(oid)].sub_kind == heap.SUB_STRING_PROTO
+            && has_own_key(vm, vm.h.objs[int.widen(oid)].boxed, key) {
+            return Err_type(mut vm, "Cannot assign to read-only string property")
+        }
         // Check for inherited or own setter first
         if let Some((owner, sp)) = heap.obj_find(vm.h, oid, key) {
             if sp.kind == heap.PROP_ACCESSOR {
@@ -928,6 +937,9 @@ fn write_prop(
         }
     } else if val.is_kind(target, val.KIND_CLOSURE) {
         let cid = val.unbox_handle(target)
+        if key == vm.key_length || key == vm.key_name {
+            return Err_type(mut vm, "Cannot assign to read-only function property")
+        }
         if key == vm.key_prototype && val.is_kind(value, val.KIND_OBJ) {
             heap.gc_shade(mut vm.h, value)
             vm.h.closures[int.widen(cid)].class_proto = val.unbox_handle(value)
@@ -3159,10 +3171,20 @@ fn dispatch_call(
                 work.convert = coerce_start(target, true)
                 return queue_callback_op(mut vm, Args(take work), ret_reg)
             }
-            // Generic search reads and coerces length before fromIndex.
-            if is_array_search(bid) && !val.is_kind(target, val.KIND_ARR) {
-                let work = start_array_work(mut vm, bid, target, args)?
-                return queue_callback_op(mut vm, Array(take work), ret_reg)
+            // Generic methods read and coerce length before any index arguments.
+            if (is_array_search(bid) || bid == B_ARR_SLICE || generic_resize(bid))
+                && !val.is_kind(target, val.KIND_ARR) {
+                let mut work = start_array_work(mut vm, bid, target, args)?
+                if bid == B_ARR_PUSH || bid == B_ARR_UNSHIFT {
+                    charge_out(mut vm, mut work, list.len(args))?
+                    work.out = take args
+                }
+                let reserved = work.reserved
+                let result = queue_callback_op(mut vm, Array(take work), ret_reg)
+                if let Error(_) = result {
+                    vm.h.heap_bytes -= reserved
+                }
+                return result
             }
             if bid >= B_ARR_PUSH
                 && bid <= B_ARR_TO_SPLICED

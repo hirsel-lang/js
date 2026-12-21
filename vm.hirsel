@@ -3608,7 +3608,13 @@ fn dispatch_call(
                 let (this_arg, forwarded) = forward_call(mut vm, args)?
                 return dispatch_call(mut vm, target, this_arg, take forwarded, false, ret_reg)
             },
-            Some((bid, target)) if uses_callback_work(bid, target, args) => {
+            Some(
+                (bid, target),
+            ) if uses_callback_work(bid, target, args)
+                || (
+                    bid == B_ARR_OF
+                        && (val.is_kind(target, val.KIND_BOUND) || custom_array_factory(vm, target))
+                ) => {
                 let work = start_callback_work(mut vm, bid, target, args, ret_reg)?
                 list.push(mut vm.callback_work, take work)
                 return Ok(())

@@ -774,8 +774,8 @@ fn prepare_callback_op(
     if bid == B_JSON_PARSE {
         return Ok(Revive(start_revive_work(args)))
     }
-    if bid == B_ARR_FROM {
-        return Ok(From(start_from_work(mut vm, args, destination)?))
+    if bid == B_ARR_FROM || bid == B_ARR_OF {
+        return Ok(From(start_from_work(mut vm, recv, bid == B_ARR_OF, args, destination)?))
     }
     if uses_array_edit(bid) {
         if bid == B_ARR_CONCAT && !iter_object(recv) {
@@ -1004,6 +1004,8 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         From(w) => {
             heap.root(mut roots, w.receiver)
+            heap.root(mut roots, w.ctor)
+            heap.root(mut roots, w.target)
             heap.root(mut roots, w.iter.receiver)
             heap.root(mut roots, w.iter.record)
             heap.root(mut roots, w.iter.result)

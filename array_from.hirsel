@@ -2,6 +2,9 @@ pkg type FromPhase: send =
     FromFactory
     | FromMethod
     | FromOpen
+    | FromConstruct
+    | FromConstructed
+    | FromReturn
     | FromStep
     | FromClose
     | FromLength
@@ -15,6 +18,10 @@ pkg type FromPhase: send =
 
 pkg type FromWork: send {
     receiver: u64,
+    ctor: u64,
+    target: u64,
+    counted: bool,
+    written: u64,
     iter: IterWork,
     guest: bool,
     threw: bool,
@@ -29,9 +36,57 @@ pkg type FromWork: send {
     reserved: u64
 }
 
-pkg fn start_from_work(mut vm: Vm, args: List[u64], destination: u64) -> Result[FromWork, u64] {
-    let receiver = arg_or(args, 0)
-    let callback = arg_or(args, 1)
+fn custom_array_factory(vm: Vm, value: u64) -> bool {
+    if val.is_kind(value, val.KIND_CLOSURE) {
+        let c = view vm.h.closures[int.widen(val.unbox_handle(value))]
+        let proto = view vm.prog.protos[int.widen(c.proto_idx)]
+        return !proto.is_arrow
+            && !proto.is_async
+            && !proto.is_generator
+            && (c.home == val.UNDEFINED || c.class_proto != heap.NO_HANDLE)
+    }
+    native_is(vm, value, B_OBJ_CTOR)
+        || native_is(vm, value, B_STR_CTOR)
+        || native_is(vm, value, B_BOOL_CTOR)
+        || native_is(vm, value, B_NUM_CTOR)
+        || native_is(vm, value, B_MAP_CTOR)
+        || native_is(vm, value, B_SET_CTOR)
+        || native_is(vm, value, B_PROM_CTOR)
+        || native_is(vm, value, B_DATE_CTOR)
+        || native_is(vm, value, B_RE_CTOR)
+        || native_is(vm, value, B_ERR_CTOR)
+        || native_is(vm, value, B_TYPE_ERR_CTOR)
+        || native_is(vm, value, B_RANGE_ERR_CTOR)
+        || native_is(vm, value, B_REF_ERR_CTOR)
+        || native_is(vm, value, B_SYNTAX_ERR_CTOR)
+}
+
+pkg fn start_from_work(
+    mut vm: Vm,
+    ctor: u64,
+    of: bool,
+    args: List[u64],
+    destination: u64,
+) -> Result[FromWork, u64] {
+    let mut underlying = ctor
+    while val.is_kind(underlying, val.KIND_BOUND) {
+        take_work(mut vm, 1)?
+        underlying = vm.h.bounds[int.widen(val.unbox_handle(underlying))].target
+    }
+    let receiver = if of {
+        admit_bulk(mut vm, list.len(args))?
+        match heap.alloc_arr(mut vm.h, clone(args)) {
+            Ok(id) => val.box_obj(val.KIND_ARR, id),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    } else {
+        arg_or(args, 0)
+    }
+    let callback = if of {
+        val.UNDEFINED
+    } else {
+        arg_or(args, 1)
+    }
     if callback != val.UNDEFINED && !is_callable(callback) {
         return Err_type(mut vm, string.from("Array.from mapper is not a function"))
     }
@@ -47,19 +102,33 @@ pkg fn start_from_work(mut vm: Vm, args: List[u64], destination: u64) -> Result[
         )
     Ok(FromWork(
         receiver: receiver,
+        ctor: if custom_array_factory(vm, underlying) {
+            ctor
+        } else {
+            val.UNDEFINED
+        },
+        target: val.UNDEFINED,
+        counted: of,
+        written: 0,
         iter: iterator_work(CallFactory, receiver, destination, false),
         guest: false,
         threw: false,
         reason: val.UNDEFINED,
         callback: callback,
         this_arg: arg_or(args, 2),
-        phase: if check_method {
+        phase: if of {
+            FromConstruct
+        } else if check_method {
             FromFactory
         } else {
-            FromRead
+            FromConstruct
         },
         convert: coerce_start(val.UNDEFINED, false),
-        length: 0,
+        length: if of {
+            list.len(args)
+        } else {
+            0
+        },
         source_index: 0,
         out: list.new(),
         reserved: 0,
@@ -67,6 +136,22 @@ pkg fn start_from_work(mut vm: Vm, args: List[u64], destination: u64) -> Result[
 }
 
 fn from_push(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext, u64] {
+    let at = work.written
+    work.written += 1
+    if work.target != val.UNDEFINED {
+        work.phase = FromRead
+        if val.is_kind(work.target, val.KIND_OBJ) {
+            let key = intern_or_throw(mut vm, "\(at)")?
+            match heap.obj_set_data(mut vm.h, val.unbox_handle(work.target), key, value, true) {
+                Ok(true) => (),
+                Ok(false) => return Err_type(mut vm, "cannot define array element"),
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+        } else {
+            set_elem(mut vm, work.target, array_index(at), value)?
+        }
+        return Ok(Continue)
+    }
     if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
         return Error(val.UNDEFINED)
     }
@@ -82,12 +167,16 @@ fn from_map(mut vm: Vm, mut work: FromWork, value: u64) -> Result[CallbackNext, 
     }
     let mut args: List[u64] = list.with_capacity(2)
     list.push(mut args, value)
-    list.push(mut args, array_index(list.len(work.out)))
+    list.push(mut args, array_index(work.written))
     work.phase = FromMapped
     Ok(Invoke(work.callback, work.this_arg, take args))
 }
 
 fn from_finish(mut vm: Vm, mut work: FromWork) -> Result[CallbackNext, u64] {
+    if work.target != val.UNDEFINED {
+        work.phase = FromReturn
+        return generic_set(mut vm, work.target, vm.key_length, array_index(work.written))
+    }
     let out = replace(mut work.out, list.new())
     vm.h.heap_bytes -= work.reserved
     work.reserved = 0
@@ -113,7 +202,11 @@ fn from_set_length(mut vm: Vm, mut work: FromWork, value: u64) -> Result[Callbac
         }
         work.length = result.unwrap(float.to_int(float.trunc(capped)))
     }
-    work.phase = FromRead
+    if work.ctor == val.UNDEFINED && work.length > 4294967295 {
+        return Err_range(mut vm, "invalid array length")
+    }
+    work.counted = true
+    work.phase = FromConstruct
     Ok(Continue)
 }
 
@@ -187,10 +280,30 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
                 if !is_callable(work.iter.result) {
                     return Err_type(mut vm, "iterator method is not callable")
                 }
-                work.phase = FromOpen
+                work.phase = FromConstruct
             }
             return Ok(Continue)
         },
+        FromConstruct | FromConstructed => {
+            if let FromConstructed = work.phase {
+                work.target = option.unwrap(reply)
+            } else if work.ctor != val.UNDEFINED {
+                work.phase = FromConstructed
+                let args: List[u64] = if work.counted {
+                    [array_index(work.length)]
+                } else {
+                    list.new()
+                }
+                return Ok(Construct(work.ctor, take args))
+            }
+            work.phase = if !work.counted && !nullish(work.iter.result) {
+                FromOpen
+            } else {
+                FromRead
+            }
+            return Ok(Continue)
+        },
+        FromReturn => return Ok(Complete(work.target)),
         FromOpen | FromStep => {
             let value = match guest_iter_step(mut vm, mut work.iter, reply)? {
                 Complete(v) => v,

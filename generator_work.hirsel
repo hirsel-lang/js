@@ -266,6 +266,7 @@ type IterPhase: send =
     | GetNext
     | SaveNext
     | StepNext
+    | StepAsync
     | Forward
     | ForwardMethod
     | ForwardResult
@@ -283,6 +284,7 @@ type IterWork: send {
     record: u64,
     receiver: u64,
     result: u64,
+    sent: u64,
     done_reg: u64,
     elision: bool,
     delegate: bool,
@@ -295,6 +297,7 @@ fn guest_iter(phase: IterPhase, value: u64, done_reg: u64, elision: bool) -> Cal
         record: value,
         receiver: value,
         result: val.UNDEFINED,
+        sent: val.UNDEFINED,
         done_reg: done_reg,
         elision: elision,
         delegate: false,
@@ -314,6 +317,7 @@ fn unpack_iterator(record: u64, result: u64, done_reg: u64, delegate: bool) -> C
         record: record,
         receiver: record,
         result: result,
+        sent: val.UNDEFINED,
         done_reg: done_reg,
         elision: false,
         delegate: delegate,
@@ -398,10 +402,12 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
             let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?
             w.receiver = it
             let mode = vm.regs[w.done_reg + 1]
+            // A getter runs in the same destination register as the sent value.
+            w.sent = vm.regs[w.done_reg - 1]
             if mode == val.FALSE {
                 let next = get_prop_by_str(mut vm, w.record, string.from("next"))?
                 w.phase = ForwardResult
-                return Ok(Invoke(next, it, [vm.regs[w.done_reg - 1]]))
+                return Ok(Invoke(next, it, [w.sent]))
             }
             let name = if mode == val.TRUE {
                 string.from("return")
@@ -412,7 +418,7 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
             iter_get(mut vm, mut w, it, key, ForwardMethod)
         },
         ForwardMethod => {
-            let arg = vm.regs[w.done_reg - 1]
+            let arg = w.sent
             if nullish(value) {
                 if vm.regs[w.done_reg + 1] == val.TRUE {
                     vm.regs[w.done_reg] = val.TRUE
@@ -442,6 +448,12 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
             }
             Ok(Complete(value))
         },
+        StepAsync => {
+            let it = get_prop_by_str(mut vm, w.record, string.from("iterator"))?
+            let next = get_prop_by_str(mut vm, w.record, string.from("next"))?
+            w.phase = ForwardResult
+            Ok(Invoke(next, it, list.new()))
+        },
         StepNext => {
             let index: u64 = int.widen(val.unbox_handle(w.record))
             if vm.h.objs[index].aux_i64 == 1 {
@@ -464,7 +476,7 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
         CheckDone => {
             let done = to_bool(vm, value)
             vm.regs[w.done_reg] = val.box_bool(done)
-            if done {
+            if done && val.is_kind(w.record, val.KIND_OBJ) {
                 vm.h.objs[int.widen(val.unbox_handle(w.record))].aux_i64 = 1
             }
             if (done && !w.delegate) || w.elision {

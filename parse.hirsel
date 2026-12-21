@@ -88,6 +88,16 @@ fn eat_semi(mut p: Parser) {
     let _ = eat(mut p, Semi)
 }
 
+// A shorthand property is also a reference or binding. IdentifierName alone
+// is sufficient only for an explicit property key.
+fn shorthand(k: lex.TokKind) -> bool {
+    match k {
+        KwLet | KwStatic | KwPublic | KwPrivate | KwProtected | KwImplements | KwInterface => false,
+        Ident(name) => name != "package" && name != "debugger",
+        _ => option.is_some(as_ident(k)),
+    }
+}
+
 fn add_expr(mut p: Parser, take kind: ast.ExprKind, span: val.Span) -> u32 {
     val.compile_charge(mut p.meter, 1, bytes[ast.ExprNode])
     let id: u32 = int.narrow(list.len(p.exprs))
@@ -160,6 +170,9 @@ fn as_ident(k: lex.TokKind) -> Option[String] {
 
 // Property names allow ANY keyword as well (e.g. `obj.default`, `obj.return`, `obj.in`).
 fn as_prop_name(k: lex.TokKind) -> Option[String] {
+    if let EscapedReserved(name) = k {
+        return Some(clone(name))
+    }
     if let Some(take s) = as_ident(clone(k)) {
         return Some(take s)
     }
@@ -858,7 +871,9 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
 fn parse_expr_stmt(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
     let e = parse_expr(mut p)?
-    eat_semi(mut p)
+    if !eat(mut p, Semi) && cur_kind(p) != RBrace && cur_kind(p) != Eof && !cur(p).line_before {
+        return Error(err_here(p, string.from("expected separator after expression")))
+    }
     Ok(add_stmt(mut p, SExpr(e), sp))
 }
 
@@ -1467,6 +1482,7 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                     break
                 }
                 let ksp = cur_span(p)
+                let can_bind = shorthand(cur_kind(p))
                 let key = parse_prop_key(mut p)?
                 if eat(mut p, Colon) {
                     let target = parse_pat(mut p)?
@@ -1478,7 +1494,7 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                     list.push(mut props, PatKey(take key, target, def_v))
                 } else {
                     let id_name: String = match key {
-                        KIdent(s) => clone(s),
+                        KIdent(s) if can_bind => clone(s),
                         _ => return Error(err_at(
                             p,
                             ksp,
@@ -2229,6 +2245,7 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
         if eat(mut p, Star) {
             is_gen = true
         }
+        let can_refer = shorthand(cur_kind(p))
         let key = parse_prop_key(mut p)?
         let _ = skip_ts_type_params(mut p)
         if cur_kind(p) == LParen {
@@ -2262,7 +2279,7 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
         } else {
             // Shorthand `{ x }` or `{ x = 1 }` (for assignment destructuring)
             let id_name: String = match key {
-                KIdent(s) => clone(s),
+                KIdent(s) if can_refer => clone(s),
                 _ => return Error(err_at(p, psp, string.from("expected ':' in object literal"))),
             }
             let id_e = add_expr(mut p, EIdent(take id_name), psp)

@@ -13,6 +13,7 @@ pkg type TokKind: key + send =
     | TplTail(Bytes)
     | Regex(String, String)
     | Ident(String)
+    | EscapedReserved(String)
     | PrivIdent(String)
     // Keywords
     | KwLet
@@ -144,6 +145,8 @@ scoped type Lexer {
     pos: u64,
     line_before: bool,
     brace_depth: List[u32], // Tracks `${ ... }` template nesting!
+    starts: List[u32],
+    continues: List[u32],
     prev_allows_regex: bool
 }
 
@@ -341,6 +344,7 @@ fn allows_regex_after(k: TokKind) -> bool {
         TplTail(_) => false,
         Regex(_, _) => false,
         Ident(_) => false,
+        EscapedReserved(_) => false,
         PrivIdent(_) => false,
         KwTrue => false,
         KwFalse => false,
@@ -614,6 +618,153 @@ fn read_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
     Ok(())
 }
 
+// Decode an identifier escape as one Unicode scalar. Adjacent UTF-16 surrogate
+// escapes are not a scalar here, even though string literals can pair them.
+fn identifier_escape(mut lx: Lexer, mut out: Bytes) -> Result[(), val.Diagnostic] {
+    let start = lx.pos
+    let n = list.len(lx.src)
+    if start + 1 >= n || lx.src[start + 1] != b'u' {
+        return Error(lex_err(lx.src, start, string.from("expected a Unicode identifier escape")))
+    }
+    lx.pos += 2
+    let braced = lx.pos < n && lx.src[lx.pos] == b'{'
+    if braced {
+        lx.pos += 1
+    }
+    let digits = lx.pos
+    let mut cp = 0u32
+    while lx.pos < n && (braced || lx.pos - digits < 4) {
+        let Some(h) = hex_val(lx.src[lx.pos]) else {
+            break
+        }
+        cp = (cp << 4u32) | h
+        if cp > 0x10ffffu32 {
+            return Error(lex_err(lx.src, start, string.from("identifier escape out of range")))
+        }
+        lx.pos += 1
+    }
+    if (braced && (digits == lx.pos || lx.pos == n || lx.src[lx.pos] != b'}'))
+        || (!braced && lx.pos - digits != 4)
+        || (cp >= 0xd800u32 && cp <= 0xdfffu32) {
+        return Error(lex_err(lx.src, start, string.from("invalid identifier escape")))
+    }
+    if braced {
+        lx.pos += 1
+    }
+    str_js.push_codepoint_wtf8(mut out, cp)
+    Ok(())
+}
+
+// Decode each Unicode property at most once per source. ASCII identifiers
+// need neither table. The UCD package supplies sorted, disjoint range pairs.
+fn identifier_property(
+    mut ranges: List[u32],
+    name: String,
+    cp: u32,
+    mut meter: val.CompileMeter,
+) -> bool {
+    if list.len(ranges) == 0 {
+        let mut alias = ucd.PropertyAlias(letters: [0; 64], len: 0)
+        for b in string.as_bytes(name) {
+            alias.letters[alias.len] = b
+            alias.len += 1
+        }
+        ucd.append_property_ranges(mut ranges, option.unwrap(ucd.property(alias)))
+        val.compile_charge(mut meter, list.len(ranges), list.len(ranges) * bytes[u32])
+    }
+    let mut lo = 0u64
+    let mut hi = list.len(ranges) / 2
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cp < ranges[2 * mid] {
+            hi = mid
+        } else if cp > ranges[2 * mid + 1] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+fn read_identifier(
+    mut lx: Lexer,
+    private_name: bool,
+    mut meter: val.CompileMeter,
+) -> Result[TokKind, val.Diagnostic] {
+    let start = lx.pos
+    let mut text: Bytes = list.new()
+    let mut escaped = false
+    let mut unicode = false
+    while lx.pos < list.len(lx.src) {
+        let b = lx.src[lx.pos]
+        if b == b'\\' {
+            escaped = true
+            identifier_escape(mut lx, mut text)?
+        } else if is_ident_part(b) && space_width(lx.src, lx.pos) == 0 {
+            unicode = unicode || b >= 128u8
+            list.push(mut text, b)
+            lx.pos += 1
+        } else {
+            break
+        }
+    }
+    if list.len(text) == 0 || int.is_ascii_digit(text[0]) {
+        return Error(lex_err(lx.src, start, string.from("invalid identifier start")))
+    }
+    let Ok(take name) = string.from_utf8(take text) else {
+        return Error(lex_err(lx.src, start, string.from("invalid UTF-8 in identifier")))
+    }
+    if escaped || unicode {
+        let mut pos = 0u64
+        while let Some((c, next)) = string.next_scalar(name, pos) {
+            let cp = char.to_u32(c)
+            let valid = if cp < 128u32 {
+                let b: u8 = int.narrow(cp)
+                is_ident_start(b) || (pos != 0 && int.is_ascii_digit(b))
+            } else if pos == 0 {
+                identifier_property(mut lx.starts, "idstart", cp, mut meter)
+            } else {
+                cp == 0x200cu32
+                    || cp == 0x200du32
+                    || identifier_property(mut lx.continues, "idcontinue", cp, mut meter)
+            }
+            if !valid {
+                return Error(lex_err(lx.src, start, string.from("invalid identifier character")))
+            }
+            pos = next
+        }
+    }
+    if private_name {
+        return Ok(PrivIdent(take name))
+    }
+    if !escaped {
+        return Ok(keyword_of(name))
+    }
+    // Escapes cannot introduce keywords, including contextual class modifiers.
+    // A reserved word is still an IdentifierName after a dot or as a key.
+    if name == "debugger" || name == "package" {
+        return Ok(EscapedReserved(take name))
+    }
+    match keyword_of(name) {
+        Ident(_)
+            | KwGet
+            | KwSet
+            | KwOf
+            | KwAsync
+            | KwFrom
+            | KwAs
+            | KwSatisfies
+            | KwType
+            | KwReadonly
+            | KwDeclare
+            | KwAbstract
+            | KwNamespace
+            | KwUndefined => Ok(Ident(take name)),
+        _ => Ok(EscapedReserved(take name)),
+    }
+}
+
 fn read_string(mut lx: Lexer, quote: u8) -> Result[Bytes, val.Diagnostic] {
     let start = lx.pos
     lx.pos += 1u64
@@ -846,6 +997,8 @@ pkg fn tokenize(
         pos: 0u64,
         line_before: false,
         brace_depth: list.new(),
+        starts: list.new(),
+        continues: list.new(),
         prev_allows_regex: true,
     )
     let mut out: List[Token] = list.new()
@@ -883,24 +1036,9 @@ pkg fn tokenize(
             read_number(mut lx)?
         } else if b == b'#' {
             lx.pos += 1u64
-            let id_start = lx.pos
-            while lx.pos < n && is_ident_part(lx.src[lx.pos]) && space_width(lx.src, lx.pos) == 0 {
-                lx.pos += 1u64
-            }
-            if lx.pos == id_start {
-                return Error(lex_err(lx.src, start, string.from("invalid private identifier")))
-            }
-            let name = result.unwrap(string.from_utf8(clone(list.slice(lx.src, id_start, lx.pos))))
-            PrivIdent(take name)
-        } else if is_ident_start(b) {
-            lx.pos += 1u64
-            while lx.pos < n && is_ident_part(lx.src[lx.pos]) && space_width(lx.src, lx.pos) == 0 {
-                lx.pos += 1u64
-            }
-            let Ok(name) = string.from_utf8(clone(list.slice(lx.src, start, lx.pos))) else {
-                return Error(lex_err(lx.src, start, string.from("invalid UTF-8 in identifier")))
-            }
-            keyword_of(name)
+            read_identifier(mut lx, true, mut meter)?
+        } else if is_ident_start(b) || b == b'\\' {
+            read_identifier(mut lx, false, mut meter)?
         } else if b == b'/' && lx.prev_allows_regex {
             read_regex(mut lx)?
         } else {
@@ -1138,6 +1276,9 @@ pkg fn tokenize(
         let sp = val.Span(start: int.narrow(start), end: int.narrow(lx.pos))
         list.push(mut out, Token(kind: take kind, span: sp, line_before: lb))
     }
-    val.compile_refund(mut meter, input_bytes)
+    val.compile_refund(
+        mut meter,
+        input_bytes + (list.len(lx.starts) + list.len(lx.continues)) * bytes[u32],
+    )
     Ok(take out)
 }

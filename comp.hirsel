@@ -1360,11 +1360,21 @@ fn compile_for_of_labeled(
     )
     let start_pc = cur_pc(c)
     push_loop(mut c, take lbl, Some(start_pc), false)
-    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
+    let mode = if is_await {
+        3u32
+    } else {
+        0u32
+    }
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, mode), sp)
+    if is_await {
+        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, val_r, 1u32), sp)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_RESULT, val_r, iter_r, 0u32), sp)
+    }
     let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, val_r + 1u32, sp)
     if is_await {
-        // ITER_NEXT already splits the value and completion flag.
-        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, val_r, 0u32), sp)
+        // The sync fallback unwraps promise-valued elements. True async
+        // iterators have already awaited the result object.
+        let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, val_r, iter_r, 2u32), sp)
     }
     begin_scope(mut c)
     match vk {
@@ -1379,8 +1389,9 @@ fn compile_for_of_labeled(
     end_scope(mut c, sp)
     let j_back = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
     patch_jmp_to(mut c, j_back, start_pc)
-    patch_jmp(mut c, j_done)
     pop_loop_patch_breaks(mut c)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_CLOSE, val_r, iter_r, 0u32), sp)
+    patch_jmp(mut c, j_done)
     end_scope(mut c, sp)
     Ok(())
 }

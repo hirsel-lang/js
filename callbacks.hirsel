@@ -846,6 +846,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.record)
             heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.result)
+            heap.root(mut roots, w.sent)
         },
         Collect(w) => collect_roots(w, mut roots),
         Settle(w) => settle_roots(w, mut roots),

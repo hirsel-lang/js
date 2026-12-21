@@ -20,6 +20,10 @@ pkg_v1.Package(
         package: "hirsel.ai/regex", major: 2,
         root: "sha256:d5927bb818342b1adf3632f4c7d9380960fa4f8fb16109bbe376b65d7057f07a",
         locator: Git(url: "https://github.com/hirsel-lang/regex", rev: "99f9b12c961a0beebbea131ad7879a6f0e495695", reference: None, dir: None),
+        authority: [])), ("ucd", Published(
+        package: "hirsel.ai/unicode", major: 1,
+        root: "sha256:d6633a243c2e4e1f909a27902e908cdf4dc73d8e8ab1a3ba8d0a6813e933c188",
+        locator: Git(url: "https://github.com/hirsel-lang/unicode", rev: "15a2dd48c0bdefc72803aca0ba40c834f2398c19", reference: None, dir: None),
         authority: []))],
     compute_exports: Some(["js.evaluate"]),
     tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(268435456), grants: [],

@@ -2437,7 +2437,20 @@ fn exec_op(
             if bc.dec_c(ins) == 1 && vm.regs[base + a + 1] != val.HOLE {
                 return Ok(None)
             }
-            let awaited = vm.regs[base + bc.dec_b(ins)]
+            let operand = vm.regs[base + bc.dec_b(ins)]
+            let awaited = if bc.dec_c(ins) == 2 {
+                if val.is_kind(operand, val.KIND_GEN)
+                    && vm.h.gens[int.widen(val.unbox_handle(operand))].is_async {
+                    return Ok(None)
+                }
+                if val.is_kind(operand, val.KIND_OBJ)
+                    && vm.h.objs[int.widen(val.unbox_handle(operand))].aux_i64 < 0 {
+                    return Ok(None)
+                }
+                vm.regs[base + a]
+            } else {
+                operand
+            }
             // Fast path: non-promise or already-fulfilled promise!
             if !val.is_kind(awaited, val.KIND_PROMISE) {
                 vm.regs[base + a] = awaited
@@ -2593,8 +2606,16 @@ fn exec_op(
             let src = vm.regs[base + bc.dec_b(ins)]
             let mode = bc.dec_c(ins)
             let is_async = mode == 1 || mode == 4
-            if mode >= 2
-                && val.is_kind(src, val.KIND_OBJ)
+            if val.is_kind(src, val.KIND_GEN)
+                && vm.h.gens[int.widen(val.unbox_handle(src))].is_async
+                && !is_async {
+                return Err_type(
+                    mut vm,
+                    string.from("Async generator is not synchronously iterable"),
+                )
+            }
+            if val.is_kind(src, val.KIND_OBJ)
+                && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_ITER
                 && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_URL_PARAMS {
                 let phase = if is_async {
                     GetAsyncFactory
@@ -2624,6 +2645,8 @@ fn exec_op(
                 && vm.h.objs[int.widen(val.unbox_handle(it))].sub_kind == heap.SUB_GUEST_ITER {
                 let phase = if delegate {
                     Forward
+                } else if bc.dec_c(ins) == 3 {
+                    StepAsync
                 } else {
                     StepNext
                 }
@@ -2632,6 +2655,12 @@ fn exec_op(
                 return Ok(None)
             }
             if val.is_kind(it, val.KIND_GEN) {
+                let reply = if vm.h.gens[int.widen(val.unbox_handle(it))].is_async {
+                    vm.regs[base + a + 1] = val.HOLE
+                    GenObject(true)
+                } else {
+                    GenIter(base + a + 1)
+                }
                 let mut work = gen_step_start(
                     val.unbox_handle(it),
                     if delegate {
@@ -2640,7 +2669,7 @@ fn exec_op(
                         val.UNDEFINED
                     },
                     delegate && vm.regs[base + a + 2] == val.NULL,
-                    GenIter(base + a + 1u64),
+                    reply,
                 )
                 work.returning = delegate && vm.regs[base + a + 2] == val.TRUE
                 queue_callback_op(mut vm, GenStep(work), base + a)?

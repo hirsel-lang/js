@@ -1256,51 +1256,21 @@ fn invoke_builtin(
             Ok(val.box_bool(str_js.matches_at(vm.h.strs, hay, needle, match_start)))
         }
     }
-    if bid == B_STR_TRIM {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            alloc_str_val(mut vm, string.from(std.string.trim_ascii(s)))
+    if bid == B_STR_TRIM || bid == B_STR_TRIM_START || bid == B_STR_TRIM_END {
+        let sid = val.unbox_str(recv)
+        let width = list.len(str_js.raw_bytes(vm.h.strs, sid))
+        admit_bulk(mut vm, width)?
+        let trimmed: Bytes = {
+            let raw = str_js.raw_bytes(vm.h.strs, sid)
+            let (start, end) = lex.trim_bounds(raw, bid != B_STR_TRIM_END, bid != B_STR_TRIM_START)
+            if start == 0 && end == width {
+                return Ok(recv)
+            }
+            clone(list.slice(raw, start, end))
         }
-    }
-    if bid == B_STR_TRIM_START {
-        return {
-            let width = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
-            admit_bulk(mut vm, width)?
-            let raw: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
-            let mut i: u64 = 0u64
-            while i < list.len(raw)
-                && (raw[i] == b' ' || raw[i] == b'\t' || raw[i] == b'\n' || raw[i] == b'\r') {
-                i += 1u64
-            }
-            let sub: Bytes = clone(list.slice(raw, i, list.len(raw)))
-            let sid = match heap.alloc_str_bytes(mut vm.h, take sub) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_str(sid))
-        }
-    }
-    if bid == B_STR_TRIM_END {
-        return {
-            let width = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
-            admit_bulk(mut vm, width)?
-            let raw: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(recv)))
-            let mut end = list.len(raw)
-            while end > 0u64
-                && (
-                    raw[end - 1u64] == b' '
-                        || raw[end - 1u64] == b'\t'
-                        || raw[end - 1u64] == b'\n'
-                        || raw[end - 1u64] == b'\r'
-                ) {
-                end -= 1u64
-            }
-            let sub: Bytes = clone(list.slice(raw, 0u64, end))
-            let sid = match heap.alloc_str_bytes(mut vm.h, take sub) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_str(sid))
+        return match heap.alloc_str_bytes(mut vm.h, take trimmed) {
+            Ok(x) => Ok(val.box_str(x)),
+            Error(take e) => Err_range(mut vm, take e),
         }
     }
     if bid == B_STR_TO_UPPER {

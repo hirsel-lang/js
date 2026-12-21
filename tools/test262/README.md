@@ -21,7 +21,7 @@ cell source cap includes the harness.
 All 54,426 IDs matched. 28,283 received an explicit outside reason. Of the
 26,143 in scope, 8,201 completed, 2,108 had the expected syntax error and
 7 had the expected runtime error. There were 14,902 semantic failures,
-859 source-limit cases and 66 execution-limit cases. The floor is 16,752
+859 source-limit cases and 66 execution-limit cases. The floor is 16,837
 successful in-scope cases. Falling below it exits 2. Other failures and
 resource limits still exit 1. The TSV artifact preserves each result.
 
@@ -46,3 +46,6 @@ The full run had 8,642 semantic failures, 859 source limits and 66 execution lim
 
 String prototype methods and receiver coercion raised the floor from 16,576 to 16,752.
 The full run had 8,466 semantic failures, 859 source limits and 66 execution limits.
+
+ECMAScript whitespace, line breaks and string trimming raised the floor from 16,752 to 16,837.
+The full run had 8,381 semantic failures, 859 source limits and 66 execution limits.

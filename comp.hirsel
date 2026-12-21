@@ -883,6 +883,37 @@ fn function_arity(params: List[ast.Param]) -> u32 {
     count
 }
 
+// Defaults see every parameter binding. A later binding is still in its
+// temporal dead zone, including when a nested closure captures it.
+fn prepare_parameters(
+    mut c: Compiler,
+    params: List[ast.Param],
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    let mut needed = false
+    for p in params {
+        if p.default_val != None {
+            needed = true
+            break
+        }
+        if let PIdent(_) = c.tree.pats[int.widen(p.pat)].kind {
+            continue
+        }
+        needed = true
+        break
+    }
+    if needed {
+        let mut names: List[String] = list.new()
+        for p in params {
+            collect_pat_names(c.tree, p.pat, mut names)
+        }
+        for name in names {
+            predeclare_lexical(mut c, name, false, sp)?
+        }
+    }
+    Ok(())
+}
+
 fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, val.Diagnostic] {
     let fdef: ast.FnDef = clone(c.tree.fns[int.widen(fidx)])
     validate_parameters(mut c, fdef)?
@@ -946,6 +977,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
         }
     }
     prepare_arguments(mut c, fdef.span)?
+    prepare_parameters(mut c, fdef.params, fdef.span)?
     // Bind parameters (handling defaults, destructuring, and TS constructor param properties!)
     let mut pi: u64 = 0u64
     while pi < list.len(fdef.params) {
@@ -2202,6 +2234,7 @@ fn compile_class_ctor(
         c.stack[cur_idx(c)].param_count = fixed
         c.stack[cur_idx(c)].arity = function_arity(fdef.params)
         prepare_arguments(mut c, sp)?
+        prepare_parameters(mut c, fdef.params, sp)?
         let tr = alloc_reg(mut c, sp)?
         let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, tr, 0u32, 0u32), sp)
         // Bind params + TS param properties

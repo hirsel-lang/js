@@ -810,7 +810,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
             let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, tmp, pr, tmp), fdef.span)
             let jskip = emit_jmp(mut c, bc.OP_JMP_FALSE, tmp, fdef.span)
             free_to(mut c, tmp)
-            compile_expr_into(mut c, def_e, pr)?
+            compile_initializer(mut c, pm_pat, def_e, pr)?
             patch_jmp(mut c, jskip)
         }
         bind_pattern(mut c, pm_pat, pr, false, true)?
@@ -881,7 +881,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                 let base = c.stack[cur_idx(c)].next_reg
                 let val_r = alloc_reg(mut c, sp)?
                 if let Some(init_e) = it.init {
-                    compile_expr_into(mut c, init_e, val_r)?
+                    compile_initializer(mut c, it.pat, init_e, val_r)?
                 } else {
                     let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, val_r, 0u32), sp)
                 }
@@ -1184,7 +1184,7 @@ fn compile_for_labeled(
             for it in items {
                 let r = alloc_reg(mut c, sp)?
                 if let Some(ie) = it.init {
-                    compile_expr_into(mut c, ie, r)?
+                    compile_initializer(mut c, it.pat, ie, r)?
                 } else {
                     let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, r, 0u32), sp)
                 }
@@ -1367,6 +1367,30 @@ fn compile_switch_labeled(
 }
 
 // ---- Pattern Binding ----
+// NamedEvaluation sets the display name but introduces no local binding.
+// Both expression forms reserve their own prototype before nested bodies.
+fn compile_initializer(
+    mut c: Compiler,
+    pattern: u32,
+    eid: u32,
+    dst: u32,
+) -> Result[(), val.Diagnostic] {
+    let anonymous = match c.tree.exprs[int.widen(eid)].kind {
+        EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+        EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+        _ => false,
+    }
+    let slot = list.len(c.protos)
+    compile_expr_into(mut c, eid, dst)?
+    if anonymous {
+        if let PIdent(name) = c.tree.pats[int.widen(pattern)].kind {
+            val.compile_charge(mut c.meter, 0, string.byte_len(name))
+            c.protos[slot].name = string.from(name)
+        }
+    }
+    Ok(())
+}
+
 fn bind_pattern(
     mut c: Compiler,
     pid: u32,
@@ -1414,7 +1438,7 @@ fn bind_pattern(
                             let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, u_r, r, u_r), sp)
                             let j = emit_jmp(mut c, bc.OP_JMP_FALSE, u_r, sp)
                             free_to(mut c, u_r)
-                            compile_expr_into(mut c, def_e, r)?
+                            compile_initializer(mut c, sub, def_e, r)?
                             patch_jmp(mut c, j)
                         }
                         bind_pattern(mut c, sub, r, is_const, is_decl)?
@@ -1448,7 +1472,7 @@ fn bind_pattern(
                             let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, u_r, r, u_r), sp)
                             let j = emit_jmp(mut c, bc.OP_JMP_FALSE, u_r, sp)
                             free_to(mut c, u_r)
-                            compile_expr_into(mut c, def_e, r)?
+                            compile_initializer(mut c, sub, def_e, r)?
                             patch_jmp(mut c, j)
                         }
                         bind_pattern(mut c, sub, r, is_const, is_decl)?
@@ -1796,7 +1820,7 @@ fn compile_class_ctor(
                 let _ = emit(mut c, bc.enc_abc(bc.OP_STRICT_EQ, tmp, pr, tmp), sp)
                 let j = emit_jmp(mut c, bc.OP_JMP_FALSE, tmp, sp)
                 free_to(mut c, tmp)
-                compile_expr_into(mut c, def_e, pr)?
+                compile_initializer(mut c, pm_pat, def_e, pr)?
                 patch_jmp(mut c, j)
             }
             bind_pattern(mut c, pm_pat, pr, false, true)?

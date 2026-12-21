@@ -660,10 +660,6 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 return Ok(Value(val.box_obj(val.KIND_OBJ, cp)))
             }
         }
-        if key == vm.key_name {
-            let cname: String = clone(vm.h.closures[int.widen(cid)].name)
-            return Ok(Value(alloc_str_val(mut vm, take cname)?))
-        }
         let st_obj = vm.h.closures[int.widen(cid)].static_obj
         if st_obj != heap.NO_HANDLE {
             if let Some((owner, sp)) = heap.obj_find(vm.h, st_obj, key) {
@@ -676,6 +672,10 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 }
                 return Ok(Value(vm.h.objs[int.widen(owner)].slots[int.widen(sp.slot)]))
             }
+        }
+        if key == vm.key_name {
+            let cname: String = clone(vm.h.closures[int.widen(cid)].name)
+            return Ok(Value(alloc_str_val(mut vm, take cname)?))
         }
         return Ok(Value(lookup_builtin_prop(mut vm, target, key)?))
     }

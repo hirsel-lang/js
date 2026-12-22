@@ -77,7 +77,7 @@ the reflection it would need to be observed fully is outside the surface.
   difference. WeakMap get, set, has and delete with object and non-registered
   Symbol keys. Generator next, return and throw. Promise then, catch, finally,
   resolve, reject, all, allSettled, race, any and withResolvers.
-- Error, TypeError, RangeError, SyntaxError and ReferenceError. Also URI
+- Error, TypeError, RangeError, SyntaxError, ReferenceError and URIError. Also URI
   encode/decode functions, URL and URLSearchParams, Uint8Array byte storage
   with from, length, byteLength, slice and subarray, TextEncoder, TextDecoder,
   atob, btoa, structuredClone and the bounded console.

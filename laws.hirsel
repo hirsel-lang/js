@@ -2393,6 +2393,13 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(
         mut table,
         (
+            260u32,
+            string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new URIError(s)"),
+        ),
+    )
+    list.push(
+        mut table,
+        (
             265u32,
             string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); console.log(...a)"),
         ),
@@ -3087,5 +3094,10 @@ fn law_test262_padding_abrupt_resume_and_promise_brand() -> Result[(), ()] {
     )
     // Promise/prototype/then/S25.4.5.3_A2.1_T1.js
     assert_js_fails("new Promise(function(){}).then.call(3,function(){},function(){})", "TypeError")
+    // URIError intrinsic, prototype chain, subclassing, and URI codec errors
+    assert_js(
+        "const e = new URIError('bad'); let d = false, en = false; try { decodeURI('%'); } catch (x) { d = x instanceof URIError && x.name === 'URIError'; } try { encodeURI('\\uD800'); } catch (x) { en = x instanceof URIError; } class Sub extends URIError {} const s = new Sub('sub'); return [e instanceof URIError, e instanceof Error, e.name, e.message, Object.getPrototypeOf(URIError) === Error, Object.getPrototypeOf(URIError.prototype) === Error.prototype, URIError.prototype.constructor === URIError, d, en, s instanceof Sub, s instanceof URIError, s instanceof Error]",
+        "[true,true,\"URIError\",\"bad\",true,true,true,true,true,true,true,true]",
+    )
     Ok(())
 }

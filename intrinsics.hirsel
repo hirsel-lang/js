@@ -586,7 +586,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
 
     // Each native error has its own prototype. Keep the constructor there so
     // exceptions retain their identity even after a guest replaces a global.
-    for name in ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError"] {
+    for name in ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"] {
         let mut p = heap.object_members()
         let sid = heap.intern_str(mut vm.h, name)?
         named_member(mut vm, mut p, "name", val.box_str(sid))?

@@ -124,6 +124,7 @@ fn arg_hint(
             || bid == B_RANGE_ERR_CTOR
             || bid == B_SYNTAX_ERR_CTOR
             || bid == B_REF_ERR_CTOR
+            || bid == B_URI_ERR_CTOR
             || bid == B_URL_CTOR
             || bid == B_RE_CTOR
             || bid == B_STR_CTOR

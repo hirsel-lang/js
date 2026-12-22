@@ -41,7 +41,6 @@ path	test/built-ins/StringIteratorPrototype/	iterator-api
 path	test/built-ins/ArrayIteratorPrototype/	iterator-api
 path	test/built-ins/AggregateError/	error-api
 path	test/built-ins/NativeErrors/EvalError/	error-api
-path	test/built-ins/NativeErrors/URIError/	error-api
 flag	module	modules
 flag	noStrict	legacy
 flag	raw	realm

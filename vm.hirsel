@@ -197,6 +197,10 @@ pkg fn Err_syntax[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
     Error(make_error_obj(mut vm, string.from("SyntaxError"), take msg))
 }
 
+pkg fn Err_uri[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
+    Error(make_error_obj(mut vm, string.from("URIError"), take msg))
+}
+
 pkg fn is_callable(v: u64) -> bool {
     if !val.is_obj(v) {
         return false

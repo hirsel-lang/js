@@ -421,6 +421,8 @@ const B_SYNTAX_ERR_CTOR: u32 = 258u32
 
 const B_REF_ERR_CTOR: u32 = 259u32
 
+const B_URI_ERR_CTOR: u32 = 260u32
+
 const B_CONSOLE_LOG: u32 = 265u32
 
 const B_CONSOLE_WARN: u32 = 266u32
@@ -561,6 +563,7 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("RangeError"), B_RANGE_ERR_CTOR)?
     def_global_native(mut vm, string.from("SyntaxError"), B_SYNTAX_ERR_CTOR)?
     def_global_native(mut vm, string.from("ReferenceError"), B_REF_ERR_CTOR)?
+    def_global_native(mut vm, string.from("URIError"), B_URI_ERR_CTOR)?
     let mut math = heap.object_members()
     for (
         name,
@@ -2704,7 +2707,8 @@ fn invoke_builtin(
         || bid == B_TYPE_ERR_CTOR
         || bid == B_RANGE_ERR_CTOR
         || bid == B_SYNTAX_ERR_CTOR
-        || bid == B_REF_ERR_CTOR {
+        || bid == B_REF_ERR_CTOR
+        || bid == B_URI_ERR_CTOR {
         return {
             let kind = if bid == B_TYPE_ERR_CTOR {
                 string.from("TypeError")
@@ -2714,6 +2718,8 @@ fn invoke_builtin(
                 string.from("SyntaxError")
             } else if bid == B_REF_ERR_CTOR {
                 string.from("ReferenceError")
+            } else if bid == B_URI_ERR_CTOR {
+                string.from("URIError")
             } else {
                 string.from("Error")
             }
@@ -2762,7 +2768,7 @@ fn invoke_builtin(
             }
         }
         let Some(take converted) = take out else {
-            return Err_syntax(mut vm, string.from("URIError: URI malformed"))
+            return Err_uri(mut vm, string.from("URI malformed"))
         }
         return match heap.alloc_str_bytes(mut vm.h, take converted) {
             Ok(id) => Ok(val.box_str(id)),
@@ -3402,7 +3408,7 @@ fn builtin_constructs(bid: u32) -> bool {
         || bid == B_TEXT_DEC_CTOR
         || bid == B_SYM_CTOR
         || bid == B_BIGINT_CTOR
-        || (bid >= B_ERR_CTOR && bid <= B_REF_ERR_CTOR)
+        || (bid >= B_ERR_CTOR && bid <= B_URI_ERR_CTOR)
 }
 
 /// False when `callee` is a builtin, or bound to one, that is no constructor.
@@ -3436,7 +3442,7 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 215u32 && bid <= 217u32)
         || (bid >= 220u32 && bid <= B_DATE_JSON)
         || (bid >= 230u32 && bid <= 248u32)
-        || (bid >= 255u32 && bid <= 259u32)
+        || (bid >= 255u32 && bid <= 260u32)
         || (bid >= 265u32 && bid <= 271u32)
         || (bid >= 275u32 && bid <= B_FN_PROTO)
         || (bid >= 280u32 && bid <= B_ITER_SELF)

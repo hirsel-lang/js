@@ -124,6 +124,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let empty = val.box_str(heap.intern_str(mut vm.h, "")?)
     let iterator = heap.key_from_sym(heap.SYM_ITERATOR)
     let to_primitive = heap.key_from_sym(heap.SYM_TO_PRIMITIVE)
+    let to_string_tag = heap.key_from_sym(heap.SYM_TO_STRING_TAG)
     let proto_object = vm.h.proto_object
     // The Function namespace is deliberately not callable: cells cannot compile source text.
     let functions = heap.alloc_obj(mut vm.h, proto_object)?
@@ -420,6 +421,23 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     install_class(mut vm, "Map", vm.h.proto_map, take p, take s)?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_weakmap = object
+    let mut p = heap.object_members()
+    method_members(
+        mut vm,
+        mut p,
+        [
+            ("get", B_WEAKMAP_GET),
+            ("set", B_WEAKMAP_SET),
+            ("has", B_WEAKMAP_HAS),
+            ("delete", B_WEAKMAP_DELETE),
+        ],
+    )?
+    let wm_tag = val.box_str(heap.intern_str(mut vm.h, "WeakMap")?)
+    member(mut vm, mut p, to_string_tag, wm_tag, false, true)?
+    install_class(mut vm, "WeakMap", vm.h.proto_weakmap, take p, heap.object_members())?
+
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
     vm.h.proto_set = object
     let mut p = heap.object_members()
     method_members(
@@ -622,6 +640,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_MATH_IMUL
         || bid == B_JSON_PARSE
         || bid == B_MAP_SET
+        || bid == B_WEAKMAP_SET
         || bid == B_MAP_GROUP_BY
         || bid == B_PROM_THEN
         || bid == B_RE_CTOR
@@ -661,6 +680,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_MATH_RANDOM
         || bid == B_MAP_CTOR
         || bid == B_SET_CTOR
+        || bid == B_WEAKMAP_CTOR
         || (bid >= B_MAP_CLEAR && bid <= B_MAP_ENTRIES)
         || (bid >= B_SET_CLEAR && bid <= B_SET_ENTRIES)
         || bid == B_PROM_WITH_RESOLVERS
@@ -708,6 +728,8 @@ fn own_props(vm: Vm, target: u64) -> u32 {
         vm.h.maps[id].props
     } else if kind == val.KIND_SET {
         vm.h.sets[id].props
+    } else if kind == val.KIND_WEAKMAP {
+        vm.h.weakmaps[id].props
     } else if kind == val.KIND_REGEX {
         vm.h.regexes[id].props
     } else if kind == val.KIND_BYTES {
@@ -737,6 +759,8 @@ fn set_own_props(mut vm: Vm, target: u64, props: u32) {
         vm.h.maps[id].props = props
     } else if kind == val.KIND_SET {
         vm.h.sets[id].props = props
+    } else if kind == val.KIND_WEAKMAP {
+        vm.h.weakmaps[id].props = props
     } else if kind == val.KIND_REGEX {
         vm.h.regexes[id].props = props
     } else if kind == val.KIND_BYTES {
@@ -770,6 +794,8 @@ fn builtin_parent(vm: Vm, target: u64) -> u32 {
         vm.h.proto_map
     } else if kind == val.KIND_SET {
         vm.h.proto_set
+    } else if kind == val.KIND_WEAKMAP {
+        vm.h.proto_weakmap
     } else if kind == val.KIND_PROMISE {
         vm.h.proto_promise
     } else if kind == val.KIND_REGEX {

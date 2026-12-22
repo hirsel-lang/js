@@ -295,6 +295,9 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         if k == val.KIND_SET {
             return Ok(string.from("[object Set]"))
         }
+        if k == val.KIND_WEAKMAP {
+            return Ok(string.from("[object WeakMap]"))
+        }
     }
     Ok(string.from("[object Object]"))
 }

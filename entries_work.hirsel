@@ -38,6 +38,7 @@ pkg fn uses_entries_work(bid: u32) -> bool {
         || bid == B_OBJ_GROUP_BY
         || bid == B_MAP_GROUP_BY
         || bid == B_SET_CTOR
+        || bid == B_WEAKMAP_CTOR
 }
 
 fn groups(bid: u32) -> bool {
@@ -62,7 +63,8 @@ pkg fn start_entries_work(
         )
     let items: List[
         u64,
-    ] = if guest || ((bid == B_MAP_CTOR || bid == B_SET_CTOR) && nullish(source)) {
+    ] = if guest
+        || ((bid == B_MAP_CTOR || bid == B_SET_CTOR || bid == B_WEAKMAP_CTOR) && nullish(source)) {
         list.new()
     } else {
         collect_iterable(mut vm, source)?
@@ -81,6 +83,11 @@ pkg fn start_entries_work(
             Ok(sid) => val.box_obj(val.KIND_SET, sid),
             Error(take e) => return Err_range(mut vm, take e),
         }
+    } else if bid == B_WEAKMAP_CTOR {
+        match heap.alloc_weakmap(mut vm.h) {
+            Ok(wid) => val.box_obj(val.KIND_WEAKMAP, wid),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
     } else {
         let proto = if bid == B_OBJ_GROUP_BY {
             heap.NO_HANDLE
@@ -95,7 +102,8 @@ pkg fn start_entries_work(
     Ok(EntriesWork(
         bid: bid,
         iter: iterator_work(GetFactory, source, destination, false),
-        load_adder: !nullish(source) && (bid == B_MAP_CTOR || bid == B_SET_CTOR),
+        load_adder: !nullish(source)
+            && (bid == B_MAP_CTOR || bid == B_SET_CTOR || bid == B_WEAKMAP_CTOR),
         guest: guest,
         reading: guest,
         closing: false,
@@ -142,6 +150,12 @@ fn entry_store(
             return Ok(Invoke(work.callback, work.out, [key, value]))
         }
         coll_put(mut vm, true, int.widen(val.unbox_handle(work.out)), coll_key(key), value)?
+    } else if val.is_kind(work.out, val.KIND_WEAKMAP) {
+        if !native_is(vm, work.callback, B_WEAKMAP_SET) {
+            work.phase = EntryAdded
+            return Ok(Invoke(work.callback, work.out, [key, value]))
+        }
+        weakmap_put(mut vm, int.widen(val.unbox_handle(work.out)), key, value)?
     } else {
         let pk = to_prop_key(mut vm, key)?
         if let Error(
@@ -210,7 +224,7 @@ pkg fn entries_next(
         } else {
             let key = intern_or_throw(
                 mut vm,
-                if work.bid == B_MAP_CTOR {
+                if work.bid == B_MAP_CTOR || work.bid == B_WEAKMAP_CTOR {
                     "set"
                 } else {
                     "add"
@@ -300,7 +314,9 @@ fn entries_step(
         },
         EntryValueGot => {
             let value = option.unwrap(reply)
-            if !val.is_kind(work.out, val.KIND_MAP) && converts_on_driver(vm, work.key) {
+            if !val.is_kind(work.out, val.KIND_MAP)
+                && !val.is_kind(work.out, val.KIND_WEAKMAP)
+                && converts_on_driver(vm, work.key) {
                 work.value = value
                 work.convert = coerce_start(work.key, true)
                 work.phase = EntryKeyConvert

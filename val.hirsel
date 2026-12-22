@@ -63,6 +63,8 @@ pkg const KIND_SYMBOL: u8 = 10u8
 
 pkg const KIND_BYTES: u8 = 11u8
 
+pkg const KIND_WEAKMAP: u8 = 12u8
+
 pkg const KIND_GEN: u8 = 13u8
 
 pkg fn is_f64(v: u64) -> bool {

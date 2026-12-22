@@ -51,6 +51,7 @@ fn custom_array_factory(vm: Vm, value: u64) -> bool {
         || native_is(vm, value, B_NUM_CTOR)
         || native_is(vm, value, B_MAP_CTOR)
         || native_is(vm, value, B_SET_CTOR)
+        || native_is(vm, value, B_WEAKMAP_CTOR)
         || native_is(vm, value, B_PROM_CTOR)
         || native_is(vm, value, B_DATE_CTOR)
         || native_is(vm, value, B_RE_CTOR)

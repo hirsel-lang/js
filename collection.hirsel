@@ -430,3 +430,84 @@ pkg fn collection_keyed(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Res
         ),
     }
 }
+
+/// ECMA-262 CanBeHeldWeakly: objects and non-registered symbols.
+pkg fn can_be_held_weakly(v: u64) -> bool {
+    iter_object(v) || val.is_kind(v, val.KIND_SYMBOL)
+}
+
+pkg fn weakmap_find(mut vm: Vm, id: u64, key: u64) -> Result[Option[u64], u64] {
+    let h = coll_mix(key)
+    let limit = coll_allowance(vm)
+    let (found, points) = coll_lookup(vm, vm.h.weakmaps[id], key, h, COLL_OP_POINTS, limit)
+    admit_bulk(mut vm, coll_steps(points))?
+    Ok(found)
+}
+
+pkg fn weakmap_put(mut vm: Vm, id: u64, key: u64, value: u64) -> Result[(), u64] {
+    if !can_be_held_weakly(key) {
+        return Err_type(mut vm, string.from("Invalid value used as weak map key"))
+    }
+    let h = coll_mix(key)
+    let limit = coll_allowance(vm)
+    let (plan, points) = coll_plan(vm, vm.h.weakmaps[id], key, h, COLL_OP_POINTS, limit)
+    admit_bulk(mut vm, coll_steps(points))?
+    if let Some(at) = plan.found {
+        vm.h.weakmaps[id].entries[at].value = value
+        return Ok(())
+    }
+    if let Error(take e) = heap.charge(mut vm.h, bytes[heap.MapEntry] + plan.grow * bytes[u32]) {
+        return Err_range(mut vm, take e)
+    }
+    let freed = coll_apply(mut vm.h.weakmaps[id], plan, key, value)
+    vm.h.heap_bytes -= freed
+    Ok(())
+}
+
+/// WeakMap.prototype get, set, has, and delete.
+pkg fn weakmap_keyed(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[u64, u64] {
+    if !val.is_kind(recv, val.KIND_WEAKMAP) {
+        return Err_type(mut vm, string.from("WeakMap method called on incompatible receiver"))
+    }
+    let id: u64 = int.widen(val.unbox_handle(recv))
+    let key = arg_or(args, 0)
+    if bid == B_WEAKMAP_SET {
+        weakmap_put(mut vm, id, key, arg_or(args, 1))?
+        return Ok(recv)
+    }
+    if !can_be_held_weakly(key) {
+        return Ok(
+            if bid == B_WEAKMAP_GET {
+                val.UNDEFINED
+            } else {
+                val.FALSE
+            },
+        )
+    }
+    if bid == B_WEAKMAP_DELETE {
+        let Some(at) = weakmap_find(mut vm, id, key)? else {
+            return Ok(val.FALSE)
+        }
+        vm.h.weakmaps[id].entries[at].present = false
+        vm.h.weakmaps[id].entries[at].key = val.UNDEFINED
+        vm.h.weakmaps[id].entries[at].value = val.UNDEFINED
+        vm.h.weakmaps[id].size -= 1
+        return Ok(val.TRUE)
+    }
+    match weakmap_find(mut vm, id, key)? {
+        Some(at) => Ok(
+            if bid == B_WEAKMAP_GET {
+                vm.h.weakmaps[id].entries[at].value
+            } else {
+                val.TRUE
+            },
+        ),
+        None => Ok(
+            if bid == B_WEAKMAP_GET {
+                val.UNDEFINED
+            } else {
+                val.FALSE
+            },
+        ),
+    }
+}

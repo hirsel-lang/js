@@ -18,7 +18,6 @@ path	test/built-ins/ShadowRealm/	realm
 path	test/built-ins/Reflect/	meta
 path	test/built-ins/Proxy/	meta
 path	test/built-ins/ThrowTypeError/	meta
-path	test/built-ins/WeakMap/	weak
 path	test/built-ins/WeakSet/	weak
 path	test/built-ins/WeakRef/	weak
 path	test/built-ins/FinalizationRegistry/	weak
@@ -82,11 +81,9 @@ tag	Uint8ClampedArray	binary
 tag	BigInt64Array	binary
 tag	BigUint64Array	binary
 tag	uint8array-base64	binary
-tag	WeakMap	weak
 tag	WeakSet	weak
 tag	WeakRef	weak
 tag	FinalizationRegistry	weak
-tag	symbols-as-weakmap-keys	weak
 tag	explicit-resource-management	resource
 tag	ShadowRealm	realm
 tag	iterator-helpers	iterator-api

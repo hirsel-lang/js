@@ -547,6 +547,7 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("Symbol"), B_SYM_CTOR)?
     def_global_native(mut vm, string.from("Map"), B_MAP_CTOR)?
     def_global_native(mut vm, string.from("Set"), B_SET_CTOR)?
+    def_global_native(mut vm, string.from("WeakMap"), B_WEAKMAP_CTOR)?
     def_global_native(mut vm, string.from("Promise"), B_PROM_CTOR)?
     def_global_native(mut vm, string.from("RegExp"), B_RE_CTOR)?
     def_global_native(mut vm, string.from("Date"), B_DATE_CTOR)?
@@ -2099,6 +2100,9 @@ fn invoke_builtin(
         || bid == B_SET_DELETE {
         return collection_keyed(mut vm, bid, recv, args)
     }
+    if bid >= B_WEAKMAP_GET && bid <= B_WEAKMAP_DELETE {
+        return weakmap_keyed(mut vm, bid, recv, args)
+    }
     if bid == B_MAP_CLEAR || bid == B_SET_CLEAR {
         return {
             let is_map = bid == B_MAP_CLEAR
@@ -3216,7 +3220,17 @@ const B_SET_PROTOTYPE: u32 = 324u32
 
 const B_IS_PROTOTYPE_OF: u32 = 325u32
 
-pkg const BUILTIN_END: u32 = 326u32
+const B_WEAKMAP_CTOR: u32 = 326u32
+
+const B_WEAKMAP_GET: u32 = 327u32
+
+const B_WEAKMAP_SET: u32 = 328u32
+
+const B_WEAKMAP_HAS: u32 = 329u32
+
+const B_WEAKMAP_DELETE: u32 = 330u32
+
+pkg const BUILTIN_END: u32 = 331u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.
@@ -3228,6 +3242,7 @@ fn builtin_constructs(bid: u32) -> bool {
         || bid == B_BOOL_CTOR
         || bid == B_MAP_CTOR
         || bid == B_SET_CTOR
+        || bid == B_WEAKMAP_CTOR
         || bid == B_PROM_CTOR
         || bid == B_RE_CTOR
         || bid == B_DATE_CTOR

@@ -350,6 +350,7 @@ pkg type JsHeap: send {
     promises: List[JsPromise],
     maps: List[JsCollection],
     sets: List[JsCollection],
+    weakmaps: List[JsCollection],
     regexes: List[JsRegex],
     bigints: List[JsBigInt],
     symbols: List[JsSymbol],
@@ -365,6 +366,7 @@ pkg type JsHeap: send {
     free_bounds: List[u32],
     free_maps: List[u32],
     free_sets: List[u32],
+    free_weakmaps: List[u32],
     free_regexes: List[u32],
     free_bigints: List[u32],
     free_symbols: List[u32],
@@ -383,6 +385,7 @@ pkg type JsHeap: send {
     proto_boolean: u32,
     proto_map: u32,
     proto_set: u32,
+    proto_weakmap: u32,
     proto_promise: u32,
     proto_regex: u32,
     proto_date: u32,
@@ -416,6 +419,11 @@ pkg type JsHeap: send {
     gc_table: u8,
     gc_outer: u64,
     gc_inner: u64,
+    gc_weakmaps: List[u32],
+    gc_ephem_changed: bool,
+    gc_weak_compact: bool,
+    gc_compact_entries: List[MapEntry],
+    gc_compact_slots: List[u32],
     // Deterministic PRNG
     rng: std.rand.Pcg
 }
@@ -457,6 +465,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         promises: list.with_capacity(32u64),
         maps: list.new(),
         sets: list.new(),
+        weakmaps: list.new(),
         regexes: list.new(),
         bigints: list.new(),
         symbols: take symbols,
@@ -471,6 +480,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         free_bounds: list.new(),
         free_maps: list.new(),
         free_sets: list.new(),
+        free_weakmaps: list.new(),
         free_regexes: list.new(),
         free_bigints: list.new(),
         free_symbols: list.new(),
@@ -486,6 +496,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_boolean: NO_HANDLE,
         proto_map: NO_HANDLE,
         proto_set: NO_HANDLE,
+        proto_weakmap: NO_HANDLE,
         proto_promise: NO_HANDLE,
         proto_regex: NO_HANDLE,
         proto_date: NO_HANDLE,
@@ -516,6 +527,11 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         gc_table: 0u8,
         gc_outer: 0,
         gc_inner: 0,
+        gc_weakmaps: list.new(),
+        gc_ephem_changed: false,
+        gc_weak_compact: false,
+        gc_compact_entries: list.new(),
+        gc_compact_slots: list.new(),
         rng: std.rand.new(seed ^ 0x9e3779b97f4a7c15u64, (seed ^ 0x517cc1b727220a95u64) | 1u64),
     )
     let po = alloc_obj_raw(mut h, NO_HANDLE, SUB_PLAIN)
@@ -773,6 +789,13 @@ pkg fn alloc_set(mut h: JsHeap) -> Result[u32, String] {
     charge(mut h, COLLECTION_BYTES)?
     let entry = new_collection(true, gc_new_mark(h))
     let id = place(mut h.sets, mut h.free_sets, take entry)
+    Ok(id)
+}
+
+pkg fn alloc_weakmap(mut h: JsHeap) -> Result[u32, String] {
+    charge(mut h, COLLECTION_BYTES)?
+    let entry = new_collection(true, gc_new_mark(h))
+    let id = place(mut h.weakmaps, mut h.free_weakmaps, take entry)
     Ok(id)
 }
 
@@ -1534,7 +1557,15 @@ pkg const GC_IDLE: u8 = 0u8
 
 pkg const GC_MARK: u8 = 1u8
 
-pkg const GC_SWEEP: u8 = 2u8
+pkg const GC_EPHEMERON: u8 = 2u8
+
+pkg const GC_WEAK_CLEAR: u8 = 3u8
+
+pkg const GC_SWEEP: u8 = 4u8
+
+fn gc_marking(h: JsHeap) -> bool {
+    h.gc_phase == GC_MARK || h.gc_phase == GC_EPHEMERON
+}
 
 /// Collector work is counted in points; the VM debits 32 steps for each unit of at most 60 points
 /// (`vm.GC_CHUNK_STEPS`). A gray record costs one point to visit and one per value or handle
@@ -1639,6 +1670,11 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
             h.sets[id].mark = bit
             return true
         }
+    } else if kind == val.KIND_WEAKMAP {
+        if id < list.len(h.weakmaps) && h.weakmaps[id].mark != bit {
+            h.weakmaps[id].mark = bit
+            return true
+        }
     } else if kind == val.KIND_GEN {
         if id < list.len(h.gens) && h.gens[id].mark != bit {
             h.gens[id].mark = bit
@@ -1667,9 +1703,67 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
     false
 }
 
+/// Whether a WeakMap key `v` is marked live in the current GC cycle.
+fn gc_is_marked(h: JsHeap, v: u64) -> bool {
+    if !val.is_obj(v) {
+        return false
+    }
+    let bit = h.gc_bit
+    let kind = val.obj_kind(v)
+    let id: u64 = int.widen(val.unbox_handle(v))
+    if kind == val.KIND_OBJ {
+        id < list.len(h.objs) && h.objs[id].mark == bit
+    } else if kind == val.KIND_ARR {
+        id < list.len(h.arrs) && h.arrs[id].mark == bit
+    } else if kind == val.KIND_CLOSURE {
+        id < list.len(h.closures) && h.closures[id].mark == bit
+    } else if kind == val.KIND_NATIVE {
+        id < list.len(h.natives) && h.natives[id].mark == bit
+    } else if kind == val.KIND_PROMISE {
+        id < list.len(h.promises) && h.promises[id].mark == bit
+    } else if kind == val.KIND_BOUND {
+        id < list.len(h.bounds) && h.bounds[id].mark == bit
+    } else if kind == val.KIND_MAP {
+        id < list.len(h.maps) && h.maps[id].mark == bit
+    } else if kind == val.KIND_SET {
+        id < list.len(h.sets) && h.sets[id].mark == bit
+    } else if kind == val.KIND_WEAKMAP {
+        id < list.len(h.weakmaps) && h.weakmaps[id].mark == bit
+    } else if kind == val.KIND_REGEX {
+        id < list.len(h.regexes) && h.regexes[id].mark == bit
+    } else if kind == val.KIND_BYTES {
+        id < list.len(h.bytes_list) && h.bytes_list[id].mark == bit
+    } else if kind == val.KIND_GEN {
+        id < list.len(h.gens) && h.gens[id].mark == bit
+    } else if kind == val.KIND_SYMBOL {
+        let at: u64 = int.widen(key_sym_id(val.unbox_handle(v)))
+        at < h.symbol_floor || (at < list.len(h.symbols) && h.symbols[at].mark == bit)
+    } else {
+        false
+    }
+}
+
+// Marks an ephemeron value `v`. Returns whether `v` transitioned from unmarked to marked (which
+// includes newly marked Symbols, since a Symbol can be a key in another WeakMap).
+fn gc_ephem_shade(mut h: JsHeap, v: u64) -> bool {
+    if val.is_kind(v, val.KIND_SYMBOL) {
+        let at: u64 = int.widen(key_sym_id(val.unbox_handle(v)))
+        if at >= h.symbol_floor && at < list.len(h.symbols) && h.symbols[at].mark != h.gc_bit {
+            h.symbols[at].mark = h.gc_bit
+            return true
+        }
+        return false
+    }
+    if gc_mark(mut h, v) {
+        list.push(mut h.gc_gray, v)
+        return true
+    }
+    false
+}
+
 /// The write barrier: marks `v` and queues it gray when a mark phase is active.
 pkg fn gc_shade(mut h: JsHeap, v: u64) {
-    if h.gc_phase != GC_MARK {
+    if !gc_marking(h) {
         return
     }
     if gc_mark(mut h, v) {
@@ -1678,27 +1772,27 @@ pkg fn gc_shade(mut h: JsHeap, v: u64) {
 }
 
 pkg fn gc_shade_obj(mut h: JsHeap, id: u32) {
-    if h.gc_phase == GC_MARK && id != NO_HANDLE {
+    if gc_marking(h) && id != NO_HANDLE {
         gc_shade(mut h, val.box_obj(val.KIND_OBJ, id))
     }
 }
 
 /// The barrier for a handle of `kind` held outside a value.
 pkg fn gc_shade_handle(mut h: JsHeap, kind: u8, id: u32) {
-    if h.gc_phase == GC_MARK && id != NO_HANDLE {
+    if gc_marking(h) && id != NO_HANDLE {
         gc_shade(mut h, val.box_obj(kind, id))
     }
 }
 
 /// The barrier for a property key held outside a shape.
 pkg fn gc_shade_key(mut h: JsHeap, key: u32) {
-    if h.gc_phase == GC_MARK {
+    if gc_marking(h) {
         gc_shade(mut h, key_value(key))
     }
 }
 
 pkg fn gc_shade_all(mut h: JsHeap, values: List[u64]) {
-    if h.gc_phase != GC_MARK {
+    if !gc_marking(h) {
         return
     }
     for v in values {
@@ -1707,7 +1801,7 @@ pkg fn gc_shade_all(mut h: JsHeap, values: List[u64]) {
 }
 
 pkg fn gc_shade_frame(mut h: JsHeap, frame: SavedFrame) {
-    if h.gc_phase != GC_MARK {
+    if !gc_marking(h) {
         return
     }
     gc_shade(mut h, val.box_obj(val.KIND_CLOSURE, frame.closure))
@@ -1769,11 +1863,17 @@ pkg fn gc_begin(mut h: JsHeap) {
     h.gc_table = 0u8
     h.gc_outer = 0
     h.gc_inner = 0
+    h.gc_weakmaps = list.new()
+    h.gc_ephem_changed = false
+    h.gc_weak_compact = false
+    h.gc_compact_entries = list.new()
+    h.gc_compact_slots = list.new()
     gc_shade_obj(mut h, h.proto_object)
     gc_shade_obj(mut h, h.proto_number)
     gc_shade_obj(mut h, h.proto_boolean)
     gc_shade_obj(mut h, h.proto_map)
     gc_shade_obj(mut h, h.proto_set)
+    gc_shade_obj(mut h, h.proto_weakmap)
     gc_shade_obj(mut h, h.proto_promise)
     gc_shade_obj(mut h, h.proto_regex)
     gc_shade_obj(mut h, h.proto_date)
@@ -1926,6 +2026,13 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
                 used += 2
                 continue
             }
+            if next_kind == val.KIND_WEAKMAP {
+                let props = h.weakmaps[at].props
+                gc_shade_obj(mut h, props)
+                list.push(mut h.gc_weakmaps, int.narrow(at))
+                used += 1
+                continue
+            }
             if next_kind == val.KIND_MAP || next_kind == val.KIND_SET {
                 let props = if next_kind == val.KIND_MAP {
                     h.maps[at].props
@@ -2052,6 +2159,165 @@ fn gc_trace_entries(mut h: JsHeap, is_map: bool, id: u64, room: u64) -> u64 {
     (end - from) * 2
 }
 
+/// Enters the ephemeron fixpoint phase, or skips straight to sweep when no WeakMap is live.
+pkg fn gc_begin_ephemeron(mut h: JsHeap) {
+    if list.len(h.gc_weakmaps) == 0 {
+        gc_begin_sweep(mut h)
+        return
+    }
+    h.gc_phase = GC_EPHEMERON
+    h.gc_ephem_changed = false
+    h.gc_outer = 0
+    h.gc_inner = 0
+}
+
+/// Advances the ephemeron fixpoint over live WeakMaps by at most `room` points.
+pkg fn gc_ephemeron_step(mut h: JsHeap, room: u64) -> u64 {
+    let wms = list.len(h.gc_weakmaps)
+    if h.gc_outer >= wms {
+        if h.gc_ephem_changed {
+            h.gc_outer = 0
+            h.gc_inner = 0
+            h.gc_ephem_changed = false
+        } else {
+            h.gc_phase = GC_WEAK_CLEAR
+            h.gc_outer = 0
+            h.gc_inner = 0
+            h.gc_weak_compact = false
+        }
+        return 1
+    }
+    let id: u64 = int.widen(h.gc_weakmaps[h.gc_outer])
+    let count = list.len(h.weakmaps[id].entries)
+    let from = order.min(h.gc_inner, count)
+    let end = order.min(count, from + room / 2 + 1)
+    let mut at = from
+    while at < end {
+        let entry = h.weakmaps[id].entries[at]
+        if entry.present && gc_is_marked(h, entry.key) {
+            if gc_ephem_shade(mut h, entry.value) {
+                h.gc_ephem_changed = true
+            }
+        }
+        at += 1
+    }
+    if end >= count {
+        h.gc_outer += 1
+        h.gc_inner = 0
+    } else {
+        h.gc_inner = end
+    }
+    order.max((end - from) * 2, 1)
+}
+
+fn next_pow2(n: u64) -> u64 {
+    let mut p: u64 = 8
+    while p < n {
+        p *= 2
+    }
+    p
+}
+
+/// Clears dead keys from live WeakMaps, compacting sparse tables and crediting freed bytes back
+/// to `heap_bytes` before `GC_SWEEP` frees the dead keys.
+pkg fn gc_weak_clear_step(mut h: JsHeap, room: u64) -> u64 {
+    let wms = list.len(h.gc_weakmaps)
+    if h.gc_outer >= wms {
+        h.gc_weakmaps = list.new()
+        gc_begin_sweep(mut h)
+        return 1
+    }
+    let id: u64 = int.widen(h.gc_weakmaps[h.gc_outer])
+    let count = list.len(h.weakmaps[id].entries)
+    if !h.gc_weak_compact {
+        let from = order.min(h.gc_inner, count)
+        let end = order.min(count, from + room / 2 + 1)
+        let mut at = from
+        while at < end {
+            let entry = h.weakmaps[id].entries[at]
+            if entry.present && !gc_is_marked(h, entry.key) {
+                h.weakmaps[id].entries[at].present = false
+                h.weakmaps[id].entries[at].key = val.UNDEFINED
+                h.weakmaps[id].entries[at].value = val.UNDEFINED
+                h.weakmaps[id].size -= 1
+            }
+            at += 1
+        }
+        let spent = order.max((end - from) * 2, 1)
+        if end < count {
+            h.gc_inner = end
+            return spent
+        }
+        let live: u64 = int.widen(h.weakmaps[id].size)
+        if live == 0 && count > 0 {
+            let old_bytes = collection_bytes(h.weakmaps[id])
+            h.weakmaps[id].entries = list.new()
+            h.weakmaps[id].slots = list.new()
+            h.weakmaps[id].old = list.new()
+            h.weakmaps[id].migrated = 0
+            h.weakmaps[id].split = 0
+            h.heap_bytes = int.saturating_sub(h.heap_bytes, old_bytes - COLLECTION_BYTES)
+            h.gc_outer += 1
+            h.gc_inner = 0
+            return spent
+        }
+        if live > 0 && live * 4 + 16 < count {
+            let cap = next_pow2(live * 4)
+            let mut slots: List[u32] = list.with_capacity(cap)
+            for _ in 0u64 .. cap {
+                list.push(mut slots, 0u32)
+            }
+            h.gc_compact_entries = list.with_capacity(live)
+            h.gc_compact_slots = take slots
+            h.gc_weak_compact = true
+            h.gc_inner = 0
+            return spent + order.max(cap / 16, 1)
+        }
+        h.gc_outer += 1
+        h.gc_inner = 0
+        return spent
+    }
+    let from = order.min(h.gc_inner, count)
+    let end = order.min(count, from + room / 2 + 1)
+    let cap = list.len(h.gc_compact_slots)
+    let mask = cap - 1
+    let mut at = from
+    while at < end {
+        let entry = h.weakmaps[id].entries[at]
+        if entry.present {
+            let idx = list.len(h.gc_compact_entries)
+            list.push(mut h.gc_compact_entries, entry)
+            let mut pos = entry.hash & mask
+            while h.gc_compact_slots[pos] != 0u32 {
+                pos = (pos + 1) & mask
+            }
+            h.gc_compact_slots[pos] = int.narrow(idx + 1)
+        }
+        at += 1
+    }
+    let spent = order.max((end - from) * 2, 1)
+    if end < count {
+        h.gc_inner = end
+        return spent
+    }
+    let old_bytes = collection_bytes(h.weakmaps[id])
+    h.weakmaps[id].entries = replace(mut h.gc_compact_entries, list.new())
+    h.weakmaps[id].slots = replace(mut h.gc_compact_slots, list.new())
+    h.weakmaps[id].old = list.new()
+    h.weakmaps[id].migrated = 0
+    h.weakmaps[id].split = 0
+    let new_bytes = collection_bytes(h.weakmaps[id])
+    if new_bytes <= old_bytes {
+        h.heap_bytes = int.saturating_sub(h.heap_bytes, old_bytes - new_bytes)
+    } else {
+        h.heap_bytes += new_bytes - old_bytes
+    }
+    h.gc_weak_compact = false
+    h.gc_outer += 1
+    h.gc_inner = 0
+    spent
+}
+
 /// Ends the mark phase. The caller has read every root and the gray list is empty.
 pkg fn gc_begin_sweep(mut h: JsHeap) {
     h.gc_phase = GC_SWEEP
@@ -2063,7 +2329,7 @@ pkg fn gc_begin_sweep(mut h: JsHeap) {
 
 // The arenas in sweep order. Shapes go before strings: a transition cache names its property key,
 // so the entry of a dead shape is removed before that string's handle can be used again.
-const GC_SWEEP_TABLES: u8 = 16u8
+const GC_SWEEP_TABLES: u8 = 17u8
 
 fn gc_sweep_len(h: JsHeap, table: u8) -> u64 {
     match table {
@@ -2082,7 +2348,8 @@ fn gc_sweep_len(h: JsHeap, table: u8) -> u64 {
         12u8 => list.len(h.bytes_list),
         13u8 => list.len(h.gens),
         14u8 => list.len(h.shapes),
-        _ => list.len(h.strs.entries),
+        15u8 => list.len(h.strs.entries),
+        _ => list.len(h.weakmaps),
     }
 }
 
@@ -2118,7 +2385,7 @@ fn gc_dying(h: JsHeap, table: u8, i: u64) -> Option[u64] {
         12u8 => (h.bytes_list[i].alive && h.bytes_list[i].mark != bit, 0u64),
         13u8 => (h.gens[i].alive && h.gens[i].mark != bit, 0u64),
         14u8 => (h.shapes[i].alive && h.shapes[i].mark != bit, 0u64),
-        _ => (
+        15u8 => (
             h.strs.entries[i].alive && h.strs.entries[i].mark != bit,
             if h.strs.entries[i].interned {
                 list.len(h.strs.entries[i].raw) / 32
@@ -2126,6 +2393,7 @@ fn gc_dying(h: JsHeap, table: u8, i: u64) -> Option[u64] {
                 0u64
             },
         ),
+        _ => (h.weakmaps[i].alive && h.weakmaps[i].mark != bit, 0u64),
     }
     if dead {
         Some(extra)
@@ -2339,7 +2607,13 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             list.push(mut h.free_shapes, id)
             freed
         },
-        _ => str_js.release(mut h.strs, id),
+        15u8 => str_js.release(mut h.strs, id),
+        _ => {
+            let freed = collection_bytes(h.weakmaps[i])
+            h.weakmaps[i] = new_collection(false, bit)
+            list.push(mut h.free_weakmaps, id)
+            freed
+        },
     }
 }
 

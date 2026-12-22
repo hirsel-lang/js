@@ -74,7 +74,8 @@ the reflection it would need to be observed fully is outside the surface.
   backreferences, subject to the regex budgets in README.md.
 - Map and Set insertion order, size, lookup, modification, clear, keys,
   values, entries and forEach. Map.groupBy and Set union, intersection and
-  difference. Generator next, return and throw. Promise then, catch, finally,
+  difference. WeakMap get, set, has and delete with object and non-registered
+  Symbol keys. Generator next, return and throw. Promise then, catch, finally,
   resolve, reject, all, allSettled, race, any and withResolvers.
 - Error, TypeError, RangeError, SyntaxError and ReferenceError. Also URI
   encode/decode functions, URL and URLSearchParams, Uint8Array byte storage

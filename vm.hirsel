@@ -1588,10 +1588,14 @@ fn gc_unit(mut vm: Vm) -> bool {
         if vm.h.gc_phase == heap.GC_SWEEP {
             let (spent, _) = heap.gc_sweep_step(mut vm.h, room)
             used += spent
+        } else if vm.h.gc_phase == heap.GC_WEAK_CLEAR {
+            used += heap.gc_weak_clear_step(mut vm.h, room)
         } else if heap.gc_has_gray(vm.h) {
             used += heap.gc_trace(mut vm.h, room)
+        } else if vm.h.gc_phase == heap.GC_EPHEMERON {
+            used += heap.gc_ephemeron_step(mut vm.h, room)
         } else if vm.gc_stage == GC_ROOT_DONE {
-            heap.gc_begin_sweep(mut vm.h)
+            heap.gc_begin_ephemeron(mut vm.h)
         } else {
             used += gc_roots_step(mut vm, room)
         }
@@ -3514,8 +3518,16 @@ fn dispatch_call(
                 && (bid == B_SYM_CTOR || bid == B_BIGINT_CTOR || !native_constructs(vm, fn_v)) {
                 return Err_type(mut vm, "value is not a constructor")
             }
+            if bid == B_WEAKMAP_CTOR && !is_new && !val.is_kind(target, val.KIND_OBJ) {
+                return Err_type(mut vm, "Constructor WeakMap requires 'new'")
+            }
             if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))
                 || (bid >= B_SET_ADD && bid <= B_SET_DIFF && !val.is_kind(target, val.KIND_SET))
+                || (
+                    bid >= B_WEAKMAP_GET
+                        && bid <= B_WEAKMAP_DELETE
+                        && !val.is_kind(target, val.KIND_WEAKMAP)
+                )
                 || ((bid == B_RE_EXEC || bid == B_RE_TEST) && !val.is_kind(target, val.KIND_REGEX))
                 || (
                     bid >= B_DATE_GET_TIME

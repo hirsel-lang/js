@@ -2536,6 +2536,11 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (323u32, string.from("Object.getPrototypeOf([])")))
     list.push(mut table, (324u32, string.from("Object.setPrototypeOf({}, null)")))
     list.push(mut table, (325u32, string.from("Object.prototype.isPrototypeOf([])")))
+    list.push(mut table, (326u32, string.from("new WeakMap()")))
+    list.push(mut table, (327u32, string.from("new WeakMap().get({})")))
+    list.push(mut table, (328u32, string.from("new WeakMap().set({}, 1)")))
+    list.push(mut table, (329u32, string.from("new WeakMap().has({})")))
+    list.push(mut table, (330u32, string.from("new WeakMap().delete({})")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -2932,6 +2937,60 @@ fn law_own_key_reflection() -> Result[(), ()] {
     )
     let out2 = finish_cell(mut cell2)
     assert(out2.value_json == Some(clone(b"[true,true,true,true,true,true,true]")))
+    Ok(())
+}
+
+@test
+fn law_weakmap() -> Result[(), ()] {
+    // Semantics: valid keys (objects + non-registered symbols + well-known symbols), invalid keys
+    // (TypeError on set, undefined/false on get/has/delete), constructor requires `new`, iterable
+    // closes on invalid key, Symbol.toStringTag.
+    assert_js(
+        "const wm = new WeakMap(); const o = {}, a = [1], f = () => 0, s = Symbol('k'), w2 = new WeakMap(); wm.set(o, 1).set(a, 2).set(f, 3).set(s, 4).set(Symbol.iterator, 5).set(w2, 6); const bad = []; for (const k of [undefined, null, 0, 1, NaN, 's', true, 1n]) { let threw = ''; try { wm.set(k, 9); } catch (e) { threw = e.name; } bad.push([threw, wm.get(k) === undefined, wm.has(k), wm.delete(k)]); } let noNew = ''; try { WeakMap(); } catch (e) { noNew = e.name; } let closed = false; let iterErr = ''; try { new WeakMap({ [Symbol.iterator]() { return { next() { return { value: [1, 2], done: false }; }, return() { closed = true; return { done: true }; } }; } }); } catch (e) { iterErr = e.name; } return [wm.get(o), wm.get(a), wm.get(f), wm.get(s), wm.get(Symbol.iterator), wm.get(w2), wm.has(s), wm.delete(s), wm.has(s), wm.delete(s), Object.prototype.toString.call(wm), noNew, closed, iterErr, bad.every((b) => b[0] === 'TypeError' && b[1] && !b[2] && !b[3])]",
+        "[1,2,3,4,5,6,true,true,false,false,\"[object WeakMap]\",\"TypeError\",true,\"TypeError\",true]",
+    )
+    // High churn: transient keys with large payloads stay inside a 512 KiB cell limit, while live
+    // keys (including a symbol key and a well-known symbol) survive compaction intact.
+    let mut churn_limits = cell_limits()
+    churn_limits.charged_bytes = 524288
+    churn_limits.steps = 20000000
+    let mut churn = start_cell(
+        "const wm = new WeakMap(); const keepObj = {}; const keepSym = Symbol('keep'); wm.set(keepObj, 'alive'); wm.set(keepSym, 'sym'); wm.set(Symbol.iterator, 'wk'); for (let i = 0; i < 4000; i++) { wm.set({}, new Uint8Array(512)); wm.set(Symbol(), new Uint8Array(512)); } return [wm.get(keepObj), wm.get(keepSym), wm.get(Symbol.iterator)]",
+        list.new(),
+        churn_limits,
+    )
+    let churn_out = check_slices(mut churn, 2000u32)
+    assert(churn_out.value_json == Some(clone(b"[\"alive\",\"sym\",\"wk\"]")))
+    // Adversarial ephemeron chain: wm.set(k_i, k_{i+1}) triggers quadratic fixpoint work across
+    // GC cycles, which must stop cleanly at the step limit without violating SLICE_OVERRUN.
+    let mut chain_limits = cell_limits()
+    chain_limits.charged_bytes = 524288
+    chain_limits.steps = 300000
+    let mut chain = start_cell(
+        "const wm = new WeakMap(); const root = {}; let cur = root; for (let i = 0; i < 2000; i++) { const next = {}; wm.set(cur, next); cur = next; } cur = null; for (let i = 0; i < 5000; i++) { new Uint8Array(256); } return wm.has(root)",
+        list.new(),
+        chain_limits,
+    )
+    let chain_out = check_slices(mut chain, 500u32)
+    let Some(chain_err) = chain_out.error else {
+        fail("expected adversarial ephemeron chain to hit step limit")
+    }
+    assert(chain_err.kind == js.Limit)
+    // Cross-cell isolation: mutating WeakMap.prototype in cell 1 cannot affect cell 2.
+    let mut c1 = start_cell(
+        "WeakMap.prototype.get = () => 'poison'; WeakMap.prototype.extra = 42; const wm = new WeakMap(); const k = {}; wm.set(k, 1); return [wm.get(k), wm.extra]",
+        list.new(),
+        cell_limits(),
+    )
+    let o1 = finish_cell(mut c1)
+    assert(o1.value_json == Some(clone(b"[\"poison\",42]")))
+    let mut c2 = start_cell(
+        "const wm = new WeakMap(); const k = {}; wm.set(k, 7); return [wm.get(k), wm.extra === undefined]",
+        list.new(),
+        cell_limits(),
+    )
+    let o2 = finish_cell(mut c2)
+    assert(o2.value_json == Some(clone(b"[7,true]")))
     Ok(())
 }
 

@@ -166,13 +166,16 @@ The roots are:
   argument conversion);
 - the pending exception, the last thrown value and the cell's result promise.
 
-Shapes and interned strings are held weakly by their tables. A shape lives
+Shapes, interned strings, and `WeakMap` keys are held weakly. A shape lives
 while an object, a child shape, or a continuation uses it; a dead shape leaves
 its parent's transition cache in the sweep that frees it, and the inline
 caches that name it are cleared before that sweep. An interned string leaves
 the intern table when it is freed, so a later equal string is interned anew.
 Every shape transition is cached, so a property added in the same order to
-many objects reuses one shape.
+many objects reuses one shape. Live `WeakMap`s are traced in an incremental
+ephemeron fixpoint pass (2 points per entry, 32 steps per 60-point unit) once
+marking finishes; unmarked keys are then cleared, sparse tables are compacted,
+and the freed entry and index bytes are returned to `heap_bytes` before sweep.
 
 A collector unit does at most 60 points of work and is charged 32 steps, the
 same charge as before closures, bound functions, strings and shapes were

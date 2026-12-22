@@ -128,7 +128,7 @@ fn arg_hint(
             || bid == B_REF_ERR_CTOR
             || bid == B_URI_ERR_CTOR
             || bid == B_URL_CTOR
-            || bid == B_RE_CTOR
+            || (bid == B_RE_CTOR && !val.is_kind(args[index], val.KIND_REGEX))
             || bid == B_STR_CTOR
             || bid == B_OBJ_PROTO_HAS_OWN
             || bid == B_IS_ENUMERABLE {

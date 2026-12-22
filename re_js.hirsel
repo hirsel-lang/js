@@ -226,6 +226,16 @@ fn to_std_pattern(pat: String, f: Flags) -> String {
             i += 2u64
         } else {
             if b == b'[' && !in_class {
+                if i + 1u64 < n && raw[i + 1u64] == b']' {
+                    string.push(mut out, "[^\\s\\S]")
+                    i += 2u64
+                    continue
+                }
+                if i + 2u64 < n && raw[i + 1u64] == b'^' && raw[i + 2u64] == b']' {
+                    string.push(mut out, "[\\s\\S]")
+                    i += 3u64
+                    continue
+                }
                 in_class = true
             } else if b == b']' && in_class {
                 in_class = false
@@ -399,13 +409,11 @@ fn bt_parse_class(mut p: BtParser) -> Result[u32, String] {
         false
     }
     let mut ranges: List[CharRange] = list.new()
-    let mut first = true
     while let Some(b) = bt_peek(p) {
-        if b == b']' && !first {
+        if b == b']' {
             p.pos += 1u64
             return Ok(bt_add(mut p, Class(neg, take ranges)))
         }
-        first = false
         let c = bt_read_class_char(mut p)?
         if bt_peek(p) == Some(b'-')
             && p.pos + 1u64 < list.len(p.src)

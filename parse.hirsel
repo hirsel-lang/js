@@ -2367,6 +2367,13 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let _ = advance(mut p);
             Ok(add_expr(mut p, ERegex(clone(pat), clone(fl)), sp))
         },
+        Slash | SlashEq => {
+            let (take pat, take fl, end_byte) = lex.scan_regex_at(p.src, int.widen(sp.start))?
+            while p.pos < list.len(p.toks) && int.widen(p.toks[p.pos].span.start) < end_byte {
+                p.pos += 1u64
+            }
+            Ok(add_expr(mut p, ERegex(take pat, take fl), sp))
+        },
         TplNoSub(Some(bs)) => {
             let _ = advance(mut p)
             let mut qs: List[Bytes] = list.new()

@@ -932,6 +932,22 @@ fn read_regex(mut lx: Lexer) -> Result[TokKind, val.Diagnostic] {
     Ok(Regex(take pstr, take fstr))
 }
 
+pkg fn scan_regex_at(src: Bytes, pos: u64) -> Result[(String, String, u64), val.Diagnostic] {
+    let mut lx = Lexer(
+        src: clone(src),
+        pos: pos,
+        line_before: false,
+        brace_depth: list.new(),
+        starts: list.new(),
+        continues: list.new(),
+        prev_allows_regex: true,
+    )
+    match read_regex(mut lx)? {
+        Regex(take pstr, take fstr) => Ok((take pstr, take fstr, lx.pos)),
+        _ => Error(lex_err(src, pos, string.from("unterminated regex literal"))),
+    }
+}
+
 // Consume exactly one digit sequence. A separator must have a digit of
 // the same radix on both sides, including at a prefix or exponent boundary.
 fn number_digits(mut lx: Lexer, mut raw: Bytes, radix: u32) -> Result[(), val.Diagnostic] {

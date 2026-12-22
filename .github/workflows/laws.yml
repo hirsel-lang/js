@@ -107,11 +107,13 @@ jobs:
           hirsel lock consumer --package-store source/vendor
           hirsel build consumer --frozen --package-store source/vendor --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
-      - name: Compare every outcome with the partition and known failures
+      - name: Compare every outcome with the scope and known failures
         run: |
           status=0
           ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" --hirsel-dir=scope "$GITHUB_WORKSPACE/source/tools/test262" -- ids > results.tsv || status=$?
           grep '^# ' results.tsv | head -n 200
+          awk -F'\t' '!/^#/ { print $2 "\t" (sub(/^outside:/, "", $1) ? $1 : "in") }' results.tsv | LC_ALL=C sort > partition.tsv
+          sha256sum --check source/tools/test262/partition.sha256 < partition.tsv || status=1
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -119,5 +121,6 @@ jobs:
           name: test262
           path: |
             results.tsv
+            partition.tsv
             cases/ids
           if-no-files-found: error

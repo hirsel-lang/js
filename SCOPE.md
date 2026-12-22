@@ -109,10 +109,10 @@ check for a trap.
 [scope.tsv](tools/test262/scope.tsv) gives ordered path prefixes, exact
 feature tags, flags, harness includes and the host marker. The first match
 gives the reason below. Module fixture names and resolution-only negatives
-are module inputs. [partition.tsv](tools/test262/partition.tsv) records the
-reviewable decision for every upstream path, and
-[known.tsv](tools/test262/known.tsv) the cases in scope that do not pass. The
-native runner compares both for every path. An unmatched row is in scope.
+are module inputs. An unmatched path is in scope.
+[partition.sha256](tools/test262/partition.sha256) pins the resulting decision
+for every upstream path, and [known.tsv](tools/test262/known.tsv) lists the
+cases in scope that do not pass. The test262 job checks both for every path.
 An unsupported operation discovered in an untagged case remains a reported
 failure until reviewed. A failing assertion, parser failure or resource
 limit never selects an exclusion.

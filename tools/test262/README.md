@@ -5,13 +5,18 @@ The test262 job in .github/workflows/laws.yml runs tc39/test262
 on every push and pull request. To repeat it, follow the job's steps with
 sibling checkouts. The consumer builds offline against the packed JS library.
 
-partition.tsv has one row for each of the 54,426 upstream paths, either `in`
-or the reason that the path is outside the [scope](../../SCOPE.md), as decided
-by scope.tsv. Every path in scope must pass unless known.tsv lists it, in the
-same order, as fail or limit. The job fails when a path is added or missing or
-its outcome differs from these files, in either direction. A fix therefore
-removes its rows from known.tsv in the same commit, and a later loss of any
-one of them is reported by path.
+scope.tsv decides whether each of the 54,426 upstream paths is in
+[scope](../../SCOPE.md) and, if not, why. Every path in scope must pass unless
+known.tsv lists it, in the same order, as fail or limit. The job fails when an
+outcome differs, in either direction. A fix therefore removes its rows from
+known.tsv in the same commit, and a later loss of any one of them is reported
+by path.
+
+The job derives partition.tsv from the results, one row per path with `in` or
+the reason that it is outside, and checks it against partition.sha256. A path
+that is added, missing or reclassified changes the digest. After an intended
+change to scope.tsv, compare the partition.tsv in the job's artifact with the
+one from main, then commit the new digest.
 
 A pass is a completed case or the specified syntax or runtime error. A fail
 is a known defect or an excluded API that the case needs. A limit is a case

@@ -280,8 +280,6 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     let path = option.unwrap(args.get(argv, 0))
     let ids = read(root, path)
     let profile = rules(read(scope, "scope.tsv"))
-    let partition = read(scope, "partition.tsv")
-    let mut cursor = 0u64
     let known = read(scope, "known.tsv")
     let mut known_at = 0u64
     let mut harness = read(root, "harness/sta.js")
@@ -297,23 +295,10 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     let mut at = 0u64
     while let Some((id, next)) = string.next_line(ids, at) {
         at = next
-        let Some((line, after)) = string.next_line(partition, cursor) else {
-            fail("missing partition row")
-        }
-        cursor = after
-        let Some((expected, reason)) = string.split_once(line, "\t") else {
-            fail("bad partition row")
-        }
-        assert(id == expected)
-        let mut pinned = if reason == "in" {
-            "pass"
-        } else {
-            string.from(reason)
-        }
+        let mut pinned = "pass"
         if let Some((entry, rest)) = string.next_line(known, known_at) {
             if let Some((listed, exception)) = string.split_once(entry, "\t") {
                 if listed == id {
-                    assert(reason == "in")
                     pinned = string.from(exception)
                     known_at = rest
                 }
@@ -324,9 +309,10 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
             Some((head, tail)) => (string.from(head), "\t\(tail)"),
             None => (clone(verdict), ""),
         }
-        let actual = if let Some((_, reason)) = string.split_once(row, "outside:") {
+        let is_outside = string.starts_with(row, "outside:")
+        let actual = if is_outside {
             outside += 1
-            string.from(reason)
+            "outside"
         } else {
             let kind = outcome(row)
             match kind {
@@ -343,11 +329,10 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
             take kind
         }
         result.unwrap(stdout.write(out, "\(row)\t\(id)\(message)\n"))
-        if actual != pinned {
+        if actual != pinned && !(is_outside && pinned == "pass") {
             list.push(mut changed, "\(id)\tpinned \(pinned)\tnow \(actual)\(message)")
         }
     }
-    assert(cursor == string.byte_len(partition))
     assert(known_at == string.byte_len(known))
     result
         .unwrap(stdout.write(

@@ -21,7 +21,7 @@ const limits = {
     diagnostic_frames: 12,
 };
 const invocation = { bytes: 2_097_152n, steps: 40_000_000n };
-const outcome = binding.call.js.evaluate('console.log(1+1); 6*7', limits, invocation);
+const outcome = binding.call.modules.js.entries.evaluate('console.log(1+1); 6*7', limits, invocation);
 
 assert.equal(outcome.tag, 'Returned', JSON.stringify(outcome, (_, v) => typeof v === 'bigint' ? String(v) : v));
 const evaluation = outcome.value;

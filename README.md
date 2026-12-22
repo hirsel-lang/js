@@ -203,7 +203,7 @@ within 130 million steps.
 
 Build the TypeScript bindings and wasm32 module with
 `hirsel sdk ts . --target wasm32-unknown-unknown --entry hirsel.ai/js@1/js/evaluate --frozen --package-store vendor --output js-sdk`. The binding
-exposes `call.js.evaluate(source, cellLimits, invocationLimits)`. It runs
+exposes `call.modules.js.entries.evaluate(source, cellLimits, invocationLimits)`. It runs
 the Code Mode profile with seed and logical time zero and an empty tool list.
 It returns a cell outcome with JSON value bytes or a typed error, leveled
 console entries, truncation flags, and usage.

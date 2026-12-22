@@ -1128,6 +1128,9 @@ fn write_prop(
     if target == val.UNDEFINED || target == val.NULL || target == val.HOLE {
         return Err_type(mut vm, string.from("Cannot set properties of null or undefined"))
     }
+    if heap.private_key(key) {
+        return write_private(mut vm, target, key, value, destination)
+    }
     if iter_object(target) && !val.is_kind(target, val.KIND_OBJ) && is_frozen(vm, target) {
         return Err_type(mut vm, "cannot assign to a frozen object")
     }
@@ -1214,6 +1217,29 @@ fn write_prop(
     } else {
         write_member(mut vm, target, key, value, destination)
     }
+}
+
+// PrivateSet (ECMA-262 §7.3.31) of a member OP_CHECK_PRIVATE found. Freezing does not reach it.
+fn write_private(
+    mut vm: Vm,
+    target: u64,
+    key: u32,
+    value: u64,
+    destination: Option[u64],
+) -> Result[(), u64] {
+    let owner: u64 = int.widen(own_props(vm, target))
+    let prop = option.unwrap(heap.shape_lookup(vm.h, vm.h.objs[owner].shape, key))
+    let slot: u64 = int.widen(prop.slot)
+    if prop.kind == heap.PROP_ACCESSOR {
+        let setter = vm.h.objs[owner].slots[slot + 1]
+        return dispatch_call(mut vm, setter, target, [value], false, option.unwrap(destination))
+    }
+    if !prop.writable {
+        return Err_type(mut vm, "Cannot assign to a private method")
+    }
+    heap.gc_shade(mut vm.h, value)
+    vm.h.objs[owner].slots[slot] = value
+    Ok(())
 }
 
 // [[Set]] on a value that keeps its named properties beside its own storage, or on a primitive.
@@ -2804,8 +2830,7 @@ fn exec_op(
                 Ok(id) => id,
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            vm.h.symbols[int.widen(sym)].private_name = true
-            let value = val.box_obj(val.KIND_SYMBOL, sym)
+            let value = val.box_obj(val.KIND_SYMBOL, heap.PRIVATE_KEY_BIT | sym)
             if let Error(take e) = heap.obj_set_data(mut vm.h, env, key, value, false) {
                 return Err_range(mut vm, take e)
             }
@@ -2848,7 +2873,7 @@ fn exec_op(
             }
             let value = vm.regs[base + bc.dec_c(ins)]
             let oid = member_object(mut vm, target)?
-            if heap.private_key(vm.h, key) {
+            if heap.private_key(key) {
                 return define_private_field(mut vm, oid, key, value)
             }
             match heap.create_data(mut vm.h, oid, key, value) {
@@ -4523,7 +4548,7 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     let mut name = string.from(prefix)
     if heap.key_is_sym(key) {
         let desc = view vm.h.symbols[int.widen(heap.key_sym_id(key))].desc
-        if heap.private_key(vm.h, key) {
+        if heap.private_key(key) {
             string.push(mut name, desc)
         } else if string.byte_len(desc) != 0 {
             string.push(mut name, "[")
@@ -4572,7 +4597,7 @@ fn define_method(mut vm: Vm, target: u64, key: u32, method: u64, op: u32) -> Res
     let enumerable = op == bc.OP_OBJECT_METHOD || op == bc.OP_NAMED_VALUE
     let writable = op != bc.OP_PRIVATE_METHOD
     name_member(mut vm, home, method, key, "")?
-    if op == bc.OP_NAMED_VALUE && heap.private_key(vm.h, key) {
+    if op == bc.OP_NAMED_VALUE && heap.private_key(key) {
         let _ = define_private_field(mut vm, oid, key, method)?
         return Ok(())
     }
@@ -4602,7 +4627,7 @@ fn define_accessor(
         "get "
     }
     name_member(mut vm, target, fn_v, key, prefix)?
-    let public = !heap.private_key(vm.h, key)
+    let public = !heap.private_key(key)
     if let Error(
         take e,
     ) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public && enumerable, public) {

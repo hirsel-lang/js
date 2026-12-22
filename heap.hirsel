@@ -13,6 +13,10 @@ pkg const NO_HANDLE: u32 = 0xffffffffu32
 // Top bit 0 -> str_id (in StrArena); top bit 1 -> sym_id (in JsHeap.symbols).
 pkg const SYM_KEY_BIT: u32 = 0x80000000u32
 
+/// Set with SYM_KEY_BIT in the key of a class's private name, and in the symbol handle that
+/// holds it in a register. A cell must never receive such a handle: it reads the private member.
+pkg const PRIVATE_KEY_BIT: u32 = 0x40000000u32
+
 pkg fn key_from_str(str_id: u32) -> u32 {
     str_id
 }
@@ -26,7 +30,11 @@ pkg fn key_is_sym(k: u32) -> bool {
 }
 
 pkg fn key_sym_id(k: u32) -> u32 {
-    k & 0x7fffffffu32
+    k & 0x3fffffffu32
+}
+
+pkg fn private_key(k: u32) -> bool {
+    k >= (SYM_KEY_BIT | PRIVATE_KEY_BIT)
 }
 
 // ---- Shapes (Hidden Classes) ----
@@ -275,12 +283,7 @@ pkg type JsBigInt: send {
 pkg type JsSymbol: send {
     alive: bool,
     mark: bool,
-    private_name: bool,
     desc: String
-}
-
-pkg fn private_key(h: JsHeap, key: u32) -> bool {
-    key_is_sym(key) && h.symbols[int.widen(key_sym_id(key))].private_name
 }
 
 pkg type JsBytes: send {
@@ -440,10 +443,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         "Symbol.toStringTag",
         "Symbol.toPrimitive",
     ] {
-        list.push(
-            mut symbols,
-            JsSymbol(alive: true, mark: false, private_name: false, desc: string.from(name)),
-        )
+        list.push(mut symbols, JsSymbol(alive: true, mark: false, desc: string.from(name)))
     }
     let mut h = JsHeap(
         strs: str_js.new_arena(),
@@ -829,7 +829,7 @@ pkg fn alloc_bigint(mut h: JsHeap, take bi: bigint_js.BigInt) -> Result[u32, Str
 
 pkg fn alloc_symbol(mut h: JsHeap, take desc: String) -> Result[u32, String] {
     charge(mut h, 32u64 + string.byte_len(desc))?
-    let symbol = JsSymbol(alive: true, mark: gc_new_mark(h), private_name: false, desc: take desc)
+    let symbol = JsSymbol(alive: true, mark: gc_new_mark(h), desc: take desc)
     Ok(place(mut h.symbols, mut h.free_symbols, take symbol))
 }
 
@@ -1552,7 +1552,7 @@ pkg fn handle_value(kind: u8, id: u32) -> u64 {
 /// A property key as the value the collector reads: a string or a symbol.
 pkg fn key_value(key: u32) -> u64 {
     if key_is_sym(key) {
-        val.box_obj(val.KIND_SYMBOL, key_sym_id(key))
+        val.box_obj(val.KIND_SYMBOL, key & 0x7fffffffu32)
     } else {
         val.box_str(key)
     }
@@ -1630,8 +1630,9 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
             return true
         }
     } else if kind == val.KIND_SYMBOL {
-        if id >= h.symbol_floor && id < list.len(h.symbols) {
-            h.symbols[id].mark = bit
+        let at: u64 = int.widen(key_sym_id(val.unbox_handle(v)))
+        if at >= h.symbol_floor && at < list.len(h.symbols) {
+            h.symbols[at].mark = bit
         }
     } else if kind == val.KIND_REGEX {
         if id < list.len(h.regexes) && h.regexes[id].mark != bit {
@@ -2271,9 +2272,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
         },
         11u8 => {
             let freed = 32u64 + string.byte_len(h.symbols[i].desc)
-            h.symbols[
-                i
-            ] = JsSymbol(alive: false, mark: bit, private_name: false, desc: string.new())
+            h.symbols[i] = JsSymbol(alive: false, mark: bit, desc: string.new())
             list.push(mut h.free_symbols, id)
             freed
         },

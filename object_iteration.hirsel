@@ -109,17 +109,12 @@ fn own_enumerable(vm: Vm, target: u64, key: u32) -> Option[bool] {
     }
 }
 
-// Visits one own key of the target. Names that start with NUL hold private class state.
+// Visits one own key of the target.
 fn object_key(mut vm: Vm, mut work: ObjectWork, key: u32) -> Result[CallbackNext, u64] {
-    let symbol = heap.key_is_sym(key)
-    if work.bid != B_OWN_DESCRIPTORS && symbol != (work.bid == B_OWN_SYMBOLS) {
+    let wanted = work.bid == B_OWN_DESCRIPTORS
+        || heap.key_is_sym(key) == (work.bid == B_OWN_SYMBOLS)
+    if !wanted || heap.private_key(key) {
         return Ok(Continue)
-    }
-    if !symbol {
-        let name = str_js.raw_bytes(vm.h.strs, key)
-        if list.len(name) > 0 && name[0] == 0 {
-            return Ok(Continue)
-        }
     }
     let target = work.target
     let Some(enumerable) = own_enumerable(vm, target, key) else {

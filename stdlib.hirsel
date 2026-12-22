@@ -904,10 +904,6 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
                 if !pr.enumerable {
                     continue
                 }
-                let kstr = str_js.to_utf8_string(vm.h.strs, pr.key)
-                if string.byte_len(kstr) > 0u64 && string.as_bytes(kstr)[0u64] == 0u8 {
-                    continue
-                }
                 list.push(mut out, val.box_str(pr.key))
             }
             cur = vm.h.objs[int.widen(cur)].proto

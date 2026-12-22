@@ -2838,6 +2838,24 @@ fn law_own_key_reflection() -> Result[(), ()] {
         "const __defProp = Object.defineProperty; const __getOwnPropDesc = Object.getOwnPropertyDescriptor; const __getOwnPropNames = Object.getOwnPropertyNames; const __hasOwnProp = Object.prototype.hasOwnProperty; var __commonJS = (cb, mod) => function __require() { return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports; }; var __export = (target, all) => { for (var name in all) __defProp(target, name, { get: all[name], enumerable: true }); }; var __copyProps = (to, from, except, desc) => { if (from && typeof from === 'object' || typeof from === 'function') { for (let key of __getOwnPropNames(from)) if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable }); } return to; }; var __toCommonJS = (mod) => __copyProps(__defProp({}, '__esModule', { value: true }), mod); var require_dep = __commonJS({ 'dep.cjs'(exports, module2) { module2.exports = { k: 1 }; exports.z = 2; } }); var in_exports = {}; __export(in_exports, { bump: () => bump, live: () => live }); const out = __toCommonJS(in_exports); var live = 1; function bump() { live++; } const before = out.live; out.bump(); return [Object.getOwnPropertyNames(out), Object.keys(out), out.__esModule, before, out.live, require_dep(), require_dep() === require_dep()]",
         "[[\"__esModule\",\"bump\",\"live\"],[\"bump\",\"live\"],true,1,2,{\"k\":1},true]",
     )
+    // ECMA-262 6.2.12: a Private Name is no property key. Every static of Object, on every kind of
+    // receiver, answers without one, and freezing leaves private fields writable (7.3.31).
+    assert_js(
+        "class Id { constructor(v) { return v; } } class A extends Id { #x = 1; #m() { return 2; } get #g() { return 3; } static has(v) { return (typeof v === 'object' || typeof v === 'function') && v !== null && (#x in v || #m in v || #g in v); } static all(v) { return [v.#x, v.#m(), v.#g]; } static set(v) { v.#x += 4; return v.#x; } } const leaks = [], after = []; for (const v of [{}, [1], () => 0, function () {}.bind(), Object.keys, new Map(), new Set(), /x/, new Uint8Array(1), Promise.resolve(), new Date(0), (function* () {})(), class {}]) { new A(v); if (A.all(v).join() !== '1,2,3') leaks.push('own'); for (const name of Object.getOwnPropertyNames(Object)) { if (typeof Object[name] !== 'function') continue; let r; try { r = Object[name](v); } catch (e) { continue; } if (r !== v && (A.has(r) || Object.getOwnPropertySymbols(Object(r)).length || (Array.isArray(r) && r.some((k) => typeof k === 'symbol')))) leaks.push(name); } if (A.has({ ...v }) || A.has(Object.assign({}, v)) || v['#x'] !== undefined || '#x' in v) leaks.push('copy'); after.push(A.set(v)); } return [leaks, after]",
+        "[[],[5,5,5,5,5,5,5,5,5,5,5,5,5]]",
+    )
+    assert_js_fails("class A { #m() {} set() { this.#m = 1; } } new A().set()", "TypeError")
+    // Collections in between must not free a live class's private names: a reused one would open
+    // that class to a later one.
+    assert_js(
+        "const make = (v) => class { #x = v; static has(o) { return #x in o; } static get(o) { return o.#x; } }; const kept = []; for (let i = 0; i < 40; i++) { const K = make(i); kept.push([K, new K()]); for (let j = 0; j < 100; j++) { const T = make(-1); new T(); 'g'.repeat(500) + j; } } let bad = 0; for (let i = 0; i < 40; i++) for (let j = 0; j < 40; j++) if (kept[i][0].has(kept[j][1]) !== (i === j) || (i === j && kept[i][0].get(kept[i][1]) !== i)) bad++; return bad",
+        "0",
+    )
+    // A string that starts with NUL is an ordinary key.
+    assert_js(
+        "const o = { '\\0a': 1, b: 2, '\\0': 3 }, k = ['\\0a', 'b', '\\0'].join(); const f = []; for (const n in o) f.push(n); return [Object.keys(o), Object.getOwnPropertyNames(o), Object.keys(Object.getOwnPropertyDescriptors(o)), Object.entries(o).map((e) => e[0]), f, Object.keys({ ...o }), Object.keys(Object.assign({}, o)), Object.keys(JSON.parse(JSON.stringify(o))), Object.keys(structuredClone(o))].map((n) => n.join() === k)",
+        "[true,true,true,true,true,true,true,true,true]",
+    )
     assert_js_fails("Object.getOwnPropertyNames(null)", "TypeError")
     assert_js_fails("Object.getOwnPropertyDescriptors(undefined)", "TypeError")
     Ok(())

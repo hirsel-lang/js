@@ -491,7 +491,7 @@ pkg fn spread_step(
     let sid: u64 = int.widen(work.owner)
     let key = vm.h.shapes[work.shape].props[at - work.elements].key
     work.cursor += 1
-    if map.contains(work.skip, key) || heap.private_key(vm.h, key) {
+    if map.contains(work.skip, key) || heap.private_key(key) {
         return Ok(Continue)
     }
     let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[sid].shape, key) else {

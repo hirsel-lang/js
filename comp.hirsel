@@ -74,6 +74,7 @@ scoped type Compiler {
     stack: List[FnCompiler],
     next_class_id: u32,
     private_scopes: List[(u32, u32)],
+    chain_exits: List[u32], // unpatched `?.` jumps of the open optional chains
     has_arguments_reference: bool
 }
 
@@ -803,6 +804,7 @@ pkg fn compile_prelude(
         stack: list.new(),
         next_class_id: 1u32,
         private_scopes: list.new(),
+        chain_exits: list.new(),
         has_arguments_reference: true,
     )
     begin_main(mut c)
@@ -847,6 +849,7 @@ pkg fn compile(
         stack: list.new(),
         next_class_id: 1u32,
         private_scopes: list.new(),
+        chain_exits: list.new(),
         has_arguments_reference,
     )
     let built = compile_main(mut c, prelude)
@@ -2329,18 +2332,38 @@ fn compile_delete(
         return Ok(())
     }
     compile_expr_into(mut c, obj, receiver)?
-    let skip = if optional {
-        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 3u32), sp)
-        Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, receiver, sp))
-    } else {
-        None
+    if optional {
+        leave_chain(mut c, receiver, sp)
     }
     let kr = compile_prop_key_reg(mut c, take key, sp)?
     let _ = emit(mut c, bc.enc_abc(bc.OP_DEL_PROP, dst, receiver, kr), sp)
-    if let Some(j) = skip {
-        patch_jmp(mut c, j)
-    }
     Ok(())
+}
+
+// The expression inside an optional chain, and whether there was one.
+fn chain_target(c: Compiler, eid: u32) -> (u32, bool) {
+    match c.tree.exprs[int.widen(eid)].kind {
+        EChain(inner) => (inner, true),
+        _ => (eid, false)
+    }
+}
+
+// A `?.` link: a nullish receiver skips the rest of the innermost chain.
+fn leave_chain(mut c: Compiler, receiver: u32, sp: val.Span) {
+    let exit = emit_jmp(mut c, bc.OP_JMP_NULLISH, receiver, sp)
+    val.compile_charge(mut c.meter, 1, bytes[u32])
+    list.push(mut c.chain_exits, exit)
+}
+
+// Ends the chain opened when `chain_exits` had `mark` entries. Its exits give dst `spec`.
+fn end_chain(mut c: Compiler, mark: u64, dst: u32, spec: u32, sp: val.Span) {
+    let done = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+    while list.len(c.chain_exits) > mark {
+        let exit = option.unwrap(list.pop(mut c.chain_exits))
+        patch_jmp(mut c, exit)
+    }
+    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, spec), sp)
+    patch_jmp(mut c, done)
 }
 
 fn store_ref(
@@ -3008,7 +3031,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     let _ = emit(mut c, bc.enc_abc(bc.OP_TYPEOF, dst, dst, 0u32), sp)
                 },
                 UDelete => {
-                    let del_k: ast.ExprKind = clone(c.tree.exprs[int.widen(sub)].kind)
+                    let mark = list.len(c.chain_exits)
+                    let (target, chained) = chain_target(c, sub)
+                    let del_k: ast.ExprKind = clone(c.tree.exprs[int.widen(target)].kind)
                     match take del_k {
                         EPrivMember(_, _, _)
                             | EIdent(
@@ -3027,9 +3052,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             free_to(mut c, base)
                         },
                         _ => {
-                            compile_expr_into(mut c, sub, dst)?
+                            compile_expr_into(mut c, target, dst)?
                             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 3u32), sp) // true
                         },
+                    }
+                    if chained {
+                        end_chain(mut c, mark, dst, 3u32, sp)
                     }
                 },
                 _ => {
@@ -3205,15 +3233,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let or = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
             if optional {
-                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
-                emit_get_prop_name(mut c, dst, or, prop, sp)?
-                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-                patch_jmp(mut c, j_null)
-                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
-                patch_jmp(mut c, j_end)
-            } else {
-                emit_get_prop_name(mut c, dst, or, prop, sp)?
+                leave_chain(mut c, or, sp)
             }
+            emit_get_prop_name(mut c, dst, or, prop, sp)?
             free_to(mut c, base)
         },
         EPrivateIn(prop, obj_e) => {
@@ -3227,15 +3249,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             compile_expr_into(mut c, obj_e, or)?
             let key = compile_prop_key_reg(mut c, KPriv(clone(prop)), sp)?
             if optional {
-                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
-                read_private(mut c, dst, or, key, sp)
-                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-                patch_jmp(mut c, j_null)
-                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
-                patch_jmp(mut c, j_end)
-            } else {
-                read_private(mut c, dst, or, key, sp)
+                leave_chain(mut c, or, sp)
             }
+            read_private(mut c, dst, or, key, sp)
             free_to(mut c, base)
         },
         EIndex(obj_e, idx_e, optional) => {
@@ -3248,20 +3264,17 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             }
             compile_expr_into(mut c, obj_e, or)?
             if optional {
-                let j_null = emit_jmp(mut c, bc.OP_JMP_NULLISH, or, sp)
-                let ir = alloc_reg(mut c, sp)?
-                compile_expr_into(mut c, idx_e, ir)?
-                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
-                let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-                patch_jmp(mut c, j_null)
-                let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
-                patch_jmp(mut c, j_end)
-            } else {
-                let ir = alloc_reg(mut c, sp)?
-                compile_expr_into(mut c, idx_e, ir)?
-                let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
+                leave_chain(mut c, or, sp)
             }
+            let ir = alloc_reg(mut c, sp)?
+            compile_expr_into(mut c, idx_e, ir)?
+            let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, or, ir), sp)
             free_to(mut c, base)
+        },
+        EChain(inner) => {
+            let mark = list.len(c.chain_exits)
+            compile_expr_into(mut c, inner, dst)?
+            end_chain(mut c, mark, dst, 0u32, sp)
         },
         ECall(
             callee,
@@ -3379,7 +3392,14 @@ fn compile_call(
 ) -> Result[(), val.Diagnostic] {
     let base = c.stack[cur_idx(c)].next_reg
     let spread = has_spread(args)
-    let callee_kind: ast.ExprKind = clone(c.tree.exprs[int.widen(callee)].kind)
+    // A parenthesized chain ends before the call and still supplies its receiver.
+    let mark = list.len(c.chain_exits)
+    let (target, chained) = if is_new {
+        (callee, false)
+    } else {
+        chain_target(c, callee)
+    }
+    let callee_kind: ast.ExprKind = clone(c.tree.exprs[int.widen(target)].kind)
     // Detect method call (`obj.m(...)`, `obj[k](...)`, `obj.#p(...)`, `super.m(...)`, `super(...)`)
     let mut is_method = false
     let parent = match callee_kind {
@@ -3388,7 +3408,6 @@ fn compile_call(
     }
     let fn_r = alloc_reg(mut c, sp)?
     let this_r = alloc_reg(mut c, sp)?
-    let mut j_opt_obj: Option[u32] = None
     if !is_new {
         match callee_kind {
             ESuper => {
@@ -3418,7 +3437,7 @@ fn compile_call(
                 } else {
                     compile_expr_into(mut c, obj_e, this_r)?
                     if opt_m {
-                        j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                        leave_chain(mut c, this_r, sp)
                     }
                     emit_get_prop_name(mut c, fn_r, this_r, prop, sp)?
                 }
@@ -3427,7 +3446,7 @@ fn compile_call(
                 is_method = true
                 compile_expr_into(mut c, obj_e, this_r)?
                 if opt_m {
-                    j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                    leave_chain(mut c, this_r, sp)
                 }
                 let key = compile_prop_key_reg(mut c, KPriv(clone(prop)), sp)?
                 read_private(mut c, fn_r, this_r, key, sp)
@@ -3441,7 +3460,7 @@ fn compile_call(
                 } else {
                     compile_expr_into(mut c, obj_e, this_r)?
                     if opt_m {
-                        j_opt_obj = Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, this_r, sp))
+                        leave_chain(mut c, this_r, sp)
                     }
                     compile_expr_into(mut c, idx_e, ir)?
                     let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, fn_r, this_r, ir), sp)
@@ -3449,18 +3468,19 @@ fn compile_call(
                 free_to(mut c, ir)
             },
             _ => {
-                compile_expr_into(mut c, callee, fn_r)?
+                compile_expr_into(mut c, target, fn_r)?
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, this_r, 0u32), sp)
             },
+        }
+        if chained {
+            end_chain(mut c, mark, fn_r, 0u32, sp)
         }
     } else {
         compile_expr_into(mut c, callee, fn_r)?
         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, this_r, 0u32), sp)
     }
-    let j_opt_fn: Option[u32] = if optional {
-        Some(emit_jmp(mut c, bc.OP_JMP_NULLISH, fn_r, sp))
-    } else {
-        None
+    if optional {
+        leave_chain(mut c, fn_r, sp)
     }
     if spread {
         let arr_r = alloc_reg(mut c, sp)?
@@ -3527,17 +3547,6 @@ fn compile_call(
         let fields = clone(c.stack[owner].derived_fields)
         let template = c.stack[owner].private_template
         emit_instance_init(mut c, template, fields, dst, sp)?
-    }
-    if j_opt_obj != None || j_opt_fn != None {
-        let j_end = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
-        if let Some(jo) = j_opt_obj {
-            patch_jmp(mut c, jo)
-        }
-        if let Some(jf) = j_opt_fn {
-            patch_jmp(mut c, jf)
-        }
-        let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 0u32), sp)
-        patch_jmp(mut c, j_end)
     }
     free_to(mut c, base)
     Ok(())

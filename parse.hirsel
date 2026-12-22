@@ -2176,6 +2176,9 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
             _ => break,
         }
     }
+    if optional {
+        e = add_expr(mut p, EChain(e), sp)
+    }
     Ok(e)
 }
 

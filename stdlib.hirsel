@@ -1734,9 +1734,7 @@ fn invoke_builtin(
                     string.from("toFixed() digits argument must be between 0 and 100"),
                 )
             }
-            let mut out = string.new()
-            std.float.push_fixed64(mut out, f, int.widen(d))
-            alloc_str_val(mut vm, take out)
+            alloc_str_val(mut vm, num_to_fixed(f, d))
         }
     }
     if bid == B_NUM_TO_STR {

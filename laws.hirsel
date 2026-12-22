@@ -2756,6 +2756,14 @@ fn law_test262_profile() -> Result[(), ()] {
         "[\"x\",\"q\",[\"w\"],true,true]",
     )
     assert_js(
+        "const log = []; const u = undefined, z = { n: null, b: { c() { return { d: this === z.b }; } }, f() { return this === z; } }; const hit = () => log.push(1); let thrown = 0; try { (u?.b).c; } catch { thrown = 1; } return [u?.b.c === u, u?.b.c(hit()).d === u, u?.[hit()].x === u, z.n?.a['b']() === u, z.g?.(hit()).y.z === u, u?.a.b ?? 'none', z?.b.c().d, (z?.f)(), delete u?.b.c, thrown, log.length]",
+        "[true,true,true,true,true,\"none\",true,true,true,1,0]",
+    )
+    assert_js(
+        "return [String(1e18), `${1e-6}`, '' + 1.5e-7, String(1e21), String(-123456789012345680000), String(5e-324), JSON.stringify([1.5e300, 0.00001234]), (2.5).toFixed(0), (-1.25).toFixed(1), (1.005).toFixed(2), (1e21).toFixed(2), (-0).toFixed(1), (0 / 0).toFixed(1)]",
+        "[\"1000000000000000000\",\"0.000001\",\"1.5e-7\",\"1e+21\",\"-123456789012345680000\",\"5e-324\",\"[1.5e+300,0.00001234]\",\"3\",\"-1.3\",\"1.00\",\"1e+21\",\"0.0\",\"NaN\"]",
+    )
+    assert_js(
         "let n = 0; const a = [1, 2, 3]; Object.defineProperty(a, 1, { value: 7 }); Object.defineProperty(a, 2, { get() { return ++n; } }); const names = ['x', 'y']; Object.defineProperty(names, 1, { value: 'k' }); return [JSON.stringify(a), structuredClone(a), a.join('-'), String(a), a.concat([9], a), a.at(1), a.at('-1'), JSON.stringify({ x: 1, y: 2, k: 3 }, names)]",
         "[\"[1,7,1]\",[1,7,2],\"1-7-3\",\"1,7,4\",[1,7,5,9,1,7,6],7,7,\"{\\\"x\\\":1,\\\"k\\\":3}\"]",
     )

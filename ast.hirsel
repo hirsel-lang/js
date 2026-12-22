@@ -142,6 +142,7 @@ pkg type ExprKind: send =
     | EPrivateIn(String, u32) // #prop in obj
     | EIndex(u32, u32, bool) // obj, index_expr, optional
     | ECall(u32, List[CallArg], bool) // callee, args, optional
+    | EChain(u32) // a whole optional chain; its `?.` links leave it for undefined
     | ENew(u32, List[CallArg])
     | EAwait(u32)
     | EYield(Option[u32], bool) // expr, is_delegate (yield*)

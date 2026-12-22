@@ -196,7 +196,6 @@ test/built-ins/Array/prototype/indexOf/name.js	fail
 test/built-ins/Array/prototype/indexOf/prop-desc.js	fail
 test/built-ins/Array/prototype/join/length.js	fail
 test/built-ins/Array/prototype/join/name.js	fail
-test/built-ins/Array/prototype/join/number-elements.js	fail
 test/built-ins/Array/prototype/join/prop-desc.js	fail
 test/built-ins/Array/prototype/keys/length.js	fail
 test/built-ins/Array/prototype/keys/name.js	fail
@@ -634,7 +633,6 @@ test/built-ins/JSON/stringify/length.js	fail
 test/built-ins/JSON/stringify/name.js	fail
 test/built-ins/JSON/stringify/prop-desc.js	fail
 test/built-ins/JSON/stringify/replacer-function-wrapper.js	fail
-test/built-ins/JSON/stringify/value-number.js	fail
 test/built-ins/Map/groupBy/length.js	fail
 test/built-ins/Map/groupBy/name.js	fail
 test/built-ins/Map/length.js	fail
@@ -865,7 +863,6 @@ test/built-ins/Number/prototype/prop-desc.js	fail
 test/built-ins/Number/prototype/toFixed/S15.7.4.5_A1.3_T01.js	fail
 test/built-ins/Number/prototype/toFixed/S15.7.4.5_A1.3_T02.js	fail
 test/built-ins/Number/prototype/toFixed/S15.7.4.5_A1.4_T01.js	fail
-test/built-ins/Number/prototype/toFixed/exactness.js	fail
 test/built-ins/Number/prototype/toFixed/length.js	fail
 test/built-ins/Number/prototype/toFixed/name.js	fail
 test/built-ins/Number/prototype/toFixed/prop-desc.js	fail
@@ -1230,12 +1227,6 @@ test/built-ins/Object/defineProperties/15.2.3.7-6-a-97.js	fail
 test/built-ins/Object/defineProperties/15.2.3.7-6-a-98.js	fail
 test/built-ins/Object/defineProperties/15.2.3.7-6-a-99.js	fail
 test/built-ins/Object/defineProperties/name.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-14.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-17.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-20.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-24.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-28.js	fail
-test/built-ins/Object/defineProperty/15.2.3.6-2-29.js	fail
 test/built-ins/Object/defineProperty/15.2.3.6-3-100.js	fail
 test/built-ins/Object/defineProperty/15.2.3.6-3-102.js	fail
 test/built-ins/Object/defineProperty/15.2.3.6-3-103.js	fail
@@ -1689,11 +1680,6 @@ test/built-ins/Object/fromEntries/length.js	fail
 test/built-ins/Object/fromEntries/name.js	fail
 test/built-ins/Object/fromEntries/prototype.js	fail
 test/built-ins/Object/fromEntries/simple-properties.js	fail
-test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-2-16.js	fail
-test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-2-19.js	fail
-test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-2-22.js	fail
-test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-2-26.js	fail
-test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-2-30.js	fail
 test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-10.js	fail
 test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-11.js	fail
 test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-115.js	fail
@@ -2571,9 +2557,6 @@ test/built-ins/String/S15.5.2.1_A1_T11.js	fail
 test/built-ins/String/S15.5.2.1_A1_T8.js	fail
 test/built-ins/String/S15.5.2.1_A2_T1.js	fail
 test/built-ins/String/S15.5.3_A2_T1.js	fail
-test/built-ins/String/S9.8.1_A10.js	fail
-test/built-ins/String/S9.8.1_A6.js	fail
-test/built-ins/String/S9.8.1_A8.js	fail
 test/built-ins/String/S9.8_A1_T1.js	fail
 test/built-ins/String/fromCharCode/S15.5.3.2_A4.js	fail
 test/built-ins/String/fromCharCode/name.js	fail
@@ -2619,8 +2602,6 @@ test/built-ins/String/prototype/localeCompare/15.5.4.9_CE.js	fail
 test/built-ins/String/prototype/localeCompare/S15.5.4.9_A8.js	fail
 test/built-ins/String/prototype/localeCompare/name.js	fail
 test/built-ins/String/prototype/match/S15.5.4.10_A1_T3.js	fail
-test/built-ins/String/prototype/match/S15.5.4.10_A2_T17.js	fail
-test/built-ins/String/prototype/match/S15.5.4.10_A2_T18.js	fail
 test/built-ins/String/prototype/match/S15.5.4.10_A8.js	fail
 test/built-ins/String/prototype/match/length.js	fail
 test/built-ins/String/prototype/match/name.js	fail
@@ -2657,14 +2638,9 @@ test/built-ins/String/prototype/slice/S15.5.4.13_A1_T5.js	fail
 test/built-ins/String/prototype/slice/S15.5.4.13_A1_T9.js	fail
 test/built-ins/String/prototype/slice/S15.5.4.13_A8.js	fail
 test/built-ins/String/prototype/slice/name.js	fail
-test/built-ins/String/prototype/split/call-split-1-100-instance-is-number.js	fail
-test/built-ins/String/prototype/split/call-split-1-2-instance-is-number.js	fail
-test/built-ins/String/prototype/split/call-split-1-instance-is-number.js	fail
-test/built-ins/String/prototype/split/call-split-1-void-0-instance-is-number.js	fail
 test/built-ins/String/prototype/split/checking-by-using-eval.js	fail
 test/built-ins/String/prototype/split/checking-if-enumerating-the-string-prototype-split-length-property-fails.js	fail
 test/built-ins/String/prototype/split/name.js	fail
-test/built-ins/String/prototype/split/separator-number-limit-math-pow-2-32-1-instance-is-number.js	fail
 test/built-ins/String/prototype/split/separator-regexp-limit-string-via-eval.js	fail
 test/built-ins/String/prototype/split/separator-regexp.js	fail
 test/built-ins/String/prototype/split/separator-undef-limit-zero.js	fail
@@ -2700,11 +2676,6 @@ test/built-ins/String/prototype/toUpperCase/S15.5.4.18_A1_T3.js	fail
 test/built-ins/String/prototype/toUpperCase/S15.5.4.18_A8.js	fail
 test/built-ins/String/prototype/toUpperCase/name.js	fail
 test/built-ins/String/prototype/toUpperCase/special_casing.js	limit
-test/built-ins/String/prototype/trim/15.5.4.20-2-12.js	fail
-test/built-ins/String/prototype/trim/15.5.4.20-2-15.js	fail
-test/built-ins/String/prototype/trim/15.5.4.20-2-18.js	fail
-test/built-ins/String/prototype/trim/15.5.4.20-2-22.js	fail
-test/built-ins/String/prototype/trim/15.5.4.20-2-26.js	fail
 test/built-ins/String/prototype/trim/name.js	fail
 test/built-ins/String/prototype/trimEnd/length.js	fail
 test/built-ins/String/prototype/trimEnd/name.js	fail
@@ -2946,7 +2917,6 @@ test/language/computed-property-names/object/method/number.js	fail
 test/language/computed-property-names/object/method/string.js	fail
 test/language/computed-property-names/object/method/super.js	fail
 test/language/computed-property-names/object/method/symbol.js	fail
-test/language/computed-property-names/object/property/number-duplicates.js	fail
 test/language/computed-property-names/to-name-side-effects/class.js	fail
 test/language/computed-property-names/to-name-side-effects/numbers-class.js	fail
 test/language/computed-property-names/to-name-side-effects/numbers-object.js	fail
@@ -3685,7 +3655,6 @@ test/language/expressions/class/elements/private-derived-cls-indirect-eval-err-c
 test/language/expressions/class/elements/private-derived-cls-indirect-eval-err-contains-supercall-2.js	fail
 test/language/expressions/class/elements/private-derived-cls-indirect-eval-err-contains-supercall.js	fail
 test/language/expressions/class/elements/private-direct-eval-err-contains-arguments.js	fail
-test/language/expressions/class/elements/private-field-after-optional-chain.js	fail
 test/language/expressions/class/elements/private-fields-proxy-default-handler-throws.js	fail
 test/language/expressions/class/elements/private-getter-is-not-a-own-property.js	fail
 test/language/expressions/class/elements/private-methods/prod-private-async-generator.js	fail
@@ -4099,8 +4068,6 @@ test/language/expressions/object/setter-super-prop.js	fail
 test/language/expressions/optional-chaining/eval-optional-call.js	fail
 test/language/expressions/optional-chaining/member-expression.js	fail
 test/language/expressions/optional-chaining/new-target-optional-call.js	fail
-test/language/expressions/optional-chaining/optional-chain-async-optional-chain-square-brackets.js	fail
-test/language/expressions/optional-chaining/short-circuiting.js	fail
 test/language/expressions/postfix-decrement/S11.3.2_A2.1_T1.js	fail
 test/language/expressions/postfix-increment/S11.3.1_A2.1_T1.js	fail
 test/language/expressions/prefix-decrement/S11.4.5_A2.1_T1.js	fail
@@ -5009,7 +4976,6 @@ test/language/statements/class/elements/private-derived-cls-indirect-eval-err-co
 test/language/statements/class/elements/private-derived-cls-indirect-eval-err-contains-supercall-2.js	fail
 test/language/statements/class/elements/private-derived-cls-indirect-eval-err-contains-supercall.js	fail
 test/language/statements/class/elements/private-direct-eval-err-contains-arguments.js	fail
-test/language/statements/class/elements/private-field-after-optional-chain.js	fail
 test/language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js	fail
 test/language/statements/class/elements/private-field-visible-to-direct-eval.js	fail
 test/language/statements/class/elements/private-getter-is-not-a-own-property.js	fail

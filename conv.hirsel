@@ -186,7 +186,9 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         }
         if k == val.KIND_SYMBOL {
             let mut s = string.from("Symbol(")
-            string.push(mut s, vm.h.symbols[id].desc)
+            if let Some(desc) = vm.h.symbols[id].desc {
+                string.push(mut s, desc)
+            }
             string.push(mut s, ")")
             return Ok(take s)
         }

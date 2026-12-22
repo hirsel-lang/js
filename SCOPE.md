@@ -61,7 +61,8 @@ the reflection it would need to be observed fully is outside the surface.
 - Boolean, Number, BigInt and Symbol conversion, numeric parsing and finite,
   integer, safe-integer and NaN checks. Number supports toFixed, toString and
   toLocaleString. BigInt supports toString and toLocaleString. Symbol keys
-  and iterator, asyncIterator, toStringTag and toPrimitive are in scope.
+  and iterator, asyncIterator, toStringTag and toPrimitive are in scope, and
+  so is a Symbol's description.
 - Math constants and abs, floor, ceil, round, trunc, sqrt, cbrt, pow, min,
   max, sign, exp, expm1, log, log2, log10, log1p, sin, cos, tan, asin,
   acos, atan, atan2, sinh, cosh, tanh, hypot, clz32, imul, fround and

@@ -109,6 +109,18 @@ fn own_enumerable(vm: Vm, target: u64, key: u32) -> Option[bool] {
     }
 }
 
+/// Whether a for-in loop over `target` still visits `key`: the first object on the chain that has
+/// the property decides.
+fn for_in_visits(vm: Vm, target: u64, key: u32) -> bool {
+    if let Some(enumerable) = own_enumerable(vm, target, key) {
+        return enumerable
+    }
+    match heap.obj_find(vm.h, chain_start(vm, target), key) {
+        Some((_, prop)) => prop.enumerable,
+        None => false,
+    }
+}
+
 // Visits one own key of the target.
 fn object_key(mut vm: Vm, mut work: ObjectWork, key: u32) -> Result[CallbackNext, u64] {
     let wanted = work.bid == B_OWN_DESCRIPTORS

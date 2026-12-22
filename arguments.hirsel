@@ -117,6 +117,8 @@ fn arg_hint(
             || bid == B_ATOB
             || bid == B_ENCODE_URI_COMP
             || bid == B_DECODE_URI_COMP
+            || bid == B_ENCODE_URI
+            || bid == B_DECODE_URI
             || bid == B_ERR_CTOR
             || bid == B_TYPE_ERR_CTOR
             || bid == B_RANGE_ERR_CTOR

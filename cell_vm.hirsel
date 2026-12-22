@@ -55,7 +55,11 @@ fn render_frame(vm: Vm, mark: heap.FrameSite) -> Option[js.CellFrame] {
         return None
     }
     Some(js.CellFrame(
-        function: clone(proto.name),
+        function: if string.byte_len(proto.name) == 0 {
+            string.from("<anonymous>")
+        } else {
+            clone(proto.name)
+        },
         site: js.cell_site(vm.prog.source, proto.spans[mark.pc - 1]),
         is_async: proto.is_async,
     ))

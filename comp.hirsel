@@ -19,14 +19,17 @@ type Local: send {
     tdz: bool
 }
 
+// An unlabelled `break` skips a labelled block, and only a loop takes `continue`.
+type JumpTarget: key + send = LoopTarget | SwitchTarget | BlockTarget
+
 type LoopCtx: send {
-    label: Option[String],
+    labels: List[String],
     iterator: Option[(u32, u32)],
     scope_depth: u32,
     continue_pc: Option[u32], // None for switch
     break_patches: List[u32],
     continue_patches: List[u32],
-    is_switch: bool
+    target: JumpTarget
 }
 
 type Transfer: send = ReturnValue | BreakTo(u64) | ContinueTo(u64)
@@ -1004,7 +1007,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
     let pid: u32 = int.narrow(list.len(c.protos))
     let fname: String = match fdef.name {
         Some(s) => clone(s),
-        None => string.from("<anonymous>")
+        None => string.new()
     }
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
     list.push(
@@ -1192,52 +1195,67 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
             }
             Ok(())
         },
-        SWhile(test, body) => compile_while_labeled(mut c, None, test, body, sp),
-        SDoWhile(body, test) => compile_do_while_labeled(mut c, None, body, test, sp),
+        SWhile(test, body) => compile_while_labeled(mut c, list.new(), test, body, sp),
+        SDoWhile(body, test) => compile_do_while_labeled(mut c, list.new(), body, test, sp),
         SFor(
             init,
             test,
             upd,
             body,
-        ) => compile_for_labeled(mut c, None, take init, test, upd, body, sp),
+        ) => compile_for_labeled(mut c, list.new(), take init, test, upd, body, sp),
         SForOf(
             is_await,
             vk,
             pat,
             rhs,
             body,
-        ) => compile_for_of_labeled(mut c, None, is_await, vk, pat, rhs, body, sp),
-        SForIn(vk, pat, rhs, body) => compile_for_in_labeled(mut c, None, vk, pat, rhs, body, sp),
-        SSwitch(disc, cases) => compile_switch_labeled(mut c, None, disc, take cases, sp),
+        ) => compile_for_of_labeled(mut c, list.new(), is_await, vk, pat, rhs, body, sp),
+        SForIn(
+            vk,
+            pat,
+            rhs,
+            body,
+        ) => compile_for_in_labeled(mut c, list.new(), vk, pat, rhs, body, sp),
+        SSwitch(disc, cases) => compile_switch_labeled(mut c, list.new(), disc, take cases, sp),
         SLabeled(lbl, inner) => {
-            let inner_node: ast.StmtNode = clone(c.tree.stmts[int.widen(inner)])
+            let mut labels: List[String] = [take lbl]
+            let mut target = inner
+            while let SLabeled(next, body) = view c.tree.stmts[int.widen(target)].kind {
+                list.push(mut labels, clone(next))
+                target = body
+            }
+            for at in 0 .. list.len(labels) {
+                let mut taken = list.contains(list.slice(labels, 0, at), labels[at])
+                for active in c.stack[cur_idx(c)].loops {
+                    taken = taken || list.contains(active.labels, labels[at])
+                }
+                if taken {
+                    return Error(comp_err(c, sp, string.from("duplicate label")))
+                }
+            }
+            let inner_node: ast.StmtNode = clone(c.tree.stmts[int.widen(target)])
             let ast.StmtNode(kind: take ikind, span: isp) = take inner_node
             match take ikind {
-                SWhile(t, b) => compile_while_labeled(mut c, Some(take lbl), t, b, isp),
-                SDoWhile(b, t) => compile_do_while_labeled(mut c, Some(take lbl), b, t, isp),
-                SFor(
-                    i,
-                    t,
-                    u,
-                    b,
-                ) => compile_for_labeled(mut c, Some(take lbl), take i, t, u, b, isp),
+                SWhile(t, b) => compile_while_labeled(mut c, take labels, t, b, isp),
+                SDoWhile(b, t) => compile_do_while_labeled(mut c, take labels, b, t, isp),
+                SFor(i, t, u, b) => compile_for_labeled(mut c, take labels, take i, t, u, b, isp),
                 SForOf(
                     ia,
                     vk,
                     pt,
                     r,
                     b,
-                ) => compile_for_of_labeled(mut c, Some(take lbl), ia, vk, pt, r, b, isp),
+                ) => compile_for_of_labeled(mut c, take labels, ia, vk, pt, r, b, isp),
                 SForIn(
                     vk,
                     pt,
                     r,
                     b,
-                ) => compile_for_in_labeled(mut c, Some(take lbl), vk, pt, r, b, isp),
-                SSwitch(d, cs) => compile_switch_labeled(mut c, Some(take lbl), d, take cs, isp),
+                ) => compile_for_in_labeled(mut c, take labels, vk, pt, r, b, isp),
+                SSwitch(d, cs) => compile_switch_labeled(mut c, take labels, d, take cs, isp),
                 _ => {
-                    push_loop(mut c, Some(take lbl), None, true)
-                    compile_stmt(mut c, inner)?
+                    push_loop(mut c, take labels, None, BlockTarget)
+                    compile_stmt(mut c, target)?
                     pop_loop_patch_breaks(mut c)
                     Ok(())
                 },
@@ -1302,6 +1320,18 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                     let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, exc_reg, 0u32, 0u32), sp)
                     begin_scope(mut c)
                     if let Some(pat) = pat_opt {
+                        let simple = match c.tree.pats[int.widen(pat)].kind {
+                            PIdent(_) => true,
+                            _ => false,
+                        }
+                        if !simple {
+                            let mut names: List[String] = list.new()
+                            collect_pat_names(c.tree, pat, mut names)
+                            for name in names {
+                                predeclare_lexical(mut c, name, false, sp)?
+                            }
+                            check_var_names(mut c, cbody, sp)?
+                        }
                         bind_pattern(mut c, pat, exc_reg, false, true)?
                     }
                     prepare_block_lexicals(mut c, cbody, true)?
@@ -1470,19 +1500,19 @@ fn emit_transfer(
     Ok(())
 }
 
-fn push_loop(mut c: Compiler, take label: Option[String], cont_pc: Option[u32], is_switch: bool) {
+fn push_loop(mut c: Compiler, take labels: List[String], cont_pc: Option[u32], target: JumpTarget) {
     let idx = cur_idx(c)
     let depth = c.stack[idx].scope_depth
     list.push(
         mut c.stack[idx].loops,
         LoopCtx(
-            label: take label,
+            labels: take labels,
             iterator: None,
             scope_depth: depth,
             continue_pc: cont_pc,
             break_patches: list.new(),
             continue_patches: list.new(),
-            is_switch: is_switch,
+            target: target,
         ),
     )
 }
@@ -1498,12 +1528,14 @@ fn find_loop(
     while i > 0u64 {
         i -= 1u64
         let lp = view c.stack[idx].loops[i]
-        if need_continue && lp.is_switch {
+        if need_continue && lp.target != LoopTarget {
             continue
         }
         match lbl {
-            None => return Ok(i),
-            Some(want) => if lp.label == Some(clone(want)) {
+            None => if lp.target != BlockTarget {
+                return Ok(i)
+            },
+            Some(want) => if list.contains(lp.labels, want) {
                 return Ok(i)
             },
         }
@@ -1534,13 +1566,13 @@ fn pop_loop_patch_breaks(mut c: Compiler) {
 
 fn compile_while_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     test: u32,
     body: u32,
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     let start_pc = cur_pc(c)
-    push_loop(mut c, take lbl, Some(start_pc), false)
+    push_loop(mut c, take labels, Some(start_pc), LoopTarget)
     let base = c.stack[cur_idx(c)].next_reg
     let tr = alloc_reg(mut c, sp)?
     compile_expr_into(mut c, test, tr)?
@@ -1556,13 +1588,13 @@ fn compile_while_labeled(
 
 fn compile_do_while_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     body: u32,
     test: u32,
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     let start_pc = cur_pc(c)
-    push_loop(mut c, take lbl, None, false)
+    push_loop(mut c, take labels, None, LoopTarget)
     compile_stmt(mut c, body)?
     let test_pc = cur_pc(c)
     let lidx = list.len(c.stack[cur_idx(c)].loops) - 1u64
@@ -1579,7 +1611,7 @@ fn compile_do_while_labeled(
 
 fn compile_for_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     take init: ast.ForInit,
     test: Option[u32],
     upd: Option[u32],
@@ -1613,7 +1645,7 @@ fn compile_for_labeled(
         },
     }
     let test_pc = cur_pc(c)
-    push_loop(mut c, take lbl, None, false)
+    push_loop(mut c, take labels, None, LoopTarget)
     let j_exit: Option[u32] = if let Some(te) = test {
         let tb = c.stack[cur_idx(c)].next_reg
         let tr = alloc_reg(mut c, sp)?
@@ -1666,7 +1698,7 @@ fn loop_head(
 
 fn compile_for_of_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     is_await: bool,
     vk: Option[ast.VarKind],
     pat: u32,
@@ -1697,7 +1729,7 @@ fn compile_for_of_labeled(
         sp,
     )
     let start_pc = cur_pc(c)
-    push_loop(mut c, take lbl, Some(start_pc), false)
+    push_loop(mut c, take labels, Some(start_pc), LoopTarget)
     let loop_index = list.len(c.stack[cur_idx(c)].loops) - 1
     c.stack[cur_idx(c)].loops[loop_index].iterator = Some((iter_r, val_r))
     let mode = if is_await {
@@ -1787,7 +1819,7 @@ fn emit_close_handler(
 
 fn compile_for_in_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     vk: Option[ast.VarKind],
     pat: u32,
     rhs: u32,
@@ -1796,15 +1828,14 @@ fn compile_for_in_labeled(
 ) -> Result[(), val.Diagnostic] {
     begin_scope(mut c)
     loop_head(mut c, vk, pat, sp)?
-    let keys_r = alloc_reg(mut c, sp)?
-    let iter_r = alloc_reg(mut c, sp)?
+    let keys_r = alloc_regs(mut c, 3u32, sp)?
     let val_r = alloc_regs(mut c, 2u32, sp)?
-    compile_expr_into(mut c, rhs, keys_r)?
-    let _ = emit(mut c, bc.enc_abc(bc.OP_FOR_IN_KEYS, keys_r, keys_r, 0u32), sp)
-    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_INIT, iter_r, keys_r, 0u32), sp)
+    compile_expr_into(mut c, rhs, keys_r + 1u32)?
+    let _ = emit(mut c, bc.enc_abc(bc.OP_FOR_IN_KEYS, keys_r, keys_r + 1u32, 0u32), sp)
+    let _ = emit(mut c, bc.enc_asbx(bc.OP_LOAD_I16, keys_r + 2u32, 0i32), sp)
     let start_pc = cur_pc(c)
-    push_loop(mut c, take lbl, Some(start_pc), false)
-    let _ = emit(mut c, bc.enc_abc(bc.OP_ITER_NEXT, val_r, iter_r, 0u32), sp)
+    push_loop(mut c, take labels, Some(start_pc), LoopTarget)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_FOR_IN_NEXT, val_r, keys_r, 0u32), sp)
     let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, val_r + 1u32, sp)
     begin_scope(mut c)
     match vk {
@@ -1827,7 +1858,7 @@ fn compile_for_in_labeled(
 
 fn compile_switch_labeled(
     mut c: Compiler,
-    take lbl: Option[String],
+    take labels: List[String],
     disc: u32,
     take cases: List[ast.SwitchCase],
     sp: val.Span,
@@ -1842,7 +1873,7 @@ fn compile_switch_labeled(
         check_var_names(mut c, cs.body, sp)?
         initialize_functions(mut c, cs.body, true)?
     }
-    push_loop(mut c, take lbl, None, true)
+    push_loop(mut c, take labels, None, SwitchTarget)
     let n = list.len(cases)
     let mut case_jmps: List[u32] = list.with_capacity(n)
     let mut default_idx: Option[u64] = None
@@ -2662,7 +2693,7 @@ fn compile_class_ctor(
     let pid: u32 = int.narrow(list.len(c.protos))
     let cname: String = match name {
         Some(s) => clone(s),
-        None => string.from("<class>")
+        None => string.new()
     }
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto])
     list.push(

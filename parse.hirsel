@@ -15,6 +15,11 @@ scoped type Parser {
     fns: List[ast.FnDef],
     classes: List[ast.ClassDef],
     await_expr: bool,
+    super_property: bool,
+    // Array, object and assignment expressions written inside parentheses are never patterns.
+    grouped: Map[u32, bool],
+    // Object literals that are valid only once they become a pattern.
+    pattern_only: Map[u32, val.Span],
     depth: u32,
     max_depth: u32
 }
@@ -93,14 +98,28 @@ fn eat_semi(mut p: Parser) {
     let _ = eat(mut p, Semi)
 }
 
-// A shorthand property is also a reference or binding. IdentifierName alone
-// is sufficient only for an explicit property key.
-fn shorthand(k: lex.TokKind) -> bool {
+// Cells are strict, so the future reserved words name no reference, binding or label.
+fn identifier(k: lex.TokKind) -> Option[String] {
     match k {
-        KwLet | KwStatic | KwPublic | KwPrivate | KwProtected | KwImplements | KwInterface => false,
-        Ident(name) => name != "package" && name != "debugger",
-        _ => option.is_some(as_ident(k)),
+        KwStatic | KwPublic | KwPrivate | KwProtected | KwImplements | KwInterface => None,
+        Ident(name) if name == "package" || name == "debugger" => None,
+        _ => as_ident(k),
     }
+}
+
+fn restricted_name(name: String) -> bool {
+    name == "eval" || name == "arguments"
+}
+
+fn binding_name(mut p: Parser) -> Result[Option[String], val.Diagnostic] {
+    let name = identifier(cur_kind(p))
+    if let Some(text) = name {
+        if restricted_name(text) {
+            return Error(err_here(p, string.from("eval and arguments cannot be bound")))
+        }
+        let _ = advance(mut p)
+    }
+    Ok(take name)
 }
 
 fn add_expr(mut p: Parser, take kind: ast.ExprKind, span: val.Span) -> u32 {
@@ -510,6 +529,9 @@ pkg fn parse(
         fns: list.new(),
         classes: list.new(),
         await_expr: true,
+        super_property: false,
+        grouped: map.new(),
+        pattern_only: map.new(),
         depth: 0u32,
         max_depth: max_depth,
     )
@@ -543,6 +565,18 @@ fn parse_body(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
         let s = parse_stmt(mut p)?
         val.compile_charge(mut p.meter, 0, bytes[u32])
         list.push(mut body, s)
+    }
+    let mut first: Option[val.Span] = None
+    for (_, span) in p.pattern_only {
+        if match first {
+            Some(found) => span.start < found.start,
+            None => true
+        } {
+            first = Some(span)
+        }
+    }
+    if let Some(span) = first {
+        return Error(err_at(p, span, string.from("object literal is valid only as a pattern")))
     }
     Ok(take body)
 }
@@ -704,7 +738,7 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
         KwBreak => {
             let _ = advance(mut p)
             let label = if !cur(p).line_before {
-                if let Some(take id) = as_ident(cur_kind(p)) {
+                if let Some(take id) = identifier(cur_kind(p)) {
                     let _ = advance(mut p)
                     Some(take id)
                 } else {
@@ -719,7 +753,7 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
         KwContinue => {
             let _ = advance(mut p)
             let label = if !cur(p).line_before {
-                if let Some(take id) = as_ident(cur_kind(p)) {
+                if let Some(take id) = identifier(cur_kind(p)) {
                     let _ = advance(mut p)
                     Some(take id)
                 } else {
@@ -731,10 +765,15 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
             eat_semi(mut p)
             Ok(add_stmt(mut p, SContinue(take label), sp))
         },
+        Ident(name) if name == "debugger" => {
+            let _ = advance(mut p)
+            end_statement(mut p)?
+            Ok(add_stmt(mut p, SEmpty, sp))
+        },
         _ => {
             // Check labeled statement: `ident : stmt`
             if peek_at(p, 1u64).kind == Colon {
-                if let Some(take lbl) = as_ident(cur_kind(p)) {
+                if let Some(take lbl) = identifier(cur_kind(p)) {
                     let _ = advance(mut p)
                     let _ = advance(mut p)
                     let body = parse_statement_body(mut p)?
@@ -773,10 +812,9 @@ fn skip_ts_decl(mut p: Parser, sp: val.Span) -> Result[u32, val.Diagnostic] {
 fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnostic] {
     let _ = is_const_enum
     let sp = advance(mut p).span // enum
-    let Some(take name) = as_ident(cur_kind(p)) else {
+    let Some(take name) = binding_name(mut p)? else {
         return Error(err_here(p, string.from("expected enum name")))
     }
-    let _ = advance(mut p)
     let _ = expect(mut p, LBrace, string.from("expected '{' in enum"))?
     let mut body: List[u32] = list.new()
     let mut next_num: i64 = 0i64
@@ -877,10 +915,15 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
 fn parse_expr_stmt(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
     let e = parse_expr(mut p)?
+    end_statement(mut p)?
+    Ok(add_stmt(mut p, SExpr(e), sp))
+}
+
+fn end_statement(mut p: Parser) -> Result[(), val.Diagnostic] {
     if !eat(mut p, Semi) && cur_kind(p) != RBrace && cur_kind(p) != Eof && !cur(p).line_before {
         return Error(err_here(p, string.from("expected separator after expression")))
     }
-    Ok(add_stmt(mut p, SExpr(e), sp))
+    Ok(())
 }
 
 fn parse_block(mut p: Parser) -> Result[u32, val.Diagnostic] {
@@ -1080,12 +1123,18 @@ fn parse_switch(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let _ = expect(mut p, RParen, string.from("expected ')'"))?
     let _ = expect(mut p, LBrace, string.from("expected '{'"))?
     let mut cases: List[ast.SwitchCase] = list.new()
+    let mut has_default = false
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         let test = if eat(mut p, KwCase) {
             let e = parse_expr(mut p)?
             let _ = expect(mut p, Colon, string.from("expected ':' after case"))?
             Some(e)
-        } else if eat(mut p, KwDefault) {
+        } else if cur_kind(p) == KwDefault {
+            if has_default {
+                return Error(err_here(p, string.from("duplicate default clause")))
+            }
+            has_default = true
+            let _ = advance(mut p)
             let _ = expect(mut p, Colon, string.from("expected ':' after default"))?
             None
         } else {
@@ -1148,26 +1197,22 @@ fn parse_block_stmts(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
 fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, val.Diagnostic] {
     let sp = expect(mut p, KwFunction, string.from("expected 'function'"))?
     let is_gen = eat(mut p, Star)
-    let name = match as_ident(cur_kind(p)) {
-        Some(take s) => {
-            let _ = advance(mut p);
-            Some(take s)
-        },
-        None => if require_name {
-            return Error(err_here(p, string.from("expected function name")))
-        } else {
-            None
-        },
+    let name = binding_name(mut p)?
+    if require_name && name == None {
+        return Error(err_here(p, string.from("expected function name")))
     }
     let _ = skip_ts_type_params(mut p)
     let outer = p.await_expr
+    let outer_super = p.super_property
     p.await_expr = is_async
+    p.super_property = false
     let params = parse_params(mut p, false)?
     if eat(mut p, Colon) {
         skip_ts_type(mut p)?
     }
     let body = parse_block_stmts(mut p)?
     p.await_expr = outer
+    p.super_property = outer_super
     Ok(add_fn(
         mut p,
         ast.FnDef(
@@ -1247,19 +1292,9 @@ fn parse_params(mut p: Parser, is_ctor: bool) -> Result[List[ast.Param], val.Dia
 
 fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic] {
     let sp = expect(mut p, KwClass, string.from("expected 'class'"))?
-    if cur_kind(p) == KwStatic {
-        return Error(err_here(p, string.from("static is reserved in class bindings")))
-    }
-    let name = match as_ident(cur_kind(p)) {
-        Some(take s) => {
-            let _ = advance(mut p);
-            Some(take s)
-        },
-        None => if require_name {
-            return Error(err_here(p, string.from("expected class name")))
-        } else {
-            None
-        },
+    let name = binding_name(mut p)?
+    if require_name && name == None {
+        return Error(err_here(p, string.from("expected class name")))
     }
     let _ = skip_ts_type_params(mut p)
     let super_expr = if eat(mut p, KwExtends) {
@@ -1393,7 +1428,9 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                     _ => false
                 }
             let outer = p.await_expr
+            let outer_super = p.super_property
             p.await_expr = is_async
+            p.super_property = true
             let params = parse_params(mut p, is_ctor)?
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
@@ -1401,6 +1438,7 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             if eat(mut p, Semi) || type_only {
                 // TS overload or abstract signature: erased
                 p.await_expr = outer
+                p.super_property = outer_super
                 continue
             }
             if is_ctor {
@@ -1409,12 +1447,10 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                 }
                 has_constructor = true
             }
-            if (pkind == PGet && list.len(params) != 0)
-                || (pkind == PSet && (list.len(params) != 1 || params[0u64].is_rest)) {
-                return Error(err_at(p, msp, string.from("invalid accessor parameters")))
-            }
+            check_accessor(p, pkind, params, msp)?
             let body = parse_block_stmts(mut p)?
             p.await_expr = outer
+            p.super_property = outer_super
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -1429,11 +1465,18 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             )
             list.push(mut members, CMethod(is_static, pkind, take key, fidx))
         } else {
+            if is_async || is_gen || pkind != PMethod {
+                return Error(err_here(p, string.from("expected '(' after method name")))
+            }
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
             }
             let init = if eat(mut p, Eq) {
-                Some(parse_assign(mut p)?)
+                let outer_super = p.super_property
+                p.super_property = true
+                let value = parse_assign(mut p)?
+                p.super_property = outer_super
+                Some(value)
             } else {
                 None
             }
@@ -1451,6 +1494,19 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
         mut p,
         ast.ClassDef(name: take name, super_expr: super_expr, members: take members, span: sp),
     ))
+}
+
+fn check_accessor(
+    p: Parser,
+    kind: ast.PropKind,
+    params: List[ast.Param],
+    sp: val.Span,
+) -> Result[(), val.Diagnostic] {
+    if (kind == PGet && list.len(params) != 0)
+        || (kind == PSet && (list.len(params) != 1 || params[0u64].is_rest)) {
+        return Error(err_at(p, sp, string.from("invalid accessor parameters")))
+    }
+    Ok(())
 }
 
 // `abstract`/`declare` is a modifier unless it is itself the member name (`abstract() {}`,
@@ -1539,7 +1595,7 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                     break
                 }
                 let ksp = cur_span(p)
-                let can_bind = shorthand(cur_kind(p))
+                let bound = identifier(cur_kind(p))
                 let key = parse_prop_key(mut p)?
                 if let KPriv(_) = key {
                     return Error(err_at(p, ksp, string.from("private key in binding pattern")))
@@ -1553,13 +1609,19 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
                     }
                     list.push(mut props, PatKey(take key, target, def_v))
                 } else {
-                    let id_name: String = match key {
-                        KIdent(s) if can_bind => clone(s),
-                        _ => return Error(err_at(
+                    let Some(take id_name) = take bound else {
+                        return Error(err_at(
                             p,
                             ksp,
                             string.from("expected ':' in object destructuring pattern"),
-                        )),
+                        ))
+                    }
+                    if restricted_name(id_name) {
+                        return Error(err_at(
+                            p,
+                            ksp,
+                            string.from("eval and arguments cannot be bound"),
+                        ))
                     }
                     let target = add_pat(mut p, PIdent(take id_name), ksp)
                     let def_v: Option[u32] = if eat(mut p, Eq) {
@@ -1576,11 +1638,8 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let _ = expect(mut p, RBrace, string.from("expected '}' in object pattern"))?
             Ok(add_pat(mut p, PObject(take props), sp))
         },
-        other => match as_ident(other) {
-            Some(take s) => {
-                let _ = advance(mut p);
-                Ok(add_pat(mut p, PIdent(take s), sp))
-            },
+        _ => match binding_name(mut p)? {
+            Some(take s) => Ok(add_pat(mut p, PIdent(take s), sp)),
             None => Error(err_here(
                 p,
                 string.from("expected binding identifier or destructuring pattern"),
@@ -1591,8 +1650,25 @@ fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
     take res
 }
 
+// The target of an assignment element and its default.
+fn split_default(mut p: Parser, eid: u32) -> Result[(u32, Option[u32]), val.Diagnostic] {
+    if map.get(p.grouped, eid) == None {
+        if let EAssign(AEq, lhs, rhs) = p.exprs[int.widen(eid)].kind {
+            return Ok((expr_to_pat(mut p, lhs)?, Some(rhs)))
+        }
+        if let EAssignPat(pat, rhs) = p.exprs[int.widen(eid)].kind {
+            return Ok((pat, Some(rhs)))
+        }
+    }
+    Ok((expr_to_pat(mut p, eid)?, None))
+}
+
 fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
     let sp = p.exprs[int.widen(eid)].span
+    if map.get(p.grouped, eid) != None {
+        return Error(err_at(p, sp, string.from("parenthesized assignment pattern")))
+    }
+    let _ = map.remove(mut p.pattern_only, eid)
     let ekind: ast.ExprKind = clone(p.exprs[int.widen(eid)].kind)
     match take ekind {
         EIdent(take s) => Ok(add_pat(mut p, PIdent(take s), sp)),
@@ -1611,16 +1687,8 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
                         list.push(mut pe, PatElemRest(expr_to_pat(mut p, e)?))
                     },
                     ElemExpr(e) => {
-                        let e_assign: Option[(u32, u32)] = match p.exprs[int.widen(e)].kind {
-                            EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
-                            _ => None,
-                        }
-                        match e_assign {
-                            Some(
-                                (lhs, rhs),
-                            ) => list.push(mut pe, PatItem(expr_to_pat(mut p, lhs)?, Some(rhs))),
-                            None => list.push(mut pe, PatItem(expr_to_pat(mut p, e)?, None)),
-                        }
+                        let (target, value) = split_default(mut p, e)?
+                        list.push(mut pe, PatItem(target, value))
                     },
                 }
             }
@@ -1637,22 +1705,8 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
                         list.push(mut pp, PatRest(expr_to_pat(mut p, e)?))
                     },
                     PField(PInit, k, v) => {
-                        let v_assign: Option[(u32, u32)] = match p.exprs[int.widen(v)].kind {
-                            EAssign(AEq, lhs, rhs) => Some((lhs, rhs)),
-                            _ => None,
-                        }
-                        match v_assign {
-                            Some(
-                                (lhs, rhs),
-                            ) => list.push(
-                                mut pp,
-                                PatKey(clone(k), expr_to_pat(mut p, lhs)?, Some(rhs)),
-                            ),
-                            None => list.push(
-                                mut pp,
-                                PatKey(clone(k), expr_to_pat(mut p, v)?, None),
-                            ),
-                        }
+                        let (target, value) = split_default(mut p, v)?
+                        list.push(mut pp, PatKey(clone(k), target, value))
                     },
                     _ => return Error(err_at(
                         p,
@@ -1749,7 +1803,13 @@ fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
     let lhs = parse_cond(mut p, allow_in)?
     if let Some(op) = assign_op_of(cur_kind(p)) {
         let _ = advance(mut p)
-        let rhs = parse_assign_impl(mut p, allow_in)?
+        let mut rhs = parse_assign_impl(mut p, allow_in)?
+        if parenthesized {
+            // A parenthesized target names no function. A sequence of one value hides it.
+            if let EIdent(_) = p.exprs[int.widen(lhs)].kind {
+                rhs = add_expr(mut p, ESeq([rhs]), sp)
+            }
+        }
         if op == AEq {
             let is_destr = match p.exprs[int.widen(lhs)].kind {
                 EArray(_) => true,
@@ -1757,9 +1817,6 @@ fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
                 _ => false,
             }
             if is_destr {
-                if parenthesized {
-                    return Error(err_at(p, sp, string.from("parenthesized assignment pattern")))
-                }
                 let pat = expr_to_pat(mut p, lhs)?
                 return Ok(add_expr(mut p, EAssignPat(pat, rhs), sp))
             }
@@ -1775,15 +1832,14 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
     let mut is_async = false
     if cur_kind(p) == KwAsync && !peek_at(p, 1u64).line_before {
         let n1 = peek_at(p, 1u64).kind
-        if n1 == LParen || n1 == Lt || (as_ident(n1) != None && peek_at(p, 2u64).kind == Arrow) {
+        if n1 == LParen || n1 == Lt || (identifier(n1) != None && peek_at(p, 2u64).kind == Arrow) {
             is_async = true
             let _ = advance(mut p)
         }
     }
     // Single unparenthesized parameter: `x => ...`
     if peek_at(p, 1u64).kind == Arrow && !peek_at(p, 1u64).line_before {
-        if let Some(take id) = as_ident(cur_kind(p)) {
-            let _ = advance(mut p)
+        if let Some(take id) = binding_name(mut p)? {
             let _ = advance(mut p) // =>
             let pat = add_pat(mut p, PIdent(take id), sp)
             let mut params: List[ast.Param] = list.new()
@@ -1946,6 +2002,7 @@ fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Dia
     } else {
         parse_unary(mut p)?
     }
+    let mut last: Option[ast.BinOp] = None
     loop {
         // Handle TS `expr as Type` / `expr satisfies Type` at relational/postfix level
         if !cur(p).line_before && (cur_kind(p) == KwAs || cur_kind(p) == KwSatisfies) {
@@ -1968,8 +2025,17 @@ fn parse_bin(mut p: Parser, min_prec: u8, allow_in: bool) -> Result[u32, val.Dia
             return Error(err_at(p, sp, string.from("unparenthesized unary exponent base")))
         }
         let _ = advance(mut p)
+        let logical = op == BOr || op == BAnd
+        if (op == BNullish && (last == Some(BOr) || last == Some(BAnd)))
+            || (logical && last == Some(BNullish)) {
+            return Error(err_here(p, string.from("mixing ?? with || or && needs parentheses")))
+        }
+        last = Some(op)
+        // The right side of `??` stops before `||` and `&&`, which this loop then refuses.
         let next_min = if op == BPow {
             prec
+        } else if op == BNullish {
+            4u8
         } else {
             prec + 1u8
         }
@@ -2062,6 +2128,9 @@ fn parse_lhs(mut p: Parser, allow_call: bool) -> Result[u32, val.Diagnostic] {
     let mut optional = false
     let mut e = if cur_kind(p) == KwNew {
         let _ = advance(mut p)
+        if cur_kind(p) == KwSuper && peek_at(p, 1u64).kind == LParen {
+            return Error(err_here(p, string.from("super() cannot be constructed")))
+        }
         let callee = parse_lhs(mut p, false)?
         // TS explicit type arguments `new C<T>(...)` are erased.
         if cur_kind(p) == Lt {
@@ -2275,7 +2344,11 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             Ok(add_expr(mut p, EThis, sp))
         },
         KwSuper => {
-            let _ = advance(mut p);
+            let _ = advance(mut p)
+            let next = cur_kind(p)
+            if next != LParen && !(p.super_property && (next == Dot || next == LBracket)) {
+                return Error(err_at(p, sp, string.from("super is not valid here")))
+            }
             Ok(add_expr(mut p, ESuper, sp))
         },
         Num(s) => {
@@ -2326,6 +2399,14 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let _ = advance(mut p)
             let e = parse_expr(mut p)?
             let _ = expect(mut p, RParen, string.from("expected ')'"))?
+            let covers = match p.exprs[int.widen(e)].kind {
+                EArray(_) | EObject(_) | EAssign(_, _, _) | EAssignPat(_, _) => true,
+                _ => false,
+            }
+            if covers {
+                val.compile_charge(mut p.meter, 1, bytes[u32] + bytes[bool])
+                map.insert(mut p.grouped, e, true)
+            }
             Ok(e)
         },
         LBracket => parse_array_lit(mut p),
@@ -2343,7 +2424,7 @@ fn parse_primary(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let cidx = parse_class(mut p, false)?
             Ok(add_expr(mut p, EClass(cidx), sp))
         },
-        other => match as_ident(other) {
+        other => match identifier(other) {
             Some(take s) => {
                 let _ = advance(mut p);
                 Ok(add_expr(mut p, EIdent(take s), sp))
@@ -2378,6 +2459,8 @@ fn parse_array_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
 fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let sp = advance(mut p).span
     let mut props: List[ast.ObjProp] = list.new()
+    let mut needs_pattern: Option[val.Span] = None
+    let mut sets_prototype = false
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         let psp = cur_span(p)
         if eat(mut p, DotDotDot) {
@@ -2420,18 +2503,25 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
         if eat(mut p, Star) {
             is_gen = true
         }
-        let can_refer = shorthand(cur_kind(p))
+        let referred = identifier(cur_kind(p))
         let key = parse_prop_key(mut p)?
+        if let KPriv(_) = key {
+            return Error(err_at(p, psp, string.from("private name in an object literal")))
+        }
         let _ = skip_ts_type_params(mut p)
         if cur_kind(p) == LParen {
             let outer = p.await_expr
+            let outer_super = p.super_property
             p.await_expr = is_async
+            p.super_property = true
             let params = parse_params(mut p, false)?
             if eat(mut p, Colon) {
                 skip_ts_type(mut p)?
             }
+            check_accessor(p, pkind, params, psp)?
             let body = parse_block_stmts(mut p)?
             p.await_expr = outer
+            p.super_property = outer_super
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -2451,17 +2541,30 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 pkind
             }
             list.push(mut props, PField(mk, take key, fe))
+        } else if is_async || is_gen || pkind != PInit {
+            return Error(err_here(p, string.from("expected '(' after method name")))
         } else if eat(mut p, Colon) {
+            let prototype = match key {
+                KIdent(name) => name == "__proto__",
+                KStr(name) => name == b"__proto__",
+                _ => false,
+            }
+            if prototype && sets_prototype && needs_pattern == None {
+                needs_pattern = Some(psp)
+            }
+            sets_prototype = sets_prototype || prototype
             let val_e = parse_assign(mut p)?
             list.push(mut props, PField(PInit, take key, val_e))
         } else {
             // Shorthand `{ x }` or `{ x = 1 }` (for assignment destructuring)
-            let id_name: String = match key {
-                KIdent(s) if can_refer => clone(s),
-                _ => return Error(err_at(p, psp, string.from("expected ':' in object literal"))),
+            let Some(take id_name) = take referred else {
+                return Error(err_at(p, psp, string.from("expected ':' in object literal")))
             }
             let id_e = add_expr(mut p, EIdent(take id_name), psp)
             let val_e = if eat(mut p, Eq) {
+                if needs_pattern == None {
+                    needs_pattern = Some(psp)
+                }
                 let rhs = parse_assign(mut p)?
                 add_expr(mut p, EAssign(AEq, id_e, rhs), psp)
             } else {
@@ -2474,5 +2577,10 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
         }
     }
     let _ = expect(mut p, RBrace, string.from("expected '}'"))?
-    Ok(add_expr(mut p, EObject(take props), sp))
+    let id = add_expr(mut p, EObject(take props), sp)
+    if let Some(span) = needs_pattern {
+        val.compile_charge(mut p.meter, 1, bytes[u32] + bytes[val.Span])
+        map.insert(mut p.pattern_only, id, span)
+    }
+    Ok(id)
 }

@@ -21,7 +21,7 @@ fn finish_native_string(take raw: Bytes, mut reserved: u64) -> CallbackNext {
 fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[CallbackNext, u64] {
     let size = list.len(work.raw)
     if size <= 48 {
-        let raw = replace(mut work.raw, list.new())
+        let raw = str_js.join_halves(work.raw)
         vm.h.heap_bytes -= size
         return match heap.alloc_str_bytes(mut vm.h, take raw) {
             Ok(id) => Ok(Complete(val.box_str(id))),
@@ -47,6 +47,19 @@ fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[Callback
     // Do not split a WTF-8 code point across chunks.
     while end < size && end < first + 63 && (work.raw[end] & 0xc0u8) == 0x80u8 {
         end += 1
+    }
+    if str_js.split_pair(work.raw, first, end) {
+        admit_bulk(mut vm, size)?
+        let raw = str_js.join_halves(work.raw)
+        vm.h.heap_bytes -= size - list.len(raw)
+        work = StringFinishWork(
+            raw: take raw,
+            at: 0,
+            ascii: true,
+            units: 0,
+            hash: std.check.start(),
+        )
+        return Ok(Continue)
     }
     let (ascii, units) = str_js.measure_wtf8(list.slice(work.raw, first, end))
     work.ascii = work.ascii && ascii

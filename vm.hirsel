@@ -2455,7 +2455,7 @@ fn exec_op(
             if parent == val.NULL {
                 vm.regs[base + a] = val.NULL
             } else {
-                if !is_callable(parent) {
+                if !is_callable(parent) || !native_constructs(vm, parent) {
                     return Err_type(mut vm, "class parent is not a constructor")
                 }
                 let key = vm.key_prototype
@@ -2784,6 +2784,9 @@ fn exec_op(
         92u32 => {
             let raw = vm.regs[base + bc.dec_b(ins)]
             let parent = vm.regs[base + bc.dec_c(ins)]
+            if native_is(vm, parent, B_SYM_CTOR) || native_is(vm, parent, B_BIGINT_CTOR) {
+                return Err_type(mut vm, "value is not a constructor")
+            }
             let binding = vm.frames[fidx].this_val
             let id: u64 = int.widen(val.unbox_handle(binding))
             if !this_binding(vm, binding) || vm.h.objs[id].aux_i64 != 0 {
@@ -2826,7 +2829,7 @@ fn exec_op(
                 return Ok(None)
             }
             let name = str_js.to_utf8_string(vm.h.strs, key)
-            let sym = match heap.alloc_symbol(mut vm.h, take name) {
+            let sym = match heap.alloc_symbol(mut vm.h, Some(take name)) {
                 Ok(id) => id,
                 Error(take e) => return Err_range(mut vm, take e),
             }
@@ -3011,7 +3014,7 @@ fn exec_op(
         },
         102u32 => {
             let v = vm.regs[base + bc.dec_b(ins)]
-            vm.regs[base + a] = if val.is_kind(v, val.KIND_BIGINT) {
+            let unit = if val.is_kind(v, val.KIND_BIGINT) {
                 match heap.alloc_bigint(mut vm.h, bigint_js.from_i64(1)) {
                     Ok(id) => val.box_obj(val.KIND_BIGINT, id),
                     Error(take e) => return Err_range(mut vm, take e),
@@ -3019,6 +3022,7 @@ fn exec_op(
             } else {
                 val.box_i32(1)
             }
+            vm.regs[base + a] = unit
             Ok(None)
         },
         100u32 => Err_ref(mut vm, "cannot delete a super property"),
@@ -3513,6 +3517,25 @@ fn exec_op(
             vm.regs[base + a] = val.box_obj(val.KIND_ARR, aid)
             Ok(None)
         },
+        106u32 => {
+            let state = base + bc.dec_b(ins)
+            let keys: u64 = int.widen(val.unbox_handle(vm.regs[state]))
+            let target = vm.regs[state + 1]
+            let mut at: u64 = int.narrow(val.widen_i64(val.unbox_i32(vm.regs[state + 2])))
+            let count = list.len(vm.h.arrs[keys].elems)
+            let mut key = val.UNDEFINED
+            while at < count && key == val.UNDEFINED {
+                let next = vm.h.arrs[keys].elems[at]
+                at += 1
+                if for_in_visits(vm, target, heap.key_from_str(val.unbox_str(next))) {
+                    key = next
+                }
+            }
+            vm.regs[state + 2] = val.box_i32(int.narrow(at))
+            vm.regs[base + a] = key
+            vm.regs[base + a + 1] = val.box_bool(key == val.UNDEFINED)
+            Ok(None)
+        },
         71u32 => {
             let src = vm.regs[base + bc.dec_b(ins)]
             let excl = vm.regs[base + bc.dec_c(ins)]
@@ -3604,7 +3627,8 @@ fn dispatch_call(
             if bid == B_OBJ_HAS_OWN && nullish(arg_or(args, 0)) {
                 return Err_type(mut vm, "Object.hasOwn requires an object")
             }
-            if is_new && (bid == B_BIGINT_CTOR || bid == B_SYM_CTOR || bid == B_OBJ_ASSIGN) {
+            if is_new
+                && (bid == B_SYM_CTOR || bid == B_BIGINT_CTOR || !native_constructs(vm, fn_v)) {
                 return Err_type(mut vm, "value is not a constructor")
             }
             if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))
@@ -3653,9 +3677,6 @@ fn dispatch_call(
                 return queue_callback_op(mut vm, take op, ret_reg)
             }
             if bid >= B_COMB_ALL_OK && bid <= B_COMB_ANY_ERR {
-                if is_new {
-                    return Err_type(mut vm, "promise element functions are not constructors")
-                }
                 return queue_callback_op(
                     mut vm,
                     ResolveElement(bid, target, arg_or(args, 0)),
@@ -4547,13 +4568,14 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     let id: u64 = int.widen(val.unbox_handle(fn_v))
     let mut name = string.from(prefix)
     if heap.key_is_sym(key) {
-        let desc = view vm.h.symbols[int.widen(heap.key_sym_id(key))].desc
-        if heap.private_key(key) {
-            string.push(mut name, desc)
-        } else if string.byte_len(desc) != 0 {
-            string.push(mut name, "[")
-            string.push(mut name, desc)
-            string.push(mut name, "]")
+        if let Some(desc) = vm.h.symbols[int.widen(heap.key_sym_id(key))].desc {
+            if heap.private_key(key) {
+                string.push(mut name, desc)
+            } else {
+                string.push(mut name, "[")
+                string.push(mut name, desc)
+                string.push(mut name, "]")
+            }
         }
     } else {
         string.push(mut name, str_js.to_utf8_string(vm.h.strs, key))

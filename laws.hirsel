@@ -118,6 +118,15 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
     if r1 != r2 {
         fail("Math.random not deterministic")
     }
+    // Exact binary fractions, and digits past 2^53 that no double distinguishes are zero.
+    assert_js(
+        "return [(0.5).toString(2), (-255.5).toString(16), (2 ** -30).toString(32), (1 / 3).toString(3), (2 ** 60).toString(2) === '1' + '0'.repeat(60), (2 ** 64).toString(16)]",
+        "[\"0.1\",\"-ff.8\",\"0.000001\",\"0.1\",true,\"10000000000000000\"]",
+    )
+    assert_js(
+        "const back = (t, r) => { const [w, f = ''] = t.split('.'); let v = 0; for (let i = f.length - 1; i >= 0; i--) v = (v + parseInt(f[i], r)) / r; return parseInt(w, r) + v; }; const bad = []; for (const x of [0.1, 0.7, 1.1, 123.456, 1e-7, 3.14159]) for (const r of [2, 4, 8, 16, 32]) if (back(x.toString(r), r) !== x) bad.push([x, r]); return bad",
+        "[]",
+    )
     Ok(())
 }
 
@@ -154,6 +163,11 @@ fn law_strings_utf16_templates() -> Result[(), ()] {
     assert_js(
         string.from("return [String.fromCharCode(65, 66), String.fromCodePoint(128512).length]"),
         string.from("[\"AB\",2]"),
+    )
+    // ECMA-262 6.1.4: two halves that meet are one code point, whichever operation joins them.
+    assert_js(
+        "const h = '\\ud83d', l = '\\ude00', w = '\\u{1f600}'; const long = 'a'.repeat(59); return [h + l === w, `${h}${l}` === w, [h, l].join('') === w, (l + h).repeat(40) === l + w.repeat(39) + h, 'ab'.replace('a', h).replace('b', l) === w, l.padStart(2, h) === w, [long, h, l, long].join('') === long + w + long, { [h + l]: 1 }[w], [...(h + l)].length, (l + h).length, encodeURI(h + l)]",
+        "[true,true,true,true,true,true,true,1,1,2,\"%F0%9F%98%80\"]",
     )
     Ok(())
 }
@@ -287,6 +301,10 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
         "class L extends Array { static kind = 'l'; } class E extends Error { constructor(m) { super(m); this.k = 1; } } E.prototype.late = 9; const e = new E('m'); return [L.kind, L.isArray([]), e.message, e.k, e.late, e instanceof E, e instanceof Error]",
         "[\"l\",true,\"m\",1,9,true,true]",
     )
+    assert_js(
+        "const r = []; for (const F of [Math.abs, [].map, JSON.parse, encodeURI, parseInt.bind(null), Symbol, BigInt]) { try { new F('1'); r.push('new'); } catch (e) { r.push(e.name); } } for (const F of [Math.abs, Symbol, BigInt]) { try { class A extends F {} r.push('class'); new A('1'); } catch (e) { r.push(e.name); } } return r",
+        "[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"class\",\"TypeError\",\"class\",\"TypeError\"]",
+    )
     Ok(())
 }
 
@@ -372,6 +390,18 @@ fn law_control_flow_exceptions_generators_async() -> Result[(), ()] {
         ),
         string.from("\"RangeError:bad\""),
     )
+    assert_js(
+        "const r = []; for (const x of [1, 2, 3]) { a: { if (x === 2) break; r.push(x); } } b: c: for (const x of [4, 5]) { d: { r.push(x); continue b; } } e: f: { break e; } g: switch (1) { case 1: h: { r.push(6); break; } case 2: r.push(7); } return r",
+        "[1,4,5,6]",
+    )
+    for source in [
+        "a: { break; }",
+        "a: { continue a; }",
+        "a: b: a: ;",
+        "while (1) { a: { continue a; } }",
+    ] {
+        assert_js_fails(source, "SyntaxError")
+    }
     Ok(())
 }
 
@@ -2500,6 +2530,9 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (117u32, string.from("Object(Symbol()).valueOf()")))
     list.push(mut table, (118u32, string.from("Symbol().toString()")))
     list.push(mut table, (119u32, string.from("Object(Symbol())[Symbol.toPrimitive]()")))
+    list.push(mut table, (320u32, string.from("Symbol('a').description")))
+    list.push(mut table, (321u32, string.from("encodeURI('a b')")))
+    list.push(mut table, (322u32, string.from("decodeURI('a%20b')")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -2858,6 +2891,11 @@ fn law_own_key_reflection() -> Result[(), ()] {
     )
     assert_js_fails("Object.getOwnPropertyNames(null)", "TypeError")
     assert_js_fails("Object.getOwnPropertyDescriptors(undefined)", "TypeError")
+    // ECMA-262 14.7.5.9: for-in skips a key deleted before its turn, on any object of the chain.
+    assert_js(
+        "const seen = (o, act) => { const r = []; for (const k in o) { r.push(k); act(o, k); } return r.join(); }; const p = { x: 1, y: 2 }, c = Object.create(p); c.a = 1; class A { static s = 1; } class B extends A { static t = 1; } let deep = {}; for (let i = 0; i < 40; i++) { deep = Object.create(deep); deep['k' + i] = i; } let hops = 0; for (const k in deep) hops++; return [seen({ a: 1, b: 2, c: 3 }, (o) => delete o.b), seen({ a: 1, b: 2 }, (o, k) => { if (k === 'a') { delete o.b; o.b = 3; o.z = 1; } }), seen(c, () => delete p.y), seen(Object.assign(Object.create({ b: 5 }), { a: 1, b: 2 }), (o) => delete o.b), seen([1, 2, 3, 4], (o) => { o.length = 2; }), seen(B, () => delete A.s), seen(new Uint8Array(2), () => 0), hops]",
+        "[\"a,c\",\"a,b\",\"a,x\",\"a,b\",\"0,1\",\"t\",\"0,1\",40]",
+    )
     Ok(())
 }
 

@@ -357,10 +357,52 @@ pkg fn concat(mut a: StrArena, x: u32, y: u32) -> u32 {
     }
     let bx: Bytes = clone(a.entries[int.widen(x)].raw)
     let by: Bytes = clone(a.entries[int.widen(y)].raw)
-    let mut out: Bytes = list.with_capacity(list.len(bx) + list.len(by))
+    let size = list.len(bx)
+    let mut out: Bytes = list.with_capacity(size + list.len(by))
     list.append(mut out, bx)
     list.append(mut out, by)
+    if size >= 3 && pair_at(out, size - 3) {
+        out = join_halves(out)
+    }
     alloc_bytes(mut a, take out)
+}
+
+/// Whether two three-byte surrogate halves at `at` make one code point.
+fn pair_at(raw: Bytes, at: u64) -> bool {
+    at + 6 <= list.len(raw)
+        && raw[at] == 0xedu8
+        && (raw[at + 1] & 0xf0u8) == 0xa0u8
+        && raw[at + 3] == 0xedu8
+        && raw[at + 4] >= 0xb0u8
+}
+
+/// Whether `first .. end`, which starts at a code point, holds the first half of a split pair.
+pkg fn split_pair(raw: Bytes, first: u64, end: u64) -> bool {
+    for at in first .. end {
+        if pair_at(raw, at) {
+            return true
+        }
+    }
+    false
+}
+
+/// Rewrites each pair of surrogate halves as its four-byte code point.
+pkg fn join_halves(raw: Bytes) -> Bytes {
+    let count = list.len(raw)
+    let mut out: Bytes = list.with_capacity(count)
+    let mut i = 0u64
+    while i < count {
+        if pair_at(raw, i) {
+            let high: u32 = int.widen(raw[i + 1] & 15u8) * 64 + int.widen(raw[i + 2] & 63u8)
+            let low: u32 = int.widen(raw[i + 4] & 15u8) * 64 + int.widen(raw[i + 5] & 63u8)
+            push_codepoint_wtf8(mut out, 0x10000u32 + high * 1024 + low)
+            i += 6
+        } else {
+            list.push(mut out, raw[i])
+            i += 1
+        }
+    }
+    take out
 }
 
 pkg fn cmp(a: StrArena, x: u32, y: u32) -> i32 {

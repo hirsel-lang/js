@@ -249,7 +249,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_constructor(mut vm, "Array", val.box_obj(val.KIND_ARR, array_proto), take s)?
 
-    vm.h.proto_string = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_string = object
     let string_proto: u64 = int.widen(vm.h.proto_string)
     vm.h.objs[string_proto].sub_kind = heap.SUB_STRING_PROTO
     vm.h.objs[string_proto].boxed = empty
@@ -298,7 +299,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "String", vm.h.proto_string, take p, take s)?
 
-    vm.h.proto_number = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_number = object
     let number_proto: u64 = int.widen(vm.h.proto_number)
     vm.h.objs[number_proto].sub_kind = heap.SUB_NUMBER
     vm.h.objs[number_proto].boxed = val.box_i32(0i32)
@@ -346,7 +348,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     }
     install_class(mut vm, "Number", vm.h.proto_number, take p, take s)?
 
-    vm.h.proto_boolean = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_boolean = object
     let boolean_proto: u64 = int.widen(vm.h.proto_boolean)
     vm.h.objs[boolean_proto].sub_kind = heap.SUB_BOOLEAN
     vm.h.objs[boolean_proto].boxed = val.FALSE
@@ -354,7 +357,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(mut vm, mut p, [("valueOf", B_BOOLEAN_VALUE), ("toString", B_BOOLEAN_TEXT)])?
     install_class(mut vm, "Boolean", vm.h.proto_boolean, take p, heap.object_members())?
 
-    vm.h.proto_bigint = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_bigint = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -367,9 +371,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "BigInt", vm.h.proto_bigint, take p, heap.object_members())?
 
-    vm.h.proto_symbol = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_symbol = object
     let mut p = heap.object_members()
     method_members(mut vm, mut p, [("toString", B_SYMBOL_TEXT), ("valueOf", B_SYMBOL_VALUE)])?
+    getter_member(mut vm, mut p, "description", B_SYMBOL_DESCRIPTION)?
     let primitive = mk_native(mut vm, B_SYMBOL_PRIMITIVE, "[Symbol.toPrimitive]")?
     member(mut vm, mut p, to_primitive, primitive, false, true)?
     let mut s = heap.object_members()
@@ -386,7 +392,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     }
     install_class(mut vm, "Symbol", vm.h.proto_symbol, take p, take s)?
 
-    vm.h.proto_map = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_map = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -410,7 +417,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(mut vm, mut s, [("groupBy", B_MAP_GROUP_BY)])?
     install_class(mut vm, "Map", vm.h.proto_map, take p, take s)?
 
-    vm.h.proto_set = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_set = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -435,7 +443,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     getter_member(mut vm, mut p, "size", B_SET_SIZE)?
     install_class(mut vm, "Set", vm.h.proto_set, take p, heap.object_members())?
 
-    vm.h.proto_promise = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_promise = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -459,7 +468,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     install_class(mut vm, "Promise", vm.h.proto_promise, take p, take s)?
     vm.promise_ctor = builtin_constructor(vm, "Promise")?
 
-    vm.h.proto_regex = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_regex = object
     let mut p = heap.object_members()
     let mut bid = B_RE_GLOBAL
     for name in [
@@ -478,7 +488,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(mut vm, mut p, [("test", B_RE_TEST), ("exec", B_RE_EXEC)])?
     install_class(mut vm, "RegExp", vm.h.proto_regex, take p, heap.object_members())?
 
-    vm.h.proto_date = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_date = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -499,7 +510,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(mut vm, mut s, [("now", B_DATE_NOW), ("parse", B_DATE_PARSE)])?
     install_class(mut vm, "Date", vm.h.proto_date, take p, take s)?
 
-    vm.h.proto_url_params = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_url_params = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -517,7 +529,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "URLSearchParams", vm.h.proto_url_params, take p, heap.object_members())?
 
-    vm.h.proto_bytes = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_bytes = object
     let mut p = heap.object_members()
     method_members(mut vm, mut p, [("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)])?
     getter_member(mut vm, mut p, "length", B_U8_LENGTH)?
@@ -526,7 +539,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(mut vm, mut s, [("from", B_U8_FROM)])?
     install_class(mut vm, "Uint8Array", vm.h.proto_bytes, take p, take s)?
 
-    vm.h.proto_generator = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_generator = object
     let mut p = heap.object_members()
     method_members(
         mut vm,
@@ -535,7 +549,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     heap.object_members_finish(mut vm.h, vm.h.proto_generator, take p)
 
-    vm.h.proto_iterator = heap.alloc_obj(mut vm.h, proto_object)?
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_iterator = object
     let mut p = heap.object_members()
     method_members(mut vm, mut p, [("next", B_ITER_NEXT)])?
     let identity = mk_native(mut vm, B_ITER_SELF, "[Symbol.iterator]")?
@@ -609,6 +624,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
     if bid == B_FN_PROTO
         || bid == B_SYMBOL_VALUE
         || bid == B_SYMBOL_TEXT
+        || bid == B_SYMBOL_DESCRIPTION
         || bid == B_BIGINT_VALUE
         || bid == B_OBJ_PROTO_TO_STR
         || bid == B_ERROR_TEXT

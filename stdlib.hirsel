@@ -535,8 +535,8 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("structuredClone"), B_STRUCTURED_CLONE)?
     def_global_native(mut vm, string.from("encodeURIComponent"), B_ENCODE_URI_COMP)?
     def_global_native(mut vm, string.from("decodeURIComponent"), B_DECODE_URI_COMP)?
-    def_global_native(mut vm, string.from("encodeURI"), B_ENCODE_URI_COMP)?
-    def_global_native(mut vm, string.from("decodeURI"), B_DECODE_URI_COMP)?
+    def_global_native(mut vm, string.from("encodeURI"), B_ENCODE_URI)?
+    def_global_native(mut vm, string.from("decodeURI"), B_DECODE_URI)?
     // Constructors; their statics are intrinsics (intrinsics.hirsel)
     def_global_native(mut vm, string.from("Object"), B_OBJ_CTOR)?
     def_global_native(mut vm, string.from("Array"), B_ARR_CTOR)?
@@ -880,21 +880,19 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
             i += 1u64
         }
     }
+    if val.is_kind(target, val.KIND_BYTES) {
+        let n = list.len(vm.h.bytes_list[int.widen(val.unbox_handle(target))].data)
+        admit_bulk(mut vm, n)?
+        for i in 0 .. n {
+            list.push(mut out, index_key(mut vm, i)?)
+        }
+    }
     let start = chain_start(vm, target)
     if start != heap.NO_HANDLE {
-        let mut walked: u64 = 0
-        let mut chain = start
-        let mut links: u32 = 0u32
-        while chain != heap.NO_HANDLE && links < 32u32 {
-            walked += 1 + list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(chain)].shape)].props)
-            chain = vm.h.objs[int.widen(chain)].proto
-            links += 1u32
-        }
-        admit_bulk(mut vm, walked)?
         let mut cur = start
-        let mut hops: u32 = 0u32
-        while cur != heap.NO_HANDLE && hops < 32u32 {
+        while cur != heap.NO_HANDLE {
             let sh = vm.h.objs[int.widen(cur)].shape
+            admit_bulk(mut vm, 1 + list.len(vm.h.shapes[int.widen(sh)].props))?
             let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
             for pr in props {
                 if heap.key_is_sym(pr.key) || map.contains(seen, pr.key) {
@@ -907,7 +905,6 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
                 list.push(mut out, val.box_str(pr.key))
             }
             cur = vm.h.objs[int.widen(cur)].proto
-            hops += 1u32
         }
     }
     Ok(take out)
@@ -1110,9 +1107,6 @@ fn invoke_builtin(
     is_new: bool,
 ) -> Result[u64, u64] {
     if bid == B_FN_PROTO {
-        if is_new {
-            return Err_type(mut vm, "Function.prototype is not a constructor")
-        }
         return Ok(val.UNDEFINED)
     }
     if iterator_factory(bid) || bid == B_ITER_SELF {
@@ -1754,19 +1748,7 @@ fn invoke_builtin(
             if rad == 10u32 || !std.float.is_finite(f) {
                 return alloc_str_val(mut vm, num_to_string(f))
             }
-            let neg = float.lt(f, 0.0)
-            let mag = float.trunc(float.abs(f))
-            let bi = match (float.to_int(mag) : Result[u64, FloatError]) {
-                Ok(u) => bigint_js.from_u64(u),
-                Error(_) => bigint_js.zero()
-            }
-            let s = bigint_js.to_string(bi, rad)
-            let mut out = string.new()
-            if neg {
-                string.push(mut out, "-")
-            }
-            string.push(mut out, s)
-            alloc_str_val(mut vm, take out)
+            alloc_str_val(mut vm, num_to_radix(f, rad))
         }
     }
     if bid == B_NUM_TO_LOCALE_STR {
@@ -1789,6 +1771,17 @@ fn invoke_builtin(
             return to_str_val(mut vm, value)
         }
         return Ok(value)
+    }
+    if bid == B_SYMBOL_DESCRIPTION {
+        let value = unbox_primitive(vm, recv)
+        if !val.is_kind(value, val.KIND_SYMBOL) {
+            return Err_type(mut vm, "Symbol method requires a Symbol")
+        }
+        let desc: Option[String] = clone(vm.h.symbols[int.widen(val.unbox_handle(value))].desc)
+        return match take desc {
+            Some(take text) => alloc_str_val(mut vm, take text),
+            None => Ok(val.UNDEFINED),
+        }
     }
     if bid == B_BIGINT_CTOR {
         return {
@@ -1854,10 +1847,10 @@ fn invoke_builtin(
             if val.is_kind(arg_or(args, 0), val.KIND_SYMBOL) {
                 return Err_type(mut vm, "Cannot convert a Symbol to a string")
             }
-            let desc = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                to_string_native(mut vm, args[0u64])?
+            let desc = if arg_or(args, 0) != val.UNDEFINED {
+                Some(to_string_native(mut vm, args[0u64])?)
             } else {
-                string.new()
+                None
             }
             let sid = match heap.alloc_symbol(mut vm.h, take desc) {
                 Ok(x) => x,
@@ -2115,9 +2108,6 @@ fn invoke_builtin(
         return Ok(val.UNDEFINED)
     }
     if bid == B_FINALLY_VALUE || bid == B_FINALLY_THROW {
-        if is_new {
-            return Err_type(mut vm, "finally continuation is not a constructor")
-        }
         if bid == B_FINALLY_THROW {
             return Error(recv)
         }
@@ -2188,9 +2178,6 @@ fn invoke_builtin(
         }
     }
     if bid >= B_RE_GLOBAL && bid <= B_RE_SOURCE {
-        if is_new {
-            return Err_type(mut vm, "RegExp getter is not a constructor")
-        }
         if recv == val.box_obj(val.KIND_OBJ, vm.h.proto_regex) {
             if bid == B_RE_SOURCE {
                 return alloc_str_val(mut vm, "(?:)")
@@ -2203,9 +2190,6 @@ fn invoke_builtin(
         return regex_property(mut vm, recv, bid)
     }
     if bid >= B_MAP_SIZE && bid <= B_U8_BYTE_LENGTH {
-        if is_new {
-            return Err_type(mut vm, "getter is not a constructor")
-        }
         let Some(size) = builtin_extent(vm, recv, bid) else {
             return Err_type(mut vm, "Incompatible getter receiver")
         }
@@ -2596,23 +2580,28 @@ fn invoke_builtin(
             append_console(mut vm, take lvl, args)
         }
     }
-    if bid == B_ENCODE_URI_COMP {
-        return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let mut out = string.new()
-            std.uri.encode(mut out, string.as_bytes(s), QueryPart)
-            alloc_str_val(mut vm, take out)
-        }
-    }
-    if bid == B_DECODE_URI_COMP {
-        return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let mut out = string.new()
-            let sp = std.http1.Span(start: 0u64, end: string.byte_len(s))
-            match std.uri.decode_text(string.as_bytes(s), sp, mut out) {
-                Ok(()) => alloc_str_val(mut vm, take out),
-                Error(_) => Err_syntax(mut vm, string.from("URIError: URI malformed")),
+    if bid == B_ENCODE_URI_COMP
+        || bid == B_ENCODE_URI
+        || bid == B_DECODE_URI_COMP
+        || bid == B_DECODE_URI {
+        let text = to_str_val(mut vm, arg_or(args, 0u64))?
+        let size = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(text)))
+        admit_bulk(mut vm, size)?
+        let whole = bid == B_ENCODE_URI || bid == B_DECODE_URI
+        let out = {
+            let raw = str_js.raw_bytes(vm.h.strs, val.unbox_str(text))
+            if bid == B_ENCODE_URI_COMP || bid == B_ENCODE_URI {
+                uri_encode(raw, whole)
+            } else {
+                uri_decode(raw, whole)
             }
+        }
+        let Some(take converted) = take out else {
+            return Err_syntax(mut vm, string.from("URIError: URI malformed"))
+        }
+        return match heap.alloc_str_bytes(mut vm.h, take converted) {
+            Ok(id) => Ok(val.box_str(id)),
+            Error(take e) => Err_range(mut vm, take e),
         }
     }
     if bid == B_GEN_RETURN || bid == B_GEN_THROW || bid == B_GEN_NEXT {
@@ -2622,6 +2611,181 @@ fn invoke_builtin(
 }
 
 // ---- Helper implementations ----
+fn uri_reserved(b: u8) -> bool {
+    b == b';'
+        || b == b'/'
+        || b == b'?'
+        || b == b':'
+        || b == b'@'
+        || b == b'&'
+        || b == b'='
+        || b == b'+'
+        || b == b'$'
+        || b == b','
+        || b == b'#'
+}
+
+fn uri_unreserved(b: u8) -> bool {
+    (b >= b'a' && b <= b'z')
+        || (b >= b'A' && b <= b'Z')
+        || (b >= b'0' && b <= b'9')
+        || b == b'-'
+        || b == b'_'
+        || b == b'.'
+        || b == b'!'
+        || b == b'~'
+        || b == b'*'
+        || b == b'\''
+        || b == b'('
+        || b == b')'
+}
+
+// ECMA-262 19.2.6.5. A whole URI keeps its reserved characters. A lone surrogate has no UTF-8
+// form, so it has no escape either.
+fn uri_encode(raw: Bytes, whole: bool) -> Option[Bytes] {
+    let digits = b"0123456789ABCDEF"
+    let count = list.len(raw)
+    let mut out: Bytes = list.with_capacity(count)
+    for i in 0 .. count {
+        let b = raw[i]
+        if b == 0xedu8 && i + 1 < count && raw[i + 1] >= 0xa0u8 {
+            return None
+        }
+        if uri_unreserved(b) || (whole && uri_reserved(b)) {
+            list.push(mut out, b)
+        } else {
+            list.push(mut out, b'%')
+            list.push(mut out, digits[int.widen(b >> 4)])
+            list.push(mut out, digits[int.widen(b & 15u8)])
+        }
+    }
+    Some(take out)
+}
+
+fn uri_byte(raw: Bytes, at: u64) -> Option[u8] {
+    if at + 2 >= list.len(raw) || raw[at] != b'%' {
+        return None
+    }
+    let high = int.ascii_digit(raw[at + 1], 16u32)?
+    let low = int.ascii_digit(raw[at + 2], 16u32)?
+    Some(int.truncate(high * 16 + low))
+}
+
+// ECMA-262 19.2.6.6. In a whole URI the escape of a reserved character stays as written.
+fn uri_decode(raw: Bytes, whole: bool) -> Option[Bytes] {
+    let count = list.len(raw)
+    let mut out: Bytes = list.with_capacity(count)
+    let mut i = 0u64
+    while i < count {
+        if raw[i] != b'%' {
+            list.push(mut out, raw[i])
+            i += 1
+            continue
+        }
+        let first = uri_byte(raw, i)?
+        if first < 0x80u8 {
+            if whole && uri_reserved(first) {
+                list.append(mut out, list.slice(raw, i, i + 3))
+            } else {
+                list.push(mut out, first)
+            }
+            i += 3
+            continue
+        }
+        let size = if first >= 0xc2u8 && first < 0xe0u8 {
+            2u64
+        } else if first >= 0xe0u8 && first < 0xf0u8 {
+            3u64
+        } else if first >= 0xf0u8 && first < 0xf5u8 {
+            4u64
+        } else {
+            return None
+        }
+        let mut sequence: Bytes = list.new()
+        for part in 0 .. size {
+            list.push(mut sequence, uri_byte(raw, i + part * 3)?)
+        }
+        if let Error(_) = std.utf8.validate(sequence) {
+            return None
+        }
+        list.append(mut out, sequence)
+        i += size * 3
+    }
+    Some(take out)
+}
+
+// The fraction stops at the first digits that no neighbouring double also has.
+fn num_to_radix(value: f64, radix: u32) -> String {
+    let digits = b"0123456789abcdefghijklmnopqrstuvwxyz"
+    let base: f64 = float.from_int(radix)
+    let size = float.abs(value)
+    let mut whole = float.trunc(size)
+    let mut rest = size - whole
+    let mut error = 0.5 * (float.from_bits64(float.to_bits64(size) + 1) - size)
+    let smallest = float.from_bits64(1u64)
+    if float.lt(error, smallest) {
+        error = smallest
+    }
+    let mut fraction: Bytes = list.new()
+    while float.ge(rest, error) {
+        rest *= base
+        error *= base
+        let digit = float.trunc(rest)
+        rest -= digit
+        list.push(mut fraction, result.unwrap(float.to_int(digit)))
+        if (
+            float.gt(rest, 0.5)
+                || (float.eq(rest, 0.5) && fraction[list.len(fraction) - 1] % 2 == 1)
+        )
+            && float.gt(rest + error, 1.0) {
+            let mut carry = true
+            while carry {
+                let Some(last) = list.pop(mut fraction) else {
+                    whole += 1.0
+                    break
+                }
+                if int.widen(last) + 1u32 < radix {
+                    list.push(mut fraction, last + 1)
+                    carry = false
+                }
+            }
+            break
+        }
+    }
+    let mut reversed: Bytes = list.new()
+    // Above 2^53 the digits that a double cannot hold are zeros.
+    while float.ge(whole / base, 9007199254740992.0) {
+        whole /= base
+        list.push(mut reversed, b'0')
+    }
+    whole = float.trunc(whole)
+    loop {
+        let digit = std.float.fmod(whole, base)
+        let at: u64 = result.unwrap(float.to_int(digit))
+        list.push(mut reversed, digits[at])
+        whole = (whole - digit) / base
+        if !float.gt(whole, 0.0) {
+            break
+        }
+    }
+    let mut out: Bytes = list.new()
+    if float.lt(value, 0.0) {
+        list.push(mut out, b'-')
+    }
+    let mut i = list.len(reversed)
+    while i > 0 {
+        i -= 1
+        list.push(mut out, reversed[i])
+    }
+    if list.len(fraction) != 0 {
+        list.push(mut out, b'.')
+        for digit in fraction {
+            list.push(mut out, digits[int.widen(digit)])
+        }
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
 fn format_en_us_number(s: String) -> String {
     let raw = string.as_bytes(s)
     let n = list.len(raw)
@@ -3019,8 +3183,52 @@ const B_OWN_DESCRIPTORS: u32 = 318u32
 
 const B_IS_ENUMERABLE: u32 = 319u32
 
+const B_SYMBOL_DESCRIPTION: u32 = 320u32
+
+const B_ENCODE_URI: u32 = 321u32
+
+const B_DECODE_URI: u32 = 322u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 320u32
+pkg const BUILTIN_END: u32 = 323u32
+
+// Only these builtins construct. Any other native function given to `new` or `extends` is refused.
+/// `Symbol` and `BigInt` may be class parents, though `new` refuses them.
+fn builtin_constructs(bid: u32) -> bool {
+    bid == B_OBJ_CTOR
+        || bid == B_ARR_CTOR
+        || bid == B_STR_CTOR
+        || bid == B_NUM_CTOR
+        || bid == B_BOOL_CTOR
+        || bid == B_MAP_CTOR
+        || bid == B_SET_CTOR
+        || bid == B_PROM_CTOR
+        || bid == B_RE_CTOR
+        || bid == B_DATE_CTOR
+        || bid == B_URL_CTOR
+        || bid == B_URLP_CTOR
+        || bid == B_U8_CTOR
+        || bid == B_TEXT_ENC_CTOR
+        || bid == B_TEXT_DEC_CTOR
+        || bid == B_SYM_CTOR
+        || bid == B_BIGINT_CTOR
+        || (bid >= B_ERR_CTOR && bid <= B_REF_ERR_CTOR)
+}
+
+/// False when `callee` is a builtin, or bound to one, that is no constructor.
+fn native_constructs(vm: Vm, callee: u64) -> bool {
+    let mut target = callee
+    while val.is_kind(target, val.KIND_BOUND) {
+        target = vm.h.bounds[int.widen(val.unbox_handle(target))].target
+    }
+    if !val.is_kind(target, val.KIND_NATIVE) {
+        return true
+    }
+    match vm.h.natives[int.widen(val.unbox_handle(target))].id {
+        NBuiltin(bid) => builtin_constructs(bid),
+        _ => true,
+    }
+}
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

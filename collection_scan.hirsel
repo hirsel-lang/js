@@ -64,7 +64,7 @@ fn iteration_method(mut vm: Vm, bid: u32, recv: u64) -> Result[u64, u64] {
 }
 
 fn new_cursor(mut vm: Vm, source: u64, kind: u8) -> Result[u64, u64] {
-    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_iterator) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }

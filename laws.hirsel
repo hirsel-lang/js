@@ -235,9 +235,12 @@ fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
 fn law_classes_typescript_accessors() -> Result[(), ()] {
     // Classes, extends, super, static, #private, getters/setters, instanceof
     let cls_src = string.from(
-        "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind === undefined, Animal.kind, d instanceof Dog, d instanceof Animal];",
+        "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind, Animal.kind, d instanceof Dog, d instanceof Animal];",
     )
-    assert_js(take cls_src, string.from("[\"Rex:100!Lab\",\"REX\",true,\"mammal\",true,true]"))
+    assert_js(
+        take cls_src,
+        string.from("[\"Rex:100!Lab\",\"REX\",\"mammal\",\"mammal\",true,true]"),
+    )
     // TypeScript: interface, type, generics, enum, as, satisfies, non-null assertion
     let ts_src = string.from(
         "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];",
@@ -270,6 +273,19 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
             "const o = { _v: 2, get v() { return this._v * 10; }, set v(x) { this._v = x + 1; } }; const a = o.v; o.v = 4; return [a, o.v]",
         ),
         string.from("[20,50]"),
+    )
+    // ECMA-262 15.7.14: a derived constructor's [[Prototype]] is its superclass.
+    assert_js(
+        "class A { static n = 1; static make() { return new this(); } static get who() { return this.tag; } static set who(v) { this.tag = v; } } class B extends A {} B.who = 'b'; const seen = [B.n, B.make() instanceof B, B.who, A.who === undefined, Object.hasOwn(B, 'n'), Object.hasOwn(B, 'who')]; B.n = 2; A.late = 5; return seen.concat(A.n, B.n, B.late)",
+        "[1,true,\"b\",true,false,false,1,2,5]",
+    )
+    assert_js(
+        "class A { static f() { return 'a' + this.t; } } class B extends A { static t = 1; static f() { return super.f() + 'b'; } } const b = new B(); return [B.f(), '__super__' in B, Object.hasOwn(B, '__super__'), '__super__' in b, B.__super__ === undefined]",
+        "[\"a1b\",false,false,false,true]",
+    )
+    assert_js(
+        "class L extends Array { static kind = 'l'; } class E extends Error { constructor(m) { super(m); this.k = 1; } } E.prototype.late = 9; const e = new E('m'); return [L.kind, L.isArray([]), e.message, e.k, e.late, e instanceof E, e instanceof Error]",
+        "[\"l\",true,\"m\",1,9,true,true]",
     )
     Ok(())
 }
@@ -710,6 +726,12 @@ fn law_depth_and_gc() -> Result[(), ()] {
         },
         Ok(_) => fail("excessively nested input compiled"),
     }
+    // What a program stores on a built-in is reachable from it alone, and survives collections
+    // forced by allocating several times the cell's memory.
+    assert_js(
+        "const f = (() => 0).bind(null); const at = () => [Object, Array, String, Number, Boolean, Map, Set, Promise, Symbol, Error, TypeError, Date, RegExp].flatMap(c => [c, c.prototype]).concat([Math, JSON, Math.abs, [].map, 'a'.at, new Map().get, (function* () {})().next, (() => 0).call, 1n.toString, f]); at().forEach((o, i) => { o.keep = { v: [i] }; }); delete Math.max; Array.prototype.fill = null; let last; for (let i = 0; i < 100000; i++) last = { a: [i] }; return [at().every((o, i) => o.keep.v[0] === i && Object.hasOwn(o, 'keep')), at().length, last.a[0], Math.min(2, 1), [3, 1].sort()]",
+        "[true,36,99999,1,[1,3]]",
+    )
     Ok(())
 }
 
@@ -2073,6 +2095,42 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (311u32, string.from("/x/gim.flags")))
     list.push(
         mut table,
+        (
+            312u32,
+            string.from(
+                "Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call(new Map())",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            313u32,
+            string.from(
+                "Object.getOwnPropertyDescriptor(Set.prototype, 'size').get.call(new Set())",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            314u32,
+            string.from(
+                "Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'length').get.call(new Uint8Array(2))",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            315u32,
+            string.from(
+                "Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'byteLength').get.call(new Uint8Array(2))",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
         (216u32, string.from("let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; /x+/.test(s)")),
     )
     list.push(
@@ -2621,6 +2679,32 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     if null_value.value_json != Some(clone(b"null")) {
         fail("successful null became an error")
     }
+    // One cell's changes to the built-ins end with it: neither a later cell nor
+    // one already started in the same process sees them.
+    let mut earlier = start_cell(
+        "const g = []; for (const o of [Object, Array, String, Number, Map, Set, Promise, Symbol, Error, Math, JSON]) g.push('mark' in o || (o.prototype !== undefined && 'mark' in o.prototype)); return [g.includes(true), g.length, Object.keys({ a: 1 }), Array.isArray([]), JSON.stringify([1]), Math.abs(-2), Math.max(1, 2), [...[1, 2].map(x => x + 1)], 'ab'.at(1), 'mark' in [].map, await Promise.resolve(3).then(x => x + 1), ({ a: 1 }).hasOwnProperty('a'), new Error('m').name, new Set([1, 1]).size]",
+        list.new(),
+        cell_limits(),
+    )
+    assert_js(
+        "for (const o of [Object, Array, String, Number, Map, Set, Promise, Symbol, Error, Math, JSON]) { o.mark = 1; if (o.prototype) o.prototype.mark = 1; } Object.keys = Array.isArray = JSON.stringify = Math.abs = () => 'bad'; Array.prototype.push = Array.prototype.map = Array.prototype[Symbol.iterator] = String.prototype.at = Promise.prototype.then = () => 'bad'; [].map.mark = 1; delete Math.max; delete Object.prototype.hasOwnProperty; Error.prototype.name = 'bad'; Set = 5; return Math.abs(1)",
+        "\"bad\"",
+    )
+    if finish_cell(mut earlier).value_json
+        != Some(clone(
+            b"[false,11,[\"a\"],true,\"[1]\",2,2,[2,3],\"b\",false,4,true,\"Error\",1]",
+        )) {
+        return fail("an earlier cell saw another cell's changes")
+    }
+    assert_js(
+        "const g = []; for (const o of [Object, Array, String, Number, Map, Set, Promise, Symbol, Error, Math, JSON]) g.push('mark' in o || (o.prototype !== undefined && 'mark' in o.prototype)); return [g.includes(true), g.length, Object.keys({ a: 1 }), Array.isArray([]), JSON.stringify([1]), Math.abs(-2), Math.max(1, 2), [...[1, 2].map(x => x + 1)], 'ab'.at(1), 'mark' in [].map, await Promise.resolve(3).then(x => x + 1), ({ a: 1 }).hasOwnProperty('a'), new Error('m').name, new Set([1, 1]).size]",
+        "[false,11,[\"a\"],true,\"[1]\",2,2,[2,3],\"b\",false,4,true,\"Error\",1]",
+    )
+    // The host's encoder reads the value itself and runs none of the guest's code.
+    assert_js(
+        "let ran = 0; const hit = () => { ran++; return 'bad'; }; const out = { a: [1, 'x', null], n: { t: true } }; Object.prototype.toJSON = Array.prototype.toJSON = String.prototype.toJSON = Number.prototype.toJSON = hit; Object.defineProperty(Object.prototype, 'a2', { get: hit, enumerable: true }); Array.prototype[Symbol.iterator] = Array.prototype.map = Array.prototype.join = Object.keys = Object.entries = JSON.stringify = String.prototype.toString = Object.prototype.toString = Object.prototype.valueOf = hit; Object.defineProperty(Array.prototype, '5', { get: hit }); JSON = Object = Array = undefined; out.count = ran; return out",
+        "{\"a\":[1,\"x\",null],\"n\":{\"t\":true},\"count\":0}",
+    )
     Ok(())
 }
 
@@ -2649,6 +2733,41 @@ fn law_test262_profile() -> Result[(), ()] {
         "const s = '😀z'; return [s.startsWith('\\ude00', 1), s.endsWith('\\ud83d', 1), s.endsWith('😀', { valueOf() { return 2; } }), s.startsWith('z', 4294967296), s.endsWith('', -Infinity)]",
         "[true,true,true,false,true]",
     )
+    // ECMA-262 17 and 20-28: built-ins are ordinary extensible objects, writable
+    // and configurable unless the clause says otherwise.
+    assert_js(
+        "Math.abs = () => 7; Math.extra = 1; const d = delete Math.max; Array.prototype.at = function () { return this.length; }; Array.isArray = () => 'mine'; Map.tag = 2; const f = Array.prototype.map; f.note = 3; return [Math.abs(-1), Math.extra, d, 'max' in Math, typeof Math.max, [4, 5].at(0), Array.isArray([]), Map.tag, [].map.note]",
+        "[7,1,true,false,\"undefined\",2,\"mine\",2,3]",
+    )
+    assert_js(
+        "function g(a, b) {} const b = g.bind(null, 1); b.x = 4; const had = [b.name, b.length, b.x]; return had.concat(delete b.name, delete b.length, delete b.x, b.name, b.length, 'x' in b)",
+        "[\"bound g\",1,4,true,true,true,\"\",0,false]",
+    )
+    assert_js(
+        "const k = Symbol('k'); Object.prototype.up = 1; Object.prototype[k] = 2; const seen = [5, 'a', true, 1n, Symbol('q'), [], () => 0, new Map(), new Uint8Array(1), /x/, Promise.resolve(), new Date(0), new Error('e'), Math, JSON].map(v => v.up + v[k]); const own = [Object.keys({}).length, Object.create(null).up === undefined]; delete Object.prototype.up; return [seen, own, (5).up === undefined]",
+        "[[3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],[0,true],true]",
+    )
+    assert_js(
+        "Object.prototype.up = 1; const seen = []; for (const k in [9]) seen.push(k); for (const k in { a: 1 }) seen.push(k); return seen",
+        "[\"0\",\"up\",\"a\",\"up\"]",
+    )
+    assert_js(
+        "Object.defineProperty(String.prototype, 'first', { get() { return this[0]; }, set(v) { log.push(v); }, configurable: true }); const log = []; const s = 'xyz'; s.first = 'w'; return [s.first, new String('q').first, log, delete String.prototype.first, s.first === undefined]",
+        "[\"x\",\"q\",[\"w\"],true,true]",
+    )
+    assert_js(
+        "Object.defineProperty(Number.prototype, 'me', { get() { 'use strict'; return typeof this; } }); return (1).me",
+        "\"number\"",
+    )
+    assert_js(
+        "const at = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return [d.writable, d.enumerable, d.configurable].map(Number).join(''); }; return [at(Math, 'PI'), at(Math, 'abs'), at(Number, 'MAX_VALUE'), at(Array, 'prototype'), at(Array, 'length'), at(Array.prototype.map, 'name'), at(Array.prototype, 'map'), at(Array.prototype, 'constructor'), at(Math, Symbol.toStringTag), at(Symbol, 'iterator'), at(Error.prototype, 'message')]",
+        "[\"000\",\"101\",\"000\",\"000\",\"001\",\"001\",\"101\",\"101\",\"001\",\"000\",\"101\"]",
+    )
+    assert_js_fails("Math.PI = 3", "TypeError")
+    assert_js_fails("delete Math.PI", "TypeError")
+    assert_js_fails("Array.prototype = {}", "TypeError")
+    assert_js_fails("Array.prototype.map.name = 'x'", "TypeError")
+    assert_js_fails("Math.abs = null; Math.abs(1)", "TypeError")
     Ok(())
 }
 

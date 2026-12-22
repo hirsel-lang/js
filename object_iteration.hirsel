@@ -26,7 +26,7 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
     } else {
         0u64
     }
-    let owner = descriptor_owner(vm, target)
+    let owner = own_props(vm, target)
     let shape: u64 = if owner != heap.NO_HANDLE {
         int.widen(vm.h.objs[int.widen(owner)].shape)
     } else {
@@ -111,13 +111,12 @@ pkg fn object_step(
     }
     let internal = {
         let name = str_js.raw_bytes(vm.h.strs, initial.key)
-        (list.len(name) > 0 && name[0] == 0)
-            || (val.is_kind(target, val.KIND_CLOSURE) && name == b"__super__")
+        list.len(name) > 0 && name[0] == 0
     }
     if internal {
         return Ok(Continue)
     }
-    let owner: u64 = int.widen(descriptor_owner(vm, target))
+    let owner: u64 = int.widen(own_props(vm, target))
     let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, initial.key) else {
         return Ok(Continue)
     }
@@ -181,12 +180,8 @@ fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64
         }
         let proto = if target == val.NULL {
             heap.NO_HANDLE
-        } else if val.is_kind(target, val.KIND_OBJ)
-            || val.is_kind(target, val.KIND_CLOSURE)
-            || val.is_kind(target, val.KIND_ARR) {
-            member_object(mut vm, target)?
         } else {
-            vm.h.proto_object
+            member_object(mut vm, target)?
         }
         match heap.alloc_obj(mut vm.h, proto) {
             Ok(id) => val.box_obj(val.KIND_OBJ, id),
@@ -212,7 +207,7 @@ fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64
         return Err_type(mut vm, "Property descriptor must be an object")
     }
     let index: u64 = int.widen(val.unbox_handle(source))
-    let owner = descriptor_owner(vm, source)
+    let owner = own_props(vm, source)
     let shape = if owner != heap.NO_HANDLE {
         vm.h.objs[int.widen(owner)].shape
     } else {
@@ -281,28 +276,12 @@ fn descriptor_read(
 }
 
 // Reading a descriptor copies the slots, without invoking the getter.
-fn descriptor_owner(vm: Vm, target: u64) -> u32 {
-    if target == vm.h.function_value {
-        return vm.h.proto_function
-    }
-    let id: u64 = int.widen(val.unbox_handle(target))
-    if val.is_kind(target, val.KIND_OBJ) {
-        return val.unbox_handle(target)
-    }
-    if val.is_kind(target, val.KIND_ARR) {
-        return vm.h.arrs[id].props
-    }
-    if val.is_kind(target, val.KIND_CLOSURE) {
-        return vm.h.closures[id].static_obj
-    }
-    builtin_props(vm, target)
-}
 
 fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
     if !has_own_key(vm, target, key) {
         return Ok(val.UNDEFINED)
     }
-    let oid = descriptor_owner(vm, target)
+    let oid = own_props(vm, target)
     let prop = if oid == heap.NO_HANDLE {
         None
     } else {
@@ -343,14 +322,7 @@ fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
                     && key == vm.key_last_index
                     && vm.h.regexes[int.widen(val.unbox_handle(target))].fixed_index
             )
-            && (
-                !is_callable(target)
-                    || (
-                        key != vm.key_name
-                            && key != vm.key_length
-                            && !(key == vm.key_prototype && val.is_kind(target, val.KIND_NATIVE))
-                    )
-            )
+            && (!is_callable(target) || (key != vm.key_name && key != vm.key_length))
         def_data_prop(mut vm, id, "value", value)?
         def_data_prop(mut vm, id, "writable", val.box_bool(writable && !frozen))?
         (index, !string && !fixed && !(array && key == vm.key_length))
@@ -670,7 +642,7 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
                 let idx: u64 = int.widen(val.unbox_handle(src))
                 w.key = val.unbox_str(index_key(mut vm, pos)?)
                 if pos >= list.len(vm.h.arrs[idx].elems) || vm.h.arrs[idx].elems[pos] == val.HOLE {
-                    let owner = descriptor_owner(vm, src)
+                    let owner = own_props(vm, src)
                     if owner == heap.NO_HANDLE {
                         return Ok(Continue)
                     }
@@ -688,7 +660,7 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
                 if val.is_kind(src, val.KIND_ARR) && option.is_some(key_index(vm, key)) {
                     return Ok(Continue)
                 }
-                let current = vm.h.objs[int.widen(descriptor_owner(vm, src))].shape
+                let current = vm.h.objs[int.widen(own_props(vm, src))].shape
                 let Some(prop) = heap.shape_lookup(vm.h, current, key) else {
                     return Ok(Continue)
                 }

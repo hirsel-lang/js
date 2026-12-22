@@ -312,7 +312,7 @@ fn json_next(mut vm: Vm, mut work: JsonWriteWork) -> Result[CallbackNext, u64] {
         }
         let hidden = {
             let raw = str_js.raw_bytes(vm.h.strs, key)
-            (list.len(raw) != 0 && raw[0] == 0) || raw == b"__super__"
+            list.len(raw) != 0 && raw[0] == 0
         }
         if hidden {
             return Ok(Continue)

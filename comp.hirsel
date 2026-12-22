@@ -2465,8 +2465,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         if let Some(reg) = template {
             let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, reg, sup_proto_r, 0u32), sp)
         }
-        // Store super constructor on `__super__` of constructor for `super(...)` calls
-        emit_set_prop_name(mut c, dst, string.from("__super__"), sup_r, sp)?
+        let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, dst, sup_r, 0u32), sp)
         free_to(mut c, sup_r)
     }
     let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_LINK, dst, proto_r, 0), sp)

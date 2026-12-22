@@ -153,6 +153,7 @@ pkg type JsClosure: send {
     home: u64, // [[HomeObject]] for super property references
     class_proto: u32, // NO_HANDLE or own `.prototype` object handle
     static_obj: u32, // NO_HANDLE or backing object for static fields/methods on classes
+    parent: u64, // the constructor a class extends, else UNDEFINED
     name: String
 }
 
@@ -164,7 +165,7 @@ pkg type NativeId: send =
 
 pkg type JsNative: send {
     deleted: u8,
-    frozen: bool,
+    props: u32,
     alive: bool,
     mark: bool,
     id: NativeId,
@@ -175,7 +176,6 @@ pkg type JsNative: send {
 pkg type JsBound: send {
     deleted: u8,
     props: u32,
-    frozen: bool,
     alive: bool,
     mark: bool,
     target: u64,
@@ -284,7 +284,7 @@ pkg fn private_key(h: JsHeap, key: u32) -> bool {
 }
 
 pkg type JsBytes: send {
-    frozen: bool,
+    props: u32,
     alive: bool,
     mark: bool,
     data: Bytes
@@ -317,7 +317,7 @@ pkg type SavedFrame: send {
 pkg type JsGen: send {
     first_request: u32,
     last_request: u32,
-    frozen: bool,
+    props: u32,
     alive: bool,
     mark: bool,
     charged: u64,
@@ -368,9 +368,8 @@ pkg type JsHeap: send {
     free_bytes: List[u32],
     free_gens: List[u32],
     free_shapes: List[u32],
-    // Natives, strings and symbols below these indices were made while the VM started; they are
-    // never freed.
-    native_floor: u64,
+    // Strings and symbols below these indices were made while the VM started; they are never
+    // freed.
     str_floor: u64,
     symbol_floor: u64,
     // Builtin prototype object handles
@@ -390,6 +389,12 @@ pkg type JsHeap: send {
     template_cache: u32,
     proto_symbol: u32,
     proto_error: u32,
+    proto_url_params: u32,
+    proto_bytes: u32,
+    proto_generator: u32,
+    proto_iterator: u32,
+    // %Array.prototype.values%, which an arguments object takes whatever the guest changes.
+    array_values: u64,
     error_prototypes: Map[String, u32],
     // Logical heap byte accounting
     heap_bytes: u64,
@@ -472,7 +477,6 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         free_bytes: list.new(),
         free_gens: list.new(),
         free_shapes: list.new(),
-        native_floor: 0,
         str_floor: 0,
         symbol_floor: 0,
         proto_object: NO_HANDLE,
@@ -490,6 +494,11 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_bigint: NO_HANDLE,
         template_cache: NO_HANDLE,
         proto_symbol: NO_HANDLE,
+        proto_url_params: NO_HANDLE,
+        proto_bytes: NO_HANDLE,
+        proto_generator: NO_HANDLE,
+        proto_iterator: NO_HANDLE,
+        array_values: val.UNDEFINED,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         heap_bytes: 0u64,
@@ -653,7 +662,7 @@ pkg fn alloc_native(
     }
     let native = JsNative(
         deleted: 0,
-        frozen: false,
+        props: NO_HANDLE,
         alive: true,
         mark: gc_new_mark(h),
         id: take id_kind,
@@ -669,13 +678,15 @@ pkg fn alloc_native(
     Ok(id)
 }
 
-const NATIVE_BYTES: u64 = 48
+const NATIVE_BYTES: u64 = 48 + bytes[u32]
 
-const CLOSURE_BYTES: u64 = 64
+const CLOSURE_BYTES: u64 = 64 + bytes[u64]
 
 const BOUND_BYTES: u64 = 64
 
 const COLLECTION_BYTES: u64 = 72 + bytes[u32]
+
+const TYPED_BYTES: u64 = 32 + bytes[u32]
 
 const REGEX_BYTES: u64 = 256 + bytes[u32] + bytes[u64]
 
@@ -690,10 +701,9 @@ pkg fn promise_value(pid: u32) -> u64 {
     }
 }
 
-/// Every native, string and symbol made so far is permanent: called once the VM has installed
+/// Every string and symbol made so far is permanent: called once the VM has installed
 /// its builtins.
 pkg fn seal(mut h: JsHeap) {
-    h.native_floor = list.len(h.natives)
     h.str_floor = list.len(h.strs.entries)
     h.symbol_floor = list.len(h.symbols)
 }
@@ -710,7 +720,6 @@ pkg fn alloc_bound(
     let entry = JsBound(
         deleted: 0,
         props: NO_HANDLE,
-        frozen: false,
         alive: true,
         mark: gc_new_mark(h),
         target: target,
@@ -825,28 +834,29 @@ pkg fn alloc_symbol(mut h: JsHeap, take desc: String) -> Result[u32, String] {
 }
 
 fn push_bytes(mut h: JsHeap, take data: Bytes) -> u32 {
-    let value = JsBytes(frozen: false, alive: true, mark: gc_new_mark(h), data: take data)
-    place(mut h.bytes_list, mut h.free_bytes, take value)
+    let value = JsBytes(props: NO_HANDLE, alive: true, mark: gc_new_mark(h), data: take data)
+    let id = place(mut h.bytes_list, mut h.free_bytes, take value)
+    gc_born(mut h, val.KIND_BYTES, id)
 }
 
 pkg fn alloc_bytes(mut h: JsHeap, take data: Bytes) -> Result[u32, String] {
-    charge(mut h, 32u64 + list.len(data))?
+    charge(mut h, TYPED_BYTES + list.len(data))?
     Ok(push_bytes(mut h, take data))
 }
 
 pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
-    charge(mut h, 32u64 + list.len(h.bytes_list[source].data))?
+    charge(mut h, TYPED_BYTES + list.len(h.bytes_list[source].data))?
     let copied: Bytes = clone(h.bytes_list[source].data)
     Ok(push_bytes(mut h, take copied))
 }
 
 pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Result[u32, String] {
-    let charged = 136u64 + list.len(frame.regs) * 8u64
+    let charged = 136u64 + bytes[u32] + list.len(frame.regs) * 8u64
     charge(mut h, charged)?
     let gen = JsGen(
         first_request: NO_HANDLE,
         last_request: NO_HANDLE,
-        frozen: false,
+        props: NO_HANDLE,
         alive: true,
         mark: gc_new_mark(h),
         charged: charged,
@@ -1099,20 +1109,10 @@ pkg fn object_member(
         obj.slots[int.widen(obj.props[int.widen(at)].slot)] = value
         return Ok(0)
     }
-    let count = list.len(obj.slots)
-    let previous = if count == 0 {
-        0u64
-    } else {
-        shape_storage(count)
-    }
-    let cost = shape_storage(count + 1) - previous + bytes[u64]
-    charge(mut h, cost)?
-    let slot: u32 = int.narrow(count)
-    let at = own_key_position(h, obj.props, key)
-    insert_prop(
-        mut obj.props,
-        mut obj.index,
-        at,
+    let slot: u32 = int.narrow(list.len(obj.slots))
+    object_member_with(
+        mut h,
+        mut obj,
         ShapeProp(
             key: key,
             slot: slot,
@@ -1121,8 +1121,31 @@ pkg fn object_member(
             writable: true,
             configurable: true,
         ),
+        [value],
     )
-    list.push(mut obj.slots, value)
+}
+
+/// Adds a member that is not there yet: `prop` names the next slot, and `values` fills it (a
+/// getter and a setter for an accessor).
+pkg fn object_member_with(
+    mut h: JsHeap,
+    mut obj: ObjectMembers,
+    prop: ShapeProp,
+    values: List[u64],
+) -> Result[u64, String] {
+    let count = list.len(obj.props)
+    let previous = if count == 0 {
+        0u64
+    } else {
+        shape_storage(count)
+    }
+    let cost = shape_storage(count + 1) - previous + list.len(values) * bytes[u64]
+    charge(mut h, cost)?
+    let at = own_key_position(h, obj.props, prop.key)
+    insert_prop(mut obj.props, mut obj.index, at, prop)
+    for value in values {
+        list.push(mut obj.slots, value)
+    }
     Ok(cost)
 }
 
@@ -1460,7 +1483,7 @@ pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
 // between chunks while the heap is marked and swept. One mark phase reads every kind of record
 // through one gray list, and one sweep frees what it left unmarked: objects, arrays, closures,
 // upvalues, natives, bound functions, promises, Maps, Sets, regular expressions, BigInts,
-// symbols, byte arrays, generators, shapes and strings. The natives, strings and symbols made
+// symbols, byte arrays, generators, shapes and strings. The strings and symbols made
 // while the VM started are permanent, and so is the empty shape. README "Garbage collection"
 // lists the roots. A handle held outside a value (a frame's closure, a shape's property key, a
 // reaction's target promise) is read as the value it stands for.
@@ -1468,8 +1491,7 @@ pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
 // A record is marked when its `mark` equals `gc_bit`. `gc_begin` flips the bit, so every survivor
 // of the previous cycle starts unmarked without a clearing pass. A marked record that holds
 // references is gray while it waits in `gc_gray` (or is the container in `gc_scan`), and black
-// once they have been read. Strings, BigInts, symbols and byte arrays hold
-// none and are never gray.
+// once they have been read. Strings, BigInts and symbols hold none and are never gray.
 //
 // Invariant while `gc_phase` is `GC_MARK`: no black record, and no root behind the VM's cursor,
 // refers to an unmarked record. Three rules keep it:
@@ -1578,7 +1600,7 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
             return true
         }
     } else if kind == val.KIND_NATIVE {
-        if id >= h.native_floor && id < list.len(h.natives) && h.natives[id].mark != bit {
+        if id < list.len(h.natives) && h.natives[id].mark != bit {
             h.natives[id].mark = bit
             return true
         }
@@ -1621,8 +1643,9 @@ fn gc_mark(mut h: JsHeap, v: u64) -> bool {
             h.bigints[id].mark = bit
         }
     } else if kind == val.KIND_BYTES {
-        if id < list.len(h.bytes_list) {
+        if id < list.len(h.bytes_list) && h.bytes_list[id].mark != bit {
             h.bytes_list[id].mark = bit
+            return true
         }
     }
     false
@@ -1749,6 +1772,12 @@ pkg fn gc_begin(mut h: JsHeap) {
         gc_shade(mut h, val.box_obj(val.KIND_ARR, h.proto_array))
     }
     gc_shade_obj(mut h, h.proto_error)
+    gc_shade_obj(mut h, h.proto_url_params)
+    gc_shade_obj(mut h, h.proto_bytes)
+    gc_shade_obj(mut h, h.proto_generator)
+    gc_shade_obj(mut h, h.proto_iterator)
+    gc_shade(mut h, h.function_value)
+    gc_shade(mut h, h.array_values)
     for name in ["TypeError", "RangeError", "SyntaxError", "ReferenceError"] {
         let proto: u32 = match map.get(h.error_prototypes, name) {
             Some(id) => id,
@@ -1773,11 +1802,11 @@ pkg fn gc_has_gray(h: JsHeap) -> bool {
 // The references a gray closure, bound function, generator or shape holds, as one list.
 fn gc_child_count(h: JsHeap, kind: u8, id: u64) -> u64 {
     if kind == val.KIND_CLOSURE {
-        4 + list.len(h.closures[id].upvals)
+        5 + list.len(h.closures[id].upvals)
     } else if kind == val.KIND_BOUND {
         4 + list.len(h.bounds[id].bound_args)
     } else if kind == val.KIND_GEN {
-        6 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
+        7 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
     } else {
         1 + list.len(h.shapes[id].props)
     }
@@ -1791,7 +1820,8 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
             1 => closure.home,
             2 => handle_value(val.KIND_OBJ, closure.class_proto),
             3 => handle_value(val.KIND_OBJ, closure.static_obj),
-            _ => val.box_obj(KIND_UPVAL, closure.upvals[at - 4]),
+            4 => closure.parent,
+            _ => val.box_obj(KIND_UPVAL, closure.upvals[at - 5]),
         }
     }
     if kind == val.KIND_BOUND {
@@ -1814,10 +1844,11 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
             3 => promise_value(frame.result_prom),
             4 => handle_value(val.KIND_OBJ, h.gens[id].first_request),
             5 => handle_value(val.KIND_OBJ, h.gens[id].last_request),
-            _ => if at - 6 < regs {
-                frame.regs[at - 6]
+            6 => handle_value(val.KIND_OBJ, h.gens[id].props),
+            _ => if at - 7 < regs {
+                frame.regs[at - 7]
             } else {
-                let (_, uid) = frame.saved_upvals[at - 6 - regs]
+                let (_, uid) = frame.saved_upvals[at - 7 - regs]
                 val.box_obj(KIND_UPVAL, uid)
             },
         }
@@ -1843,7 +1874,9 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
             let next_kind = val.obj_kind(next)
             let at: u64 = int.widen(val.unbox_handle(next))
             if next_kind == val.KIND_NATIVE {
-                // A native is read whole: its receiver and the promise it settles.
+                // A native is read whole: its properties, receiver and the promise it settles.
+                let props = h.natives[at].props
+                gc_shade_obj(mut h, props)
                 let receiver = h.natives[at].bound_receiver
                 let settles = match view h.natives[at].id {
                     NPromiseResolve(pid, _) => promise_value(pid),
@@ -1853,6 +1886,12 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
                 gc_shade(mut h, receiver)
                 gc_shade(mut h, settles)
                 used += 2
+                continue
+            }
+            if next_kind == val.KIND_BYTES {
+                let props = h.bytes_list[at].props
+                gc_shade_obj(mut h, props)
+                used += 1
                 continue
             }
             if next_kind == KIND_UPVAL {
@@ -2035,7 +2074,6 @@ fn gc_sweep_len(h: JsHeap, table: u8) -> u64 {
 // The first entry of `table` that may be freed.
 fn gc_sweep_floor(h: JsHeap, table: u8) -> u64 {
     match table {
-        2u8 => h.native_floor,
         11u8 => h.symbol_floor,
         14u8 => 1,
         15u8 => h.str_floor,
@@ -2124,7 +2162,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 i
             ] = JsNative(
                 deleted: 0,
-                frozen: false,
+                props: NO_HANDLE,
                 alive: false,
                 mark: bit,
                 id: NBuiltin(0),
@@ -2168,6 +2206,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 home: val.UNDEFINED,
                 class_proto: NO_HANDLE,
                 static_obj: NO_HANDLE,
+                parent: val.UNDEFINED,
                 name: string.new(),
             )
             list.push(mut h.free_closures, id)
@@ -2186,7 +2225,6 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             ] = JsBound(
                 deleted: 0,
                 props: NO_HANDLE,
-                frozen: false,
                 alive: false,
                 mark: bit,
                 target: val.UNDEFINED,
@@ -2240,8 +2278,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             freed
         },
         12u8 => {
-            let freed = 32u64 + list.len(h.bytes_list[i].data)
-            h.bytes_list[i] = JsBytes(frozen: false, alive: false, mark: bit, data: list.new())
+            let freed = TYPED_BYTES + list.len(h.bytes_list[i].data)
+            h.bytes_list[i] = JsBytes(props: NO_HANDLE, alive: false, mark: bit, data: list.new())
             list.push(mut h.free_bytes, id)
             freed
         },
@@ -2252,7 +2290,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             ] = JsGen(
                 first_request: NO_HANDLE,
                 last_request: NO_HANDLE,
-                frozen: false,
+                props: NO_HANDLE,
                 alive: false,
                 mark: bit,
                 charged: 0,

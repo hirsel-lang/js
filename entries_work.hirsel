@@ -393,15 +393,7 @@ pkg type SpreadWork: send {
 fn start_spread(vm: Vm, target: u64, source: u64, exclude: u64) -> SpreadWork {
     let id: u64 = int.widen(val.unbox_handle(source))
     let array = val.is_kind(source, val.KIND_ARR)
-    let owner = if array {
-        vm.h.arrs[id].props
-    } else if val.is_kind(source, val.KIND_CLOSURE) {
-        vm.h.closures[id].static_obj
-    } else if val.is_kind(source, val.KIND_OBJ) {
-        val.unbox_handle(source)
-    } else {
-        builtin_props(vm, source)
-    }
+    let owner = own_props(vm, source)
     let shape: u64 = if owner == heap.NO_HANDLE {
         0
     } else {

@@ -82,7 +82,7 @@ fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[Callback
 
 // The cleanup result is adopted first. Its rejection replaces the original
 // outcome, while a fulfillment runs a thunk carrying the old value or reason.
-type FinallyPhase: send = CallFinally | ResolveCleanup | ChainCleanup | ReturnCleanup
+type FinallyPhase: send = CallFinally | ResolveCleanup | ReturnCleanup
 
 pkg type FinallyWork: send {
     callback: u64,
@@ -207,16 +207,8 @@ pkg fn finally_step(
         ResolveCleanup => {
             // PromiseResolve uses the intrinsic even if guest code has
             // reassigned the global Promise or its public resolve method.
-            let key = intern_or_throw(mut vm, "resolve")?
-            let class = CLS_CTOR_BASE + int.widen(val.unbox_handle(vm.promise_ctor))
-            let Some(Fixed(resolve)) = intrinsic(vm, class, key) else {
-                return Err_type(mut vm, "missing intrinsic promise resolver")
-            }
-            work.phase = ChainCleanup
-            Ok(Invoke(resolve, vm.promise_ctor, [option.unwrap(reply)]))
-        },
-        ChainCleanup => {
-            let promise = option.unwrap(reply)
+            let value = option.unwrap(reply)
+            let promise = invoke_builtin(mut vm, B_PROM_RESOLVE, vm.promise_ctor, [value], false)?
             let method = get_prop_by_str(mut vm, promise, "then")?
             let bid = if work.rejects {
                 B_FINALLY_THROW

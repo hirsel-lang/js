@@ -508,6 +508,18 @@ fn def_obj_native(mut vm: Vm, oid: u32, name: String, bid: u32) -> Result[(), St
     def_obj_prop(mut vm, oid, name, f)
 }
 
+fn install_namespace(
+    mut vm: Vm,
+    name: String,
+    take members: heap.ObjectMembers,
+) -> Result[(), String] {
+    let tag = val.box_str(heap.intern_str(mut vm.h, name)?)
+    member(mut vm, mut members, heap.key_from_sym(heap.SYM_TO_STRING_TAG), tag, false, true)?
+    let id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
+    heap.object_members_finish(mut vm.h, id, take members)
+    def_global(mut vm, name, val.box_obj(val.KIND_OBJ, id))
+}
+
 pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     // Primitive constants
     def_global(mut vm, string.from("undefined"), val.UNDEFINED)?
@@ -548,59 +560,64 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("RangeError"), B_RANGE_ERR_CTOR)?
     def_global_native(mut vm, string.from("SyntaxError"), B_SYNTAX_ERR_CTOR)?
     def_global_native(mut vm, string.from("ReferenceError"), B_REF_ERR_CTOR)?
-    // Math namespace object
-    let math_id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
-    def_obj_prop(mut vm, math_id, string.from("PI"), val.box_f64(std.float.PI))?
-    def_obj_prop(mut vm, math_id, string.from("E"), val.box_f64(std.float.E))?
-    def_obj_prop(mut vm, math_id, string.from("LN2"), val.box_f64(std.float.LN_2))?
-    def_obj_prop(mut vm, math_id, string.from("LN10"), val.box_f64(std.float.LN_10))?
-    def_obj_prop(mut vm, math_id, string.from("LOG2E"), val.box_f64(std.float.LOG2_E))?
-    def_obj_prop(mut vm, math_id, string.from("LOG10E"), val.box_f64(std.float.LOG10_E))?
-    def_obj_prop(mut vm, math_id, string.from("SQRT2"), val.box_f64(std.float.SQRT_2))?
-    def_obj_prop(mut vm, math_id, string.from("SQRT1_2"), val.box_f64(float.sqrt(0.5)))?
-    def_obj_native(mut vm, math_id, string.from("abs"), B_MATH_ABS)?
-    def_obj_native(mut vm, math_id, string.from("floor"), B_MATH_FLOOR)?
-    def_obj_native(mut vm, math_id, string.from("ceil"), B_MATH_CEIL)?
-    def_obj_native(mut vm, math_id, string.from("round"), B_MATH_ROUND)?
-    def_obj_native(mut vm, math_id, string.from("trunc"), B_MATH_TRUNC)?
-    def_obj_native(mut vm, math_id, string.from("sqrt"), B_MATH_SQRT)?
-    def_obj_native(mut vm, math_id, string.from("cbrt"), B_MATH_CBRT)?
-    def_obj_native(mut vm, math_id, string.from("pow"), B_MATH_POW)?
-    def_obj_native(mut vm, math_id, string.from("min"), B_MATH_MIN)?
-    def_obj_native(mut vm, math_id, string.from("max"), B_MATH_MAX)?
-    def_obj_native(mut vm, math_id, string.from("sign"), B_MATH_SIGN)?
-    def_obj_native(mut vm, math_id, string.from("exp"), B_MATH_EXP)?
-    def_obj_native(mut vm, math_id, string.from("expm1"), B_MATH_EXPM1)?
-    def_obj_native(mut vm, math_id, string.from("log"), B_MATH_LOG)?
-    def_obj_native(mut vm, math_id, string.from("log2"), B_MATH_LOG2)?
-    def_obj_native(mut vm, math_id, string.from("log10"), B_MATH_LOG10)?
-    def_obj_native(mut vm, math_id, string.from("log1p"), B_MATH_LOG1P)?
-    def_obj_native(mut vm, math_id, string.from("sin"), B_MATH_SIN)?
-    def_obj_native(mut vm, math_id, string.from("cos"), B_MATH_COS)?
-    def_obj_native(mut vm, math_id, string.from("tan"), B_MATH_TAN)?
-    def_obj_native(mut vm, math_id, string.from("asin"), B_MATH_ASIN)?
-    def_obj_native(mut vm, math_id, string.from("acos"), B_MATH_ACOS)?
-    def_obj_native(mut vm, math_id, string.from("atan"), B_MATH_ATAN)?
-    def_obj_native(mut vm, math_id, string.from("atan2"), B_MATH_ATAN2)?
-    def_obj_native(mut vm, math_id, string.from("sinh"), B_MATH_SINH)?
-    def_obj_native(mut vm, math_id, string.from("cosh"), B_MATH_COSH)?
-    def_obj_native(mut vm, math_id, string.from("tanh"), B_MATH_TANH)?
-    def_obj_native(mut vm, math_id, string.from("hypot"), B_MATH_HYPOT)?
-    def_obj_native(mut vm, math_id, string.from("clz32"), B_MATH_CLZ32)?
-    def_obj_native(mut vm, math_id, string.from("imul"), B_MATH_IMUL)?
-    def_obj_native(mut vm, math_id, string.from("fround"), B_MATH_FROUND)?
-    def_obj_native(mut vm, math_id, string.from("random"), B_MATH_RANDOM)?
-    let tag = heap.key_from_sym(heap.SYM_TO_STRING_TAG)
-    let math_tag = val.box_str(heap.intern_str(mut vm.h, "Math")?)
-    let _ = heap.obj_def_data(mut vm.h, math_id, tag, math_tag, false, false, true)?
-    def_global(mut vm, string.from("Math"), val.box_obj(val.KIND_OBJ, math_id))?
-    // JSON namespace
-    let json_id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
-    def_obj_native(mut vm, json_id, string.from("parse"), B_JSON_PARSE)?
-    def_obj_native(mut vm, json_id, string.from("stringify"), B_JSON_STRINGIFY)?
-    let json_tag = val.box_str(heap.intern_str(mut vm.h, "JSON")?)
-    let _ = heap.obj_def_data(mut vm.h, json_id, tag, json_tag, false, false, true)?
-    def_global(mut vm, string.from("JSON"), val.box_obj(val.KIND_OBJ, json_id))?
+    let mut math = heap.object_members()
+    for (
+        name,
+        value,
+    ) in [
+        ("PI", val.box_f64(std.float.PI)),
+        ("E", val.box_f64(std.float.E)),
+        ("LN2", val.box_f64(std.float.LN_2)),
+        ("LN10", val.box_f64(std.float.LN_10)),
+        ("LOG2E", val.box_f64(std.float.LOG2_E)),
+        ("LOG10E", val.box_f64(std.float.LOG10_E)),
+        ("SQRT2", val.box_f64(std.float.SQRT_2)),
+        ("SQRT1_2", val.box_f64(float.sqrt(0.5))),
+    ] {
+        constant_member(mut vm, mut math, name, value)?
+    }
+    method_members(
+        mut vm,
+        mut math,
+        [
+            ("abs", B_MATH_ABS),
+            ("floor", B_MATH_FLOOR),
+            ("ceil", B_MATH_CEIL),
+            ("round", B_MATH_ROUND),
+            ("trunc", B_MATH_TRUNC),
+            ("sqrt", B_MATH_SQRT),
+            ("cbrt", B_MATH_CBRT),
+            ("pow", B_MATH_POW),
+            ("min", B_MATH_MIN),
+            ("max", B_MATH_MAX),
+            ("sign", B_MATH_SIGN),
+            ("exp", B_MATH_EXP),
+            ("expm1", B_MATH_EXPM1),
+            ("log", B_MATH_LOG),
+            ("log2", B_MATH_LOG2),
+            ("log10", B_MATH_LOG10),
+            ("log1p", B_MATH_LOG1P),
+            ("sin", B_MATH_SIN),
+            ("cos", B_MATH_COS),
+            ("tan", B_MATH_TAN),
+            ("asin", B_MATH_ASIN),
+            ("acos", B_MATH_ACOS),
+            ("atan", B_MATH_ATAN),
+            ("atan2", B_MATH_ATAN2),
+            ("sinh", B_MATH_SINH),
+            ("cosh", B_MATH_COSH),
+            ("tanh", B_MATH_TANH),
+            ("hypot", B_MATH_HYPOT),
+            ("clz32", B_MATH_CLZ32),
+            ("imul", B_MATH_IMUL),
+            ("fround", B_MATH_FROUND),
+            ("random", B_MATH_RANDOM),
+        ],
+    )?
+    install_namespace(mut vm, "Math", take math)?
+    let mut json = heap.object_members()
+    method_members(mut vm, mut json, [("parse", B_JSON_PARSE), ("stringify", B_JSON_STRINGIFY)])?
+    install_namespace(mut vm, "JSON", take json)?
     // console namespace
     let con_id = heap.alloc_obj(mut vm.h, vm.h.proto_object)?
     def_obj_native(mut vm, con_id, string.from("log"), B_CONSOLE_LOG)?
@@ -862,19 +879,11 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
             list.push(mut out, alloc_str_val(mut vm, take s)?)
             i += 1u64
         }
-        let own = vm.h.arrs[int.widen(val.unbox_handle(target))].props
-        let props = if own == heap.NO_HANDLE {
-            vm.h.arrs[int.widen(vm.h.proto_array)].props
-        } else {
-            own
-        }
-        let names = collect_for_in_keys(mut vm, val.box_obj(val.KIND_OBJ, props))?
-        list.append(mut out, names)
-        return Ok(take out)
     }
-    if val.is_kind(target, val.KIND_OBJ) {
+    let start = chain_start(vm, target)
+    if start != heap.NO_HANDLE {
         let mut walked: u64 = 0
-        let mut chain = val.unbox_handle(target)
+        let mut chain = start
         let mut links: u32 = 0u32
         while chain != heap.NO_HANDLE && links < 32u32 {
             walked += 1 + list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(chain)].shape)].props)
@@ -882,7 +891,7 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
             links += 1u32
         }
         admit_bulk(mut vm, walked)?
-        let mut cur = val.unbox_handle(target)
+        let mut cur = start
         let mut hops: u32 = 0u32
         while cur != heap.NO_HANDLE && hops < 32u32 {
             let sh = vm.h.objs[int.widen(cur)].shape
@@ -981,78 +990,8 @@ fn forward_call(mut vm: Vm, args: List[u64]) -> Result[(u64, List[u64]), u64] {
 }
 
 fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
-    let id: u64 = int.widen(val.unbox_handle(receiver))
-    let extra = builtin_props(vm, receiver)
-    if extra != heap.NO_HANDLE
-        && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(extra)].shape, key)) {
+    if option.is_some(own_prop(vm, receiver, key)) {
         return true
-    }
-    if val.is_kind(receiver, val.KIND_OBJ) {
-        if vm.h.objs[id].sub_kind == heap.SUB_STRING_PROTO
-            && has_own_key(vm, vm.h.objs[id].boxed, key) {
-            return true
-        }
-        return option.is_some(heap.shape_lookup(vm.h, vm.h.objs[id].shape, key))
-    }
-    if val.is_kind(receiver, val.KIND_CLOSURE) {
-        let closure = view vm.h.closures[id]
-        if function_owns(vm, receiver, key)
-            || (
-                key == vm.key_prototype
-                    && (
-                        closure.class_proto != heap.NO_HANDLE
-                            || (
-                                closure.home == val.UNDEFINED
-                                    && !vm.prog.protos[int.widen(closure.proto_idx)].is_arrow
-                                    && !vm.prog.protos[int.widen(closure.proto_idx)].is_async
-                            )
-                    )
-            ) {
-            return true
-        }
-        return closure.static_obj != heap.NO_HANDLE
-            && option
-                .is_some(heap.shape_lookup(
-                vm.h,
-                vm.h.objs[int.widen(closure.static_obj)].shape,
-                key,
-            ))
-    }
-    if val.is_kind(receiver, val.KIND_BOUND) {
-        return function_owns(vm, receiver, key)
-    }
-    if val.is_kind(receiver, val.KIND_NATIVE) {
-        return function_owns(vm, receiver, key)
-            || (
-                native_is(vm, receiver, B_FN_PROTO)
-                    && option
-                        .is_some(heap.shape_lookup(
-                        vm.h,
-                        vm.h.objs[int.widen(vm.h.proto_function)].shape,
-                        key,
-                    ))
-            )
-            || option.is_some(intrinsic(vm, CLS_CTOR_BASE + id, key))
-    }
-    if val.is_kind(receiver, val.KIND_REGEX) {
-        return key == vm.key_last_index
-    }
-    if val.is_kind(receiver, val.KIND_ARR) {
-        if key == vm.key_length {
-            return true
-        }
-        let Some(i) = key_index(vm, key) else {
-            let props = vm.h.arrs[id].props
-            return props != heap.NO_HANDLE
-                && option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key))
-        }
-        if vm.h.arrs[id].indexed_descriptors {
-            let props = vm.h.arrs[id].props
-            if option.is_some(heap.shape_lookup(vm.h, vm.h.objs[int.widen(props)].shape, key)) {
-                return true
-            }
-        }
-        return i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
     }
     if val.is_str(receiver) {
         if key == vm.key_length {
@@ -1064,7 +1003,48 @@ fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
         let length: u64 = int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(receiver)))
         return i < length
     }
-    false
+    if !iter_object(receiver) {
+        return false
+    }
+    let id: u64 = int.widen(val.unbox_handle(receiver))
+    if val.is_kind(receiver, val.KIND_OBJ) {
+        return vm.h.objs[id].sub_kind == heap.SUB_STRING_PROTO
+            && has_own_key(vm, vm.h.objs[id].boxed, key)
+    }
+    if val.is_kind(receiver, val.KIND_ARR) {
+        if key == vm.key_length {
+            return true
+        }
+        let Some(i) = key_index(vm, key) else {
+            return false
+        }
+        return i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
+    }
+    if val.is_kind(receiver, val.KIND_BYTES) {
+        let Some(i) = key_index(vm, key) else {
+            return false
+        }
+        return i < list.len(vm.h.bytes_list[id].data)
+    }
+    if val.is_kind(receiver, val.KIND_REGEX) {
+        return key == vm.key_last_index
+    }
+    if !is_callable(receiver) {
+        return false
+    }
+    if function_owns(vm, receiver, key) {
+        return true
+    }
+    if key != vm.key_prototype || !val.is_kind(receiver, val.KIND_CLOSURE) {
+        return false
+    }
+    let closure = view vm.h.closures[id]
+    closure.class_proto != heap.NO_HANDLE
+        || (
+            closure.home == val.UNDEFINED
+                && !vm.prog.protos[int.widen(closure.proto_idx)].is_arrow
+                && !vm.prog.protos[int.widen(closure.proto_idx)].is_async
+        )
 }
 
 fn box_primitive(mut vm: Vm, v: u64) -> Result[u64, u64] {
@@ -1109,28 +1089,7 @@ fn is_frozen(vm: Vm, v: u64) -> bool {
     if !iter_object(v) {
         return true
     }
-    let id: u64 = int.widen(val.unbox_handle(v))
-    if val.is_kind(v, val.KIND_NATIVE) {
-        return vm.h.natives[id].frozen
-    }
-    if val.is_kind(v, val.KIND_BOUND) {
-        return vm.h.bounds[id].frozen
-    }
-    if val.is_kind(v, val.KIND_GEN) {
-        return vm.h.gens[id].frozen
-    }
-    if val.is_kind(v, val.KIND_BYTES) {
-        return vm.h.bytes_list[id].frozen
-    }
-    let props = if val.is_kind(v, val.KIND_OBJ) {
-        val.unbox_handle(v)
-    } else if val.is_kind(v, val.KIND_ARR) {
-        vm.h.arrs[id].props
-    } else if val.is_kind(v, val.KIND_CLOSURE) {
-        vm.h.closures[id].static_obj
-    } else {
-        builtin_props(vm, v)
-    }
+    let props = own_props(vm, v)
     props != heap.NO_HANDLE && vm.h.objs[int.widen(props)].frozen
 }
 
@@ -1138,25 +1097,12 @@ fn freeze_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
     if !iter_object(v) {
         return Ok(v)
     }
-    let id: u64 = int.widen(val.unbox_handle(v))
-    if val.is_kind(v, val.KIND_NATIVE) {
-        vm.h.natives[id].frozen = true
-        if v == vm.h.function_value {
-            vm.h.objs[int.widen(vm.h.proto_function)].frozen = true
-        }
-    } else if val.is_kind(v, val.KIND_BOUND) {
-        vm.h.bounds[id].frozen = true
-    } else if val.is_kind(v, val.KIND_GEN) {
-        vm.h.gens[id].frozen = true
-    } else if val.is_kind(v, val.KIND_BYTES) {
-        if list.len(vm.h.bytes_list[id].data) != 0 {
-            return Err_type(mut vm, "cannot freeze a non-empty typed array")
-        }
-        vm.h.bytes_list[id].frozen = true
-    } else {
-        let props = member_object(mut vm, v)?
-        vm.h.objs[int.widen(props)].frozen = true
+    if val.is_kind(v, val.KIND_BYTES)
+        && list.len(vm.h.bytes_list[int.widen(val.unbox_handle(v))].data) != 0 {
+        return Err_type(mut vm, "cannot freeze a non-empty typed array")
     }
+    let props = member_object(mut vm, v)?
+    vm.h.objs[int.widen(props)].frozen = true
     Ok(v)
 }
 
@@ -2253,12 +2199,16 @@ fn invoke_builtin(
         if !val.is_kind(recv, val.KIND_REGEX) {
             return Err_type(mut vm, "Incompatible RegExp getter receiver")
         }
-        let entry = if bid == B_RE_SOURCE {
-            RegexSource
-        } else {
-            RegexFlag(int.narrow(bid - B_RE_GLOBAL))
+        return regex_property(mut vm, recv, bid)
+    }
+    if bid >= B_MAP_SIZE && bid <= B_U8_BYTE_LENGTH {
+        if is_new {
+            return Err_type(mut vm, "getter is not a constructor")
         }
-        return read_intrinsic(mut vm, recv, entry)
+        let Some(size) = builtin_extent(vm, recv, bid) else {
+            return Err_type(mut vm, "Incompatible getter receiver")
+        }
+        return Ok(size)
     }
     if bid == B_RE_CTOR {
         return {
@@ -2877,7 +2827,7 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
         0u64
     }
     admit_bulk(mut vm, scan)?
-    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_url_params) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e)
     }
@@ -3045,15 +2995,23 @@ const B_DEFINE_PROPERTIES: u32 = 302u32
 
 const B_GET_DESCRIPTOR: u32 = 303u32
 
-// Six RegExp flag getters in RegexFlag order, followed by source.
+// Six RegExp flag getters in the order `regex_property` numbers them, followed by source.
 const B_RE_GLOBAL: u32 = 304u32
 
 const B_RE_SOURCE: u32 = 310u32
 
 const B_RE_FLAGS: u32 = 311u32
 
+const B_MAP_SIZE: u32 = 312u32
+
+const B_SET_SIZE: u32 = 313u32
+
+const B_U8_LENGTH: u32 = 314u32
+
+const B_U8_BYTE_LENGTH: u32 = 315u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 312u32
+pkg const BUILTIN_END: u32 = 316u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

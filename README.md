@@ -99,11 +99,14 @@ insert into a large Map with its share of migration, costs 35.8 steps against
 this index, an insert scanned every entry: 50,000 inserts ran 4.8 s in a
 30-million-step poll.
 
-Each builtin method and constructor static is one function object, made when
-the VM starts (`intrinsics.hirsel`). Reading one, such as `arr.at` or
-`Date.now`, is a single table lookup by the interned key that allocates
-nothing, and the same function comes back every time (`[].at === [].at`).
-Methods are unbound and take their receiver from the call. A native call is
+The built-in prototypes, constructors and namespaces are ordinary objects with
+the standard property attributes, made for each cell when its VM starts
+(`intrinsics.hirsel`). A program can add, replace and delete their members, and
+inherits what it adds to `Object.prototype`. Nothing it changes outlives the
+cell, and the encoder for results reads the value itself, never a built-in the
+program could have changed. Reading a method, such as `arr.at` or `Date.now`,
+allocates nothing, and the same function comes back every time
+(`[].at === [].at`). Methods are unbound and take their receiver from the call. A native call is
 charged its instruction plus 12 steps for dispatch, argument and receiver
 handling (`NATIVE_CALL_STEPS`). The constant comes from timing 2,000,000
 iterations of a loop around one call against the same loop at 200,000, on the
@@ -140,8 +143,9 @@ One mark and one sweep cover every kind of heap record: objects, arrays,
 closures and the upvalues they capture, native and bound functions, promises,
 Maps, Sets, regular expressions, BigInts, symbols, byte arrays, generators,
 strings and object shapes. Each freed record returns the bytes it was charged
-and its slot is reused. The natives, strings and symbols made while the VM
-starts, and the empty shape, are permanent.
+and its slot is reused. The strings and symbols made while the VM starts, and
+the empty shape, are permanent. A built-in function the program deletes or
+replaces is freed like any other.
 
 The roots are:
 
@@ -150,7 +154,8 @@ The roots are:
   open upvalues, and the suspended async and generator frames with the
   registers and upvalues they saved;
 - the globals, name and value;
-- the intrinsics, which are the permanent startup records and are never swept;
+- the built-in prototypes, constructors and namespaces, and the permanent
+  startup records;
 - pending host calls: the promise of each call not yet delivered, and the
   error objects made for calls that failed;
 - the microtask queue: each job's callback, argument and target promise;

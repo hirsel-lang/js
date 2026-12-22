@@ -83,8 +83,9 @@ the VM has no general API for inspecting or replacing intrinsic prototypes.
 feature tags, flags, harness includes and the host marker. The first match
 gives the reason below. Module fixture names and resolution-only negatives
 are module inputs. [partition.tsv](tools/test262/partition.tsv) records the
-reviewable decision for every upstream path. The native runner compares both
-the path and the decision for every row. An unmatched row is in scope.
+reviewable decision for every upstream path, and
+[known.tsv](tools/test262/known.tsv) the cases in scope that do not pass. The
+native runner compares both for every path. An unmatched row is in scope.
 An unsupported operation discovered in an untagged case remains a reported
 failure until reviewed. A failing assertion, parser failure or resource
 limit never selects an exclusion.

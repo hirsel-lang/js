@@ -77,9 +77,8 @@ jobs:
       - run: node tools/wasm-smoke.mjs js-sdk
 
   test262:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: [self-hosted, kiln]
-    timeout-minutes: 360
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,9 +103,14 @@ jobs:
           hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg > consumer/JS.pack
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage JS
           hirsel lock consumer --offline
-          hirsel build consumer --frozen --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
+          hirsel build consumer --frozen --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
-      - run: ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" --hirsel-dir=scope "$GITHUB_WORKSPACE/source/tools/test262" -- ids > results.tsv
+      - name: Compare every outcome with the partition and known failures
+        run: |
+          status=0
+          ./corpus --hirsel-dir=cases "$GITHUB_WORKSPACE/cases" --hirsel-dir=scope "$GITHUB_WORKSPACE/source/tools/test262" -- ids > results.tsv || status=$?
+          grep '^# ' results.tsv | head -n 200
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

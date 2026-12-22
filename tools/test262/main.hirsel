@@ -121,6 +121,33 @@ fn has(items: List[String], key: String) -> bool {
     false
 }
 
+// One line of a diagnostic, so that a result stays one TSV row.
+fn detail(message: String) -> String {
+    let mut line = string.new()
+    let mut start = 0u64
+    let raw = string.as_bytes(message)
+    for i in 0 .. string.byte_len(message) {
+        if raw[i] < 32 {
+            string.push(mut line, string.slice(message, start, i))
+            string.push(mut line, " ")
+            start = i + 1
+        }
+    }
+    string.push(mut line, string.slice(message, start, string.byte_len(message)))
+    take line
+}
+
+// An in-scope case passes unless known.tsv lists it as fail or limit.
+fn outcome(verdict: String) -> String {
+    if verdict == "pass" || string.starts_with(verdict, "refused:") {
+        "pass"
+    } else if string.starts_with(verdict, "limit:") {
+        "limit"
+    } else {
+        "fail"
+    }
+}
+
 fn run_case(
     root: Dir,
     harness: String,
@@ -168,7 +195,8 @@ fn run_case(
         return match js.codemode_compile(body, list.new(), cell_limits()) {
             Error(e) if e.error.kind == Syntax && e.error.name == expected => "refused:syntax",
             Error(e) if e.error.kind == Limit => "limit:compile",
-            _ => "fail:parse",
+            Error(e) => "fail:parse\t\(detail(e.error.message))",
+            Ok(_) => "fail:parse",
         }
     }
     let mut key = string.from(
@@ -237,7 +265,7 @@ fn run_case(
         if err.kind == Limit {
             return "limit:execution"
         }
-        return "fail:\(err.name)"
+        return "fail:\(err.name)\t\(detail(err.message))"
     }
     if phase != "" {
         return "fail:missing-error"
@@ -254,18 +282,21 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     let profile = rules(read(scope, "scope.tsv"))
     let partition = read(scope, "partition.tsv")
     let mut cursor = 0u64
+    let known = read(scope, "known.tsv")
+    let mut known_at = 0u64
     let mut harness = read(root, "harness/sta.js")
     string.push(mut harness, "\n")
     string.push(mut harness, read(root, "harness/assert.js"))
     string.push(mut harness, "\n")
     let mut cache: Map[String, Option[js.test262.Harness]] = map.new()
-    let mut failed = false
     let mut passed = 0u64
-    let mut total = 0u64
+    let mut failed = 0u64
+    let mut limited = 0u64
+    let mut outside = 0u64
+    let mut changed: List[String] = list.new()
     let mut at = 0u64
     while let Some((id, next)) = string.next_line(ids, at) {
         at = next
-        let verdict = run_case(root, harness, id, profile, mut cache)
         let Some((line, after)) = string.next_line(partition, cursor) else {
             fail("missing partition row")
         }
@@ -274,26 +305,58 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
             fail("bad partition row")
         }
         assert(id == expected)
-        if reason == "in" {
-            assert(!string.starts_with(verdict, "outside:"))
+        let mut pinned = if reason == "in" {
+            "pass"
         } else {
-            assert(verdict == "outside:\(reason)")
+            string.from(reason)
         }
-        total += 1
-        if verdict == "pass" || string.starts_with(verdict, "refused:") {
-            passed += 1
+        if let Some((entry, rest)) = string.next_line(known, known_at) {
+            if let Some((listed, exception)) = string.split_once(entry, "\t") {
+                if listed == id {
+                    assert(reason == "in")
+                    pinned = string.from(exception)
+                    known_at = rest
+                }
+            }
         }
-        result.unwrap(stdout.write(out, "\(verdict)\t\(id)\n"))
-        if string.starts_with(verdict, "fail:") || string.starts_with(verdict, "limit:") {
-            failed = true
+        let verdict = run_case(root, harness, id, profile, mut cache)
+        let (row, message) = match string.split_once(verdict, "\t") {
+            Some((head, tail)) => (string.from(head), "\t\(tail)"),
+            None => (clone(verdict), ""),
+        }
+        let actual = if let Some((_, reason)) = string.split_once(row, "outside:") {
+            outside += 1
+            string.from(reason)
+        } else {
+            let kind = outcome(row)
+            match kind {
+                "pass" => {
+                    passed += 1
+                },
+                "limit" => {
+                    limited += 1
+                },
+                _ => {
+                    failed += 1
+                },
+            }
+            take kind
+        }
+        result.unwrap(stdout.write(out, "\(row)\t\(id)\(message)\n"))
+        if actual != pinned {
+            list.push(mut changed, "\(id)\tpinned \(pinned)\tnow \(actual)\(message)")
         }
     }
-    // A changed inventory or a loss of successful executions is a separate
-    // regression from a known semantic failure. Only the specified syntax and runtime errors count as negative passes.
-    if cursor != string.byte_len(partition) || total != 54426 || passed < 24947 {
-        return Error(Exit(status: 2))
+    assert(cursor == string.byte_len(partition))
+    assert(known_at == string.byte_len(known))
+    result
+        .unwrap(stdout.write(
+        out, "# pass \(passed) fail \(failed) limit \(limited) outside \(outside) changed \(list.len(changed))\n",
+    ))
+    for line in changed {
+        result.unwrap(stdout.write(out, "# changed\t\(line)\n"))
     }
-    if failed {
+    if list.len(changed) > 0 {
         return Error(Exit(status: 1))
     }
     Ok(())

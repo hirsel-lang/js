@@ -97,7 +97,8 @@ fn relink(mut vm: Vm, target: u64, proto: u64) -> Result[(), u64] {
     if vm.h.objs[int.widen(object)].proto == parent {
         return Ok(())
     }
-    if object == vm.h.proto_object || vm.h.objs[int.widen(object)].frozen {
+    if object == vm.h.proto_object
+        || vm.h.objs[int.widen(object)].integrity != heap.OBJ_EXTENSIBLE {
         return Err_type(mut vm, "Cannot change the prototype of this object")
     }
     if on_chain(mut vm, parent, object)? {

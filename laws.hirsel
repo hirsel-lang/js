@@ -2541,6 +2541,10 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (328u32, string.from("new WeakMap().set({}, 1)")))
     list.push(mut table, (329u32, string.from("new WeakMap().has({})")))
     list.push(mut table, (330u32, string.from("new WeakMap().delete({})")))
+    list.push(mut table, (331u32, string.from("Object.seal({})")))
+    list.push(mut table, (332u32, string.from("Object.isSealed({})")))
+    list.push(mut table, (333u32, string.from("Object.preventExtensions({})")))
+    list.push(mut table, (334u32, string.from("Object.isExtensible({})")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -2991,6 +2995,11 @@ fn law_weakmap() -> Result[(), ()] {
     )
     let o2 = finish_cell(mut c2)
     assert(o2.value_json == Some(clone(b"[7,true]")))
+    // Sealing, preventExtensions, isExtensible, isSealed, and isFrozen consistency.
+    assert_js(
+        "const E = Object.isExtensible, S = Object.isSealed, F = Object.isFrozen, P = Object.preventExtensions; const r = []; for (const p of [undefined, null, 1, 'a', true, 1n, Symbol()]) r.push(!E(p) && S(p) && F(p) && P(p) === p && Object.seal(p) === p && Object.freeze(p) === p); const empty = P({}); const acc = Object.seal({ get x() { return 1; } }); const ro = P(Object.defineProperty({}, 'a', { value: 1, writable: false, configurable: false })); const rw = P(Object.defineProperty({}, 'a', { value: 1, writable: true, configurable: false })); const cfg = P({ a: 1 }); cfg.a = 2; delete cfg.a; const sealed = Object.seal({ a: 1 }); sealed.a = 9; let addErr = '', delErr = '', protoErr = '', redefErr = ''; try { sealed.b = 2; } catch (e) { addErr = e.name; } try { delete sealed.a; } catch (e) { delErr = e.name; } try { Object.setPrototypeOf(sealed, null); } catch (e) { protoErr = e.name; } Object.defineProperty(sealed, 'a', { writable: false }); try { sealed.a = 3; } catch (e) { redefErr = e.name; } const arr = Object.seal([1, 2]); arr[0] = 5; let arrPush = '', arrPop = ''; try { arr.push(3); } catch (e) { arrPush = e.name; } try { arr.pop(); } catch (e) { arrPop = e.name; } const u8 = Object.seal(new Uint8Array(2)); u8[0] = 7; return [r.every(Boolean), !E(empty) && S(empty) && F(empty), S(acc) && F(acc), S(ro) && F(ro), S(rw) && !F(rw), S(cfg) && F(cfg), S(sealed) && F(sealed), sealed.a, addErr, delErr, protoErr, redefErr, arr[0], arrPush, arrPop, S(arr) && !F(arr), S(u8) && !F(u8), u8[0]]",
+        "[true,true,true,true,true,true,true,9,\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",5,\"TypeError\",\"TypeError\",true,true,7]",
+    )
     Ok(())
 }
 

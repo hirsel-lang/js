@@ -400,6 +400,7 @@ fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
     } else {
         heap.shape_lookup(vm.h, vm.h.objs[int.widen(oid)].shape, key)
     }
+    let sealed = iter_object(target) && is_sealed_flag(vm, target)
     let frozen = iter_object(target) && is_frozen(vm, target)
     let id = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
         Ok(id) => id,
@@ -441,7 +442,7 @@ fn get_descriptor(mut vm: Vm, target: u64, key: u32) -> Result[u64, u64] {
         (index, !string && !fixed && !(array && key == vm.key_length))
     }
     def_data_prop(mut vm, id, "enumerable", val.box_bool(enumerable))?
-    def_data_prop(mut vm, id, "configurable", val.box_bool(configurable && !frozen))?
+    def_data_prop(mut vm, id, "configurable", val.box_bool(configurable && !sealed))?
     Ok(val.box_obj(val.KIND_OBJ, id))
 }
 
@@ -464,6 +465,8 @@ fn descriptor_field(field: u64, fallback: u64) -> u64 {
 fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
     let oid = member_object(mut vm, w.object)?
     let owner: u64 = int.widen(oid)
+    let extensible = is_extensible(vm, w.object)
+    let sealed = is_sealed_flag(vm, w.object)
     let frozen = is_frozen(vm, w.object)
     let data = w.fields[2] != val.HOLE || w.fields[3] != val.HOLE
     let accessor = w.fields[4] != val.HOLE || w.fields[5] != val.HOLE
@@ -483,8 +486,8 @@ fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
         }
     }
     let Some(old) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, w.key) else {
-        if frozen {
-            return Err_type(mut vm, "Cannot define a property on a frozen object")
+        if !extensible {
+            return Err_type(mut vm, "Cannot define a property on a non-extensible object")
         }
         let enumerable = descriptor_flag(vm, w.fields[0], false)
         let configurable = descriptor_flag(vm, w.fields[1], false)
@@ -539,16 +542,16 @@ fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
     )
     let second = descriptor_field(w.fields[5], setter)
     let enumerable = descriptor_flag(vm, w.fields[0], old.enumerable)
-    let configurable = descriptor_flag(vm, w.fields[1], old.configurable && !frozen)
-    let writable = !pair && descriptor_flag(vm, w.fields[3], old.writable && !frozen)
-    if !old.configurable || frozen {
+    let old_configurable = old.configurable && !sealed
+    let old_writable = old.writable && !frozen
+    let configurable = descriptor_flag(vm, w.fields[1], old_configurable)
+    let writable = !pair && descriptor_flag(vm, w.fields[3], old_writable)
+    if !old_configurable {
         if configurable
             || enumerable != old.enumerable
             || pair != was_pair
             || (pair && (!same_value(vm, previous, first) || !same_value(vm, setter, second)))
-            || (
-                !pair && (!old.writable || frozen) && (writable || !same_value(vm, previous, first))
-            ) {
+            || (!pair && !old_writable && (writable || !same_value(vm, previous, first))) {
             return Err_type(mut vm, "Cannot redefine non-configurable property")
         }
         if frozen {
@@ -642,6 +645,16 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
             return Ok(finish_definition(w))
         }
         if let Some(i) = key_index(vm, w.key) {
+            if !is_extensible(vm, w.object)
+                && (
+                    i >= before
+                        || (
+                            vm.h.arrs[id].elems[i] == val.HOLE
+                                && option.is_none(own_prop(vm, w.object, w.key))
+                        )
+                ) {
+                return Err_type(mut vm, "Cannot define property on non-extensible array")
+            }
             if i >= before {
                 w.resize = Some(prepare_resize(mut vm, w.object, i + 1, None, val.UNDEFINED)?)
                 w.phase = DescriptorResize
@@ -652,7 +665,15 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
             if value != val.HOLE {
                 if let Error(
                     take e,
-                ) = heap.obj_def_data(mut vm.h, props, w.key, value, true, true, true) {
+                ) = heap.materialize_data(
+                    mut vm.h,
+                    props,
+                    w.key,
+                    value,
+                    true,
+                    !is_frozen(vm, w.object),
+                    !is_sealed_flag(vm, w.object),
+                ) {
                     return Err_range(mut vm, take e)
                 }
                 vm.h.arrs[id].elems[i] = val.HOLE

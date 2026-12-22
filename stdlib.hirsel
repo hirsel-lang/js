@@ -632,7 +632,7 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
         let nid = heap.alloc_native(mut vm.h, NHostTool(clone(tname)), clone(tname), val.UNDEFINED)?
         def_obj_prop(mut vm, tools_ns, tname, val.box_obj(val.KIND_NATIVE, nid))?
     }
-    vm.h.objs[int.widen(tools_ns)].frozen = true
+    vm.h.objs[int.widen(tools_ns)].integrity = heap.OBJ_FROZEN
     def_global(mut vm, string.from("tools"), val.box_obj(val.KIND_OBJ, tools_ns))?
     install_intrinsics(mut vm)
 }
@@ -1096,12 +1096,58 @@ fn unbox_primitive(vm: Vm, receiver: u64) -> u64 {
     }
 }
 
-fn is_frozen(vm: Vm, v: u64) -> bool {
+fn obj_integrity(vm: Vm, v: u64) -> u8 {
     if !iter_object(v) {
-        return true
+        return heap.OBJ_FROZEN
     }
     let props = own_props(vm, v)
-    props != heap.NO_HANDLE && vm.h.objs[int.widen(props)].frozen
+    if props == heap.NO_HANDLE {
+        heap.OBJ_EXTENSIBLE
+    } else {
+        vm.h.objs[int.widen(props)].integrity
+    }
+}
+
+fn is_extensible(vm: Vm, v: u64) -> bool {
+    iter_object(v) && obj_integrity(vm, v) == heap.OBJ_EXTENSIBLE
+}
+
+fn is_sealed_flag(vm: Vm, v: u64) -> bool {
+    !iter_object(v) || obj_integrity(vm, v) >= heap.OBJ_SEALED
+}
+
+fn is_frozen(vm: Vm, v: u64) -> bool {
+    !iter_object(v) || obj_integrity(vm, v) >= heap.OBJ_FROZEN
+}
+
+fn prevent_extensions_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
+    if !iter_object(v) {
+        return Ok(v)
+    }
+    let props = member_object(mut vm, v)?
+    let oid: u64 = int.widen(props)
+    if vm.h.objs[oid].integrity < heap.OBJ_NON_EXTENSIBLE {
+        vm.h.objs[oid].integrity = heap.OBJ_NON_EXTENSIBLE
+    }
+    if val.is_kind(v, val.KIND_ARR) {
+        vm.h.arrs[int.widen(val.unbox_handle(v))].indexed_descriptors = true
+    }
+    Ok(v)
+}
+
+fn seal_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
+    if !iter_object(v) {
+        return Ok(v)
+    }
+    let props = member_object(mut vm, v)?
+    let oid: u64 = int.widen(props)
+    if vm.h.objs[oid].integrity < heap.OBJ_SEALED {
+        vm.h.objs[oid].integrity = heap.OBJ_SEALED
+    }
+    if val.is_kind(v, val.KIND_ARR) {
+        vm.h.arrs[int.widen(val.unbox_handle(v))].indexed_descriptors = true
+    }
+    Ok(v)
 }
 
 fn freeze_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
@@ -1113,8 +1159,91 @@ fn freeze_value(mut vm: Vm, v: u64) -> Result[u64, u64] {
         return Err_type(mut vm, "cannot freeze a non-empty typed array")
     }
     let props = member_object(mut vm, v)?
-    vm.h.objs[int.widen(props)].frozen = true
+    vm.h.objs[int.widen(props)].integrity = heap.OBJ_FROZEN
+    if val.is_kind(v, val.KIND_ARR) {
+        let aid: u64 = int.widen(val.unbox_handle(v))
+        vm.h.arrs[aid].indexed_descriptors = true
+        vm.h.arrs[aid].fixed_length = true
+    } else if val.is_kind(v, val.KIND_REGEX) {
+        vm.h.regexes[int.widen(val.unbox_handle(v))].fixed_index = true
+    }
     Ok(v)
+}
+
+/// ECMA-262 §7.3.15 TestIntegrityLevel(O, level).
+fn test_integrity(mut vm: Vm, v: u64, frozen: bool) -> Result[bool, u64] {
+    if !iter_object(v) {
+        return Ok(true)
+    }
+    let level = obj_integrity(vm, v)
+    if level == heap.OBJ_EXTENSIBLE {
+        return Ok(false)
+    }
+    if !frozen && level >= heap.OBJ_SEALED {
+        return Ok(true)
+    }
+    if frozen && level >= heap.OBJ_FROZEN {
+        return Ok(true)
+    }
+    let props = own_props(vm, v)
+    let sh_id = vm.h.objs[int.widen(props)].shape
+    let prop_count = list.len(vm.h.shapes[int.widen(sh_id)].props)
+    if prop_count > 0 {
+        admit_bulk(mut vm, prop_count)?
+    }
+    if val.is_kind(v, val.KIND_BYTES) {
+        if frozen && list.len(vm.h.bytes_list[int.widen(val.unbox_handle(v))].data) != 0 {
+            return Ok(false)
+        }
+    } else if val.is_kind(v, val.KIND_REGEX) {
+        if frozen && !vm.h.regexes[int.widen(val.unbox_handle(v))].fixed_index {
+            return Ok(false)
+        }
+    } else if val.is_kind(v, val.KIND_ARR) {
+        let aid: u64 = int.widen(val.unbox_handle(v))
+        if frozen && !vm.h.arrs[aid].fixed_length {
+            return Ok(false)
+        }
+        let elems = list.len(vm.h.arrs[aid].elems)
+        if elems > 0 {
+            admit_bulk(mut vm, elems)?
+            let mut i: u64 = 0
+            while i < elems {
+                if vm.h.arrs[aid].elems[i] != val.HOLE {
+                    return Ok(false)
+                }
+                i += 1
+            }
+        }
+    } else if is_callable(v) {
+        if level < heap.OBJ_SEALED {
+            if (function_owns(vm, v, vm.key_name) && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_name)))
+                || (
+                    function_owns(vm, v, vm.key_length)
+                        && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_length))
+                ) {
+                return Ok(false)
+            }
+        }
+        if frozen
+            && val.is_kind(v, val.KIND_CLOSURE)
+            && has_own_key(vm, v, vm.key_prototype)
+            && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_prototype)) {
+            return Ok(false)
+        }
+    }
+    for sp in vm.h.shapes[int.widen(sh_id)].props {
+        if heap.private_key(sp.key) {
+            continue
+        }
+        if level < heap.OBJ_SEALED && sp.configurable {
+            return Ok(false)
+        }
+        if frozen && sp.kind == heap.PROP_DATA && sp.writable {
+            return Ok(false)
+        }
+    }
+    Ok(true)
 }
 
 fn invoke_builtin(
@@ -1153,7 +1282,19 @@ fn invoke_builtin(
         return freeze_value(mut vm, arg_or(args, 0))
     }
     if bid == B_OBJ_IS_FROZEN {
-        return Ok(val.box_bool(is_frozen(vm, arg_or(args, 0))))
+        return Ok(val.box_bool(test_integrity(mut vm, arg_or(args, 0), true)?))
+    }
+    if bid == B_OBJ_SEAL {
+        return seal_value(mut vm, arg_or(args, 0))
+    }
+    if bid == B_OBJ_IS_SEALED {
+        return Ok(val.box_bool(test_integrity(mut vm, arg_or(args, 0), false)?))
+    }
+    if bid == B_OBJ_PREVENT_EXT {
+        return prevent_extensions_value(mut vm, arg_or(args, 0))
+    }
+    if bid == B_OBJ_IS_EXTENSIBLE {
+        return Ok(val.box_bool(is_extensible(vm, arg_or(args, 0))))
     }
     if bid == B_OBJ_HAS_OWN {
         let t = arg_or(args, 0)
@@ -3230,7 +3371,15 @@ const B_WEAKMAP_HAS: u32 = 329u32
 
 const B_WEAKMAP_DELETE: u32 = 330u32
 
-pkg const BUILTIN_END: u32 = 331u32
+const B_OBJ_SEAL: u32 = 331u32
+
+const B_OBJ_IS_SEALED: u32 = 332u32
+
+const B_OBJ_PREVENT_EXT: u32 = 333u32
+
+const B_OBJ_IS_EXTENSIBLE: u32 = 334u32
+
+pkg const BUILTIN_END: u32 = 335u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

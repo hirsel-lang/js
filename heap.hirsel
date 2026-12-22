@@ -118,13 +118,21 @@ pkg const SUB_GENERIC_VALUES: u8 = 20u8
 
 pkg const SUB_GENERIC_ENTRIES: u8 = 21u8
 
+pkg const OBJ_EXTENSIBLE: u8 = 0u8
+
+pkg const OBJ_NON_EXTENSIBLE: u8 = 1u8
+
+pkg const OBJ_SEALED: u8 = 2u8
+
+pkg const OBJ_FROZEN: u8 = 3u8
+
 pkg type JsObj: send {
     alive: bool,
     mark: bool, // marked when equal to the heap's `gc_bit`
     shape: u32,
     proto: u32, // NO_HANDLE or object handle
     slots: List[u64],
-    frozen: bool,
+    integrity: u8,
     sub_kind: u8,
     // Auxiliary payload for Date (ms bits as i64), Error stack, URL params, etc.
     aux_i64: i64,
@@ -559,7 +567,7 @@ pkg fn alloc_obj_raw(mut h: JsHeap, proto: u32, sub_kind: u8) -> u32 {
         shape: 0u32,
         proto: proto,
         slots: list.new(),
-        frozen: false,
+        integrity: OBJ_EXTENSIBLE,
         sub_kind: sub_kind,
         aux_i64: 0i64,
         boxed: val.UNDEFINED,
@@ -1209,24 +1217,49 @@ pkg fn obj_def_data(
     writable: bool,
     configurable: bool,
 ) -> Result[bool, String] {
-    if h.objs[int.widen(obj_id)].frozen {
-        return Ok(false)
-    }
-    let sh_id = h.objs[int.widen(obj_id)].shape
+    let oid: u64 = int.widen(obj_id)
+    let sh_id = h.objs[oid].shape
     if let Some(sp) = shape_lookup(h, sh_id, key) {
-        if sp.kind == PROP_DATA && sp.writable {
+        if sp.kind == PROP_DATA && sp.writable && h.objs[oid].integrity < OBJ_FROZEN {
             gc_shade(mut h, value)
-            h.objs[int.widen(obj_id)].slots[int.widen(sp.slot)] = value
+            h.objs[oid].slots[int.widen(sp.slot)] = value
             return Ok(true)
         }
         return Ok(false) // caller handles setter invocation!
+    }
+    if h.objs[oid].integrity != OBJ_EXTENSIBLE {
+        return Ok(false)
     }
     charge(mut h, bytes[u64])?
     let next_sh = shape_add_data(mut h, sh_id, key, enumerable, writable, configurable)?
     set_shape(mut h, obj_id, next_sh)
     gc_shade(mut h, value)
-    list.push(mut h.objs[int.widen(obj_id)].slots, value)
+    list.push(mut h.objs[oid].slots, value)
     Ok(true)
+}
+
+/// Materializes an existing virtual data property (such as a dense array element) into `obj_id`'s
+/// shape regardless of `obj_id.integrity`.
+pkg fn materialize_data(
+    mut h: JsHeap,
+    obj_id: u32,
+    key: u32,
+    value: u64,
+    enumerable: bool,
+    writable: bool,
+    configurable: bool,
+) -> Result[(), String] {
+    let oid: u64 = int.widen(obj_id)
+    let sh_id = h.objs[oid].shape
+    if option.is_some(shape_lookup(h, sh_id, key)) {
+        return Ok(())
+    }
+    charge(mut h, bytes[u64])?
+    let next_sh = shape_add_data(mut h, sh_id, key, enumerable, writable, configurable)?
+    set_shape(mut h, obj_id, next_sh)
+    gc_shade(mut h, value)
+    list.push(mut h.objs[oid].slots, value)
+    Ok(())
 }
 
 // Callable length and name predate user-defined string keys. They remain
@@ -1281,9 +1314,9 @@ pkg fn obj_def_accessor(
     fn_val: u64,
     enumerable: bool,
     configurable: bool,
-) -> Result[(), String] {
-    if h.objs[int.widen(obj_id)].frozen {
-        return Ok(())
+) -> Result[bool, String] {
+    if h.objs[int.widen(obj_id)].integrity != OBJ_EXTENSIBLE {
+        return Ok(false)
     }
     gc_shade(mut h, fn_val)
     let sh_id = h.objs[int.widen(obj_id)].shape
@@ -1299,7 +1332,7 @@ pkg fn obj_def_accessor(
                     }
                 )
             h.objs[int.widen(obj_id)].slots[off] = fn_val
-            return Ok(())
+            return Ok(true)
         }
     }
     let count = list.len(h.shapes[int.widen(sh_id)].props) + 1
@@ -1339,7 +1372,7 @@ pkg fn obj_def_accessor(
             val.UNDEFINED
         },
     )
-    Ok(())
+    Ok(true)
 }
 
 // A changed descriptor always gets a different shape. The shape guard on
@@ -1415,7 +1448,7 @@ pkg fn create_data(mut h: JsHeap, id: u32, key: u32, value: u64) -> Result[bool,
     let Some(old) = shape_lookup(h, shape, key) else {
         return obj_set_data(mut h, id, key, value, true)
     }
-    if h.objs[int.widen(id)].frozen || !old.configurable {
+    if h.objs[int.widen(id)].integrity >= OBJ_SEALED || !old.configurable {
         return Ok(false)
     }
     let prop = ShapeProp(
@@ -1435,7 +1468,7 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
     let Some(sp) = shape_lookup(h, sh_id, key) else {
         return true
     }
-    if h.objs[int.widen(obj_id)].frozen || !sp.configurable {
+    if h.objs[int.widen(obj_id)].integrity >= OBJ_SEALED || !sp.configurable {
         return false
     }
     let slot_count = list.len(h.objs[int.widen(obj_id)].slots)

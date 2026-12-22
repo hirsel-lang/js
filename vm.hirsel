@@ -788,7 +788,7 @@ fn function_owns(vm: Vm, target: u64, key: u32) -> bool {
 }
 
 fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
-    if iter_object(target) && is_frozen(vm, target) && has_own_key(vm, target, key) {
+    if iter_object(target) && is_sealed_flag(vm, target) && has_own_key(vm, target, key) {
         return false
     }
     if val.is_kind(target, val.KIND_REGEX) && key == vm.key_last_index {
@@ -1118,7 +1118,7 @@ fn write_inherited(
                 dispatch_call(mut vm, setter, target, [value], false, out)?
                 return Ok(true)
             }
-            if !prop.writable || vm.h.objs[object].frozen {
+            if !prop.writable || vm.h.objs[object].integrity >= heap.OBJ_FROZEN {
                 return Err_type(mut vm, "Cannot assign to read-only property")
             }
             Ok(false)
@@ -2839,7 +2839,9 @@ fn exec_op(
                 let oid: u64 = int.widen(val.unbox_handle(target))
                 let sh = vm.h.objs[oid].shape
                 let ic = vm.ics[p_idx][ic_idx]
-                if ic.shape == sh && ic.kind == heap.PROP_DATA && !vm.h.objs[oid].frozen {
+                if ic.shape == sh
+                    && ic.kind == heap.PROP_DATA
+                    && vm.h.objs[oid].integrity < heap.OBJ_FROZEN {
                     heap.gc_shade(mut vm.h, v)
                     vm.h.objs[oid].slots[int.widen(ic.slot)] = v
                     return Ok(None)
@@ -4369,15 +4371,15 @@ fn install_private(mut vm: Vm, receiver: u64, template: u64) -> Result[(), u64] 
             }
         } else {
             let setter = vm.h.objs[source].slots[slot + 1]
-            if let Error(
-                take e,
-            ) = heap.obj_def_accessor(mut vm.h, target, prop.key, false, value, false, false) {
-                return Err_range(mut vm, take e)
+            match heap.obj_def_accessor(mut vm.h, target, prop.key, false, value, false, false) {
+                Ok(true) => (),
+                Ok(false) => return Err_type(mut vm, "cannot install private accessor"),
+                Error(take e) => return Err_range(mut vm, take e),
             }
-            if let Error(
-                take e,
-            ) = heap.obj_def_accessor(mut vm.h, target, prop.key, true, setter, false, false) {
-                return Err_range(mut vm, take e)
+            match heap.obj_def_accessor(mut vm.h, target, prop.key, true, setter, false, false) {
+                Ok(true) => (),
+                Ok(false) => return Err_type(mut vm, "cannot install private accessor"),
+                Error(take e) => return Err_range(mut vm, take e),
             }
         }
         i += 1
@@ -4504,12 +4506,11 @@ fn define_accessor(
     }
     name_member(mut vm, target, fn_v, key, prefix)?
     let public = !heap.private_key(key)
-    if let Error(
-        take e,
-    ) = heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public && enumerable, public) {
-        return Err_range(mut vm, take e)
+    match heap.obj_def_accessor(mut vm.h, oid, key, is_setter, fn_v, public && enumerable, public) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err_type(mut vm, "cannot define accessor"),
+        Error(take e) => Err_range(mut vm, take e),
     }
-    Ok(())
 }
 
 // Cells and nested functions are strict. A call in return position emits a

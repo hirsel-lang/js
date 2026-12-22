@@ -45,9 +45,9 @@ the reflection it would need to be observed fully is outside the surface.
   writes, accessors, deletion, membership, hasOwnProperty, isPrototypeOf,
   propertyIsEnumerable and toString. Object statics are create, getPrototypeOf,
   setPrototypeOf, keys, values, entries, fromEntries, assign, freeze, isFrozen,
-  hasOwn, is, groupBy, defineProperty, defineProperties,
-  getOwnPropertyDescriptor, getOwnPropertyDescriptors, getOwnPropertyNames
-  and getOwnPropertySymbols.
+  seal, isSealed, preventExtensions, isExtensible, hasOwn, is, groupBy,
+  defineProperty, defineProperties, getOwnPropertyDescriptor,
+  getOwnPropertyDescriptors, getOwnPropertyNames and getOwnPropertySymbols.
   Callables have call, apply and bind.
 - Array statics are isArray, of and from. Operations are push, pop, shift,
   unshift, slice, splice, concat, join, indexOf, lastIndexOf, includes, at,
@@ -96,8 +96,7 @@ result without running guest code.
 
 These join the surface in this order, and stay outside until they do:
 
-1. Object.seal, isSealed, preventExtensions and isExtensible.
-2. Reflect, starting with construct and ownKeys.
+1. Reflect, starting with construct and ownKeys.
 
 Proxy stays outside. Any object could be one, so every property read, write,
 deletion, membership test, key list and call in the VM would first have to

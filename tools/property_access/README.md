@@ -11,7 +11,7 @@ For each revision, stage the same consumer as in the Test262 workflow, using
 `hirsel build consumer --frozen --release --grant Clock --grant Stdout -o access`.
 Run both programs on the same core, alternating the order to check variance.
 
-On one Intel Core i9-13900, CPU 21, Direct 8728e122, the three paired
+On one Intel Core i9-13900, CPU 21, Hirsel 8728e122, the three paired
 measurements used order AB, BA, AB. A is d6bb559 and B is this change.
 
 | Revision | Elapsed ms | Median ms |

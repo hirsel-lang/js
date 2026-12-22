@@ -43,7 +43,7 @@ the reflection it would need to be observed fully is outside the surface.
 
 - Object literals (including `__proto__` property syntax), property reads and
   writes, accessors, deletion, membership, hasOwnProperty, isPrototypeOf,
-  propertyIsEnumerable and toString. Object statics are create, getPrototypeOf,
+  propertyIsEnumerable, toString, toLocaleString and valueOf. Object statics are create, getPrototypeOf,
   setPrototypeOf, keys, values, entries, fromEntries, assign, freeze, isFrozen,
   seal, isSealed, preventExtensions, isExtensible, hasOwn, is, groupBy,
   defineProperty, defineProperties, getOwnPropertyDescriptor,
@@ -53,15 +53,17 @@ the reflection it would need to be observed fully is outside the surface.
   unshift, slice, splice, concat, join, indexOf, lastIndexOf, includes, at,
   reverse, toReversed, sort, toSorted, fill, flat, flatMap, map, filter,
   reduce, reduceRight, forEach, find, findIndex, findLast, findLastIndex,
-  some, every, entries, keys, values, with, toSpliced and toString.
+  some, every, entries, keys, values, with, toSpliced, toString and
+  toLocaleString.
 - String statics are fromCharCode, fromCodePoint and raw. Operations are charAt,
   charCodeAt, codePointAt, at, slice, substring, substr, indexOf, lastIndexOf,
   includes, startsWith, endsWith, split, replace, replaceAll, match,
   matchAll, search, trim, trimStart, trimEnd, padStart, padEnd, repeat,
-  toUpperCase, toLowerCase, localeCompare and concat.
+  toUpperCase, toLowerCase, toLocaleUpperCase, toLocaleLowerCase (both without
+  locale tailoring), localeCompare and concat.
 - Boolean, Number, BigInt and Symbol conversion, numeric parsing and finite,
-  integer, safe-integer and NaN checks. Number supports toFixed, toString and
-  toLocaleString. BigInt supports toString and toLocaleString. Symbol keys
+  integer, safe-integer and NaN checks. Number supports toFixed,
+  toExponential, toPrecision, toString and toLocaleString. BigInt supports toString and toLocaleString. Symbol keys
   and iterator, asyncIterator, toStringTag and toPrimitive are in scope, and
   so is a Symbol's description.
 - Math constants and abs, floor, ceil, round, trunc, sqrt, cbrt, pow, min,

@@ -1940,6 +1940,56 @@ fn invoke_builtin(
             alloc_str_val(mut vm, num_to_fixed(f, d))
         }
     }
+    if bid == B_NUM_TO_EXPONENTIAL || bid == B_NUM_TO_PRECISION {
+        let f = val.unbox_f64(unbox_primitive(vm, recv))
+        let wanted = arg_or(args, 0)
+        if wanted == val.UNDEFINED {
+            return alloc_str_val(
+                mut vm,
+                if bid == B_NUM_TO_PRECISION {
+                    num_to_string(f)
+                } else {
+                    num_to_exponential(f, None)
+                },
+            )
+        }
+        let n = to_number(mut vm, wanted)?
+        if !std.float.is_finite(f) {
+            return alloc_str_val(mut vm, num_to_string(f))
+        }
+        let digits = if std.float.is_nan(n) {
+            0.0
+        } else {
+            float.trunc(n)
+        }
+        let least: f64 = if bid == B_NUM_TO_PRECISION {
+            1.0
+        } else {
+            0.0
+        }
+        if float.lt(digits, least) || float.gt(digits, 100.0) {
+            return Err_range(mut vm, string.from("number of digits is out of range"))
+        }
+        let count: u64 = result.unwrap(float.to_int(digits))
+        return alloc_str_val(
+            mut vm,
+            if bid == B_NUM_TO_PRECISION {
+                num_to_precision(f, count)
+            } else {
+                num_to_exponential(f, Some(count))
+            },
+        )
+    }
+    if bid == B_OBJ_VALUE_OF {
+        if nullish(recv) {
+            return Err_type(mut vm, "valueOf requires a receiver")
+        }
+        return if iter_object(recv) {
+            Ok(recv)
+        } else {
+            box_primitive(mut vm, recv)
+        }
+    }
     if bid == B_NUM_TO_STR {
         return {
             let f = val.unbox_f64(unbox_primitive(vm, recv))
@@ -3529,7 +3579,17 @@ const B_SYM_FOR: u32 = 343u32
 
 const B_SYM_KEY_FOR: u32 = 344u32
 
-pkg const BUILTIN_END: u32 = 345u32
+const B_OBJ_VALUE_OF: u32 = 345u32
+
+const B_OBJ_TO_LOCALE: u32 = 346u32
+
+const B_ARR_TO_LOCALE: u32 = 347u32
+
+const B_NUM_TO_EXPONENTIAL: u32 = 348u32
+
+const B_NUM_TO_PRECISION: u32 = 349u32
+
+pkg const BUILTIN_END: u32 = 350u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

@@ -1,4 +1,10 @@
-pkg type JoinPhase: send = JoinSeparator | JoinRead | JoinValue | JoinCopy(u64, u64)
+pkg type JoinPhase: send =
+    JoinSeparator
+    | JoinRead
+    | JoinMethod
+    | JoinText
+    | JoinValue
+    | JoinCopy(u64, u64)
 
 pkg type JoinFrame: send {
     array: u64,
@@ -14,6 +20,7 @@ pkg type JoinWork: send {
     convert: CoerceWork,
     out: Bytes,
     default_separator: u64,
+    locale: bool,
     reserved: u64
 }
 
@@ -45,15 +52,22 @@ fn join_push(
     Ok(())
 }
 
-fn start_join_work(mut vm: Vm, recv: u64, args: List[u64]) -> Result[JoinWork, u64] {
+fn start_join_work(mut vm: Vm, recv: u64, args: List[u64], locale: bool) -> Result[JoinWork, u64] {
     let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
-    start_join_width(mut vm, recv, arg_or(args, 0), width)
+    start_join_width(mut vm, recv, arg_or(args, 0), width, locale)
 }
 
-fn start_join_width(mut vm: Vm, recv: u64, separator: u64, width: u64) -> Result[JoinWork, u64] {
+/// Array.prototype.toLocaleString joins with commas and asks each element for its own text.
+fn start_join_width(
+    mut vm: Vm,
+    recv: u64,
+    separator: u64,
+    width: u64,
+    locale: bool,
+) -> Result[JoinWork, u64] {
     let comma = val.box_str(intern_or_throw(mut vm, string.from(","))?)
     let mut work = JoinWork(
-        phase: if separator == val.UNDEFINED {
+        phase: if locale || separator == val.UNDEFINED {
             JoinRead
         } else {
             JoinSeparator
@@ -62,6 +76,7 @@ fn start_join_width(mut vm: Vm, recv: u64, separator: u64, width: u64) -> Result
         convert: coerce_start(separator, true),
         out: list.new(),
         default_separator: comma,
+        locale: locale,
         reserved: 0,
     )
     join_push(mut vm, mut work, recv, comma, width)?
@@ -79,6 +94,14 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
                 },
                 take next => return Ok(take next),
             }
+        },
+        JoinMethod => {
+            work.phase = JoinText
+            return Ok(Invoke(option.unwrap(reply), work.convert.value, list.new()))
+        },
+        JoinText => {
+            work.convert = coerce_start(option.unwrap(reply), true)
+            work.phase = JoinValue
         },
         JoinValue => {
             match coerce_step(mut vm, mut work.convert, reply)? {
@@ -135,6 +158,23 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
             }
             work.stack[depth - 1].index += 1
             work.stack[depth - 1].needs_separator = true
+            if work.locale {
+                if nullish(value) {
+                    return Ok(Continue)
+                }
+                work.convert = coerce_start(value, true)
+                let key = intern_or_throw(mut vm, "toLocaleString")?
+                return match read_prop(mut vm, value, key)? {
+                    Getter(g) => {
+                        work.phase = JoinMethod
+                        Ok(Invoke(g, value, list.new()))
+                    },
+                    Value(method) => {
+                        work.phase = JoinText
+                        Ok(Invoke(method, value, list.new()))
+                    },
+                }
+            }
             if val.is_kind(value, val.KIND_ARR) {
                 for ancestor in work.stack {
                     if ancestor.array == value {

@@ -85,7 +85,7 @@ pkg type CallbackOp: send =
     | GenStep(GenStepWork)
     | GuestIter(IterWork)
     | Cursor(CursorWork)
-    | DateJson(DateJsonWork)
+    | CallMethod(MethodWork)
     | PromiseIter(PromiseIterWork)
     | FromAsync(FromAsyncWork)
     | ResolveElement(u32, u64, u64)
@@ -217,8 +217,9 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
     if generic_resize(work.bid) {
         return start_generic_resize(mut vm, mut work)
     }
-    if work.bid == B_ARR_JOIN {
-        return Ok(JoinLike(start_join_width(mut vm, work.recv, work.callback, work.size)?))
+    if work.bid == B_ARR_JOIN || work.bid == B_ARR_TO_LOCALE {
+        let locale = work.bid == B_ARR_TO_LOCALE
+        return Ok(JoinLike(start_join_width(mut vm, work.recv, work.callback, work.size, locale)?))
     }
     if work.bid == B_ARR_SORT {
         if work.size < 2 {
@@ -584,6 +585,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
                 uses_bulk_array(bid)
                     || uses_array_edit(bid)
                     || bid == B_ARR_JOIN
+                    || bid == B_ARR_TO_LOCALE
                     || bid == B_ARR_FLAT
                     || bid == B_ARR_SORT
                     || bid == B_ARR_TO_SORTED
@@ -598,6 +600,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_FROM_ASYNC_ERR
         || bid == B_ITER_NEXT
         || bid == B_DATE_JSON
+        || bid == B_OBJ_TO_LOCALE
         || bid == B_DATE_PRIMITIVE
         || bid == B_MAP_FOR_EACH
         || bid == B_SET_FOR_EACH
@@ -762,7 +765,10 @@ fn prepare_callback_op(
         } else {
             box_primitive(mut vm, recv)?
         }
-        return Ok(DateJson(DateJsonWork(convert: coerce_start(obj, false), phase: DateValue)))
+        return Ok(CallMethod(MethodWork(convert: coerce_start(obj, false), phase: JsonValue)))
+    }
+    if bid == B_OBJ_TO_LOCALE {
+        return Ok(CallMethod(MethodWork(convert: coerce_start(recv, true), phase: LocaleText)))
     }
     if bid == B_ITER_NEXT {
         if !public_iterator(vm, recv) {
@@ -826,8 +832,8 @@ fn prepare_callback_op(
     if bid == B_STR_RAW {
         return Ok(StringRaw(start_string_raw(mut vm, args)?))
     }
-    if bid == B_ARR_JOIN {
-        return Ok(Join(start_join_work(mut vm, recv, args)?))
+    if bid == B_ARR_JOIN || bid == B_ARR_TO_LOCALE {
+        return Ok(Join(start_join_work(mut vm, recv, args, bid == B_ARR_TO_LOCALE)?))
     }
     if bid == B_ARR_FLAT {
         let size = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
@@ -946,7 +952,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         GenStep(mut work) => gen_step(mut vm, mut work, reply),
         GuestIter(mut work) => guest_iter_step(mut vm, mut work, reply),
         Cursor(mut work) => cursor_step(mut vm, mut work, reply),
-        DateJson(mut work) => date_json_step(mut vm, mut work, reply),
+        CallMethod(mut work) => method_step(mut vm, mut work, reply),
         PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
         FromAsync(mut work) => from_async_step(mut vm, mut work, reply),
         ResolveElement(bid, cell, value) => resolve_element(mut vm, bid, cell, value, reply),
@@ -999,7 +1005,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         GenStep(_) => 0,
         GuestIter(_) => 0,
         Cursor(_) => 0,
-        DateJson(_) => 0,
+        CallMethod(_) => 0,
         PromiseIter(_) | FromAsync(_) | ResolveElement(_, _, _) => 0,
         Collect(w) => w.reserved,
         Settle(_) => 0,
@@ -1238,7 +1244,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
         },
-        DateJson(w) => {
+        CallMethod(w) => {
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
         },

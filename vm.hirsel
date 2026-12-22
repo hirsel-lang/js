@@ -760,7 +760,7 @@ fn ordinary_array_walk(vm: Vm, target: u64, bid: u32) -> bool {
         return true
     }
     let id: u64 = int.widen(val.unbox_handle(target))
-    if bid == B_ARR_JOIN || bid == B_ARR_FLAT {
+    if bid == B_ARR_JOIN || bid == B_ARR_TO_LOCALE || bid == B_ARR_FLAT {
         return false
     }
     array_special(vm, id)
@@ -3692,8 +3692,11 @@ fn dispatch_call(
                     ret_reg,
                 )
             }
-            if bid >= B_NUM_TO_FIXED
-                && bid <= B_NUM_TO_LOCALE_STR
+            if (
+                (bid >= B_NUM_TO_FIXED && bid <= B_NUM_TO_LOCALE_STR)
+                    || bid == B_NUM_TO_EXPONENTIAL
+                    || bid == B_NUM_TO_PRECISION
+            )
                 && !val.is_number(unbox_primitive(vm, target)) {
                 return Err_type(
                     mut vm,
@@ -3722,6 +3725,7 @@ fn dispatch_call(
                     || bid == B_ARR_FILL
                     || bid == B_ARR_REVERSE
                     || bid == B_ARR_JOIN
+                    || bid == B_ARR_TO_LOCALE
                     || bid == B_ARR_SORT
                     || bid == B_ARR_FLAT
             )

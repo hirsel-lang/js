@@ -125,17 +125,10 @@ include	testBigIntTypedArray.js	binary
 include	dynamicImport.js	modules
 include	testIntl.js	internationalization
 marker	$262	realm
-path	test/built-ins/Object/prototype/toLocaleString/	extensions
-path	test/built-ins/Object/prototype/valueOf/	extensions
 path	test/built-ins/Array/prototype/copyWithin/	extensions
-path	test/built-ins/Array/prototype/toLocaleString/	extensions
 path	test/built-ins/String/prototype/normalize/	extensions
-path	test/built-ins/String/prototype/toLocaleLowerCase/	extensions
-path	test/built-ins/String/prototype/toLocaleUpperCase/	extensions
 path	test/built-ins/String/prototype/isWellFormed/	extensions
 path	test/built-ins/String/prototype/toWellFormed/	extensions
-path	test/built-ins/Number/prototype/toPrecision/	extensions
-path	test/built-ins/Number/prototype/toExponential/	extensions
 path	test/built-ins/Set/prototype/isSubsetOf/	extensions
 path	test/built-ins/Set/prototype/isSupersetOf/	extensions
 path	test/built-ins/Set/prototype/isDisjointFrom/	extensions

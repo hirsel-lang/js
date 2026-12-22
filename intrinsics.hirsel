@@ -173,6 +173,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("propertyIsEnumerable", B_IS_ENUMERABLE),
             ("isPrototypeOf", B_IS_PROTOTYPE_OF),
             ("toString", B_OBJECT_TAG),
+            ("toLocaleString", B_OBJ_TO_LOCALE),
+            ("valueOf", B_OBJ_VALUE_OF),
         ],
     )?
     let mut s = heap.object_members()
@@ -253,6 +255,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("with", B_ARR_WITH),
             ("toSpliced", B_ARR_TO_SPLICED),
             ("toString", B_ARR_JOIN),
+            ("toLocaleString", B_ARR_TO_LOCALE),
         ],
     )?
     let values = mk_native(mut vm, B_ARR_VALUES, "values")?
@@ -310,6 +313,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("repeat", B_STR_REPEAT),
             ("toUpperCase", B_STR_TO_UPPER),
             ("toLowerCase", B_STR_TO_LOWER),
+            ("toLocaleUpperCase", B_STR_TO_UPPER),
+            ("toLocaleLowerCase", B_STR_TO_LOWER),
             ("localeCompare", B_STR_LOCALE_CMP),
             ("concat", B_STR_CONCAT),
             ("valueOf", B_STRING_VALUE),
@@ -341,6 +346,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         mut p,
         [
             ("toFixed", B_NUM_TO_FIXED),
+            ("toExponential", B_NUM_TO_EXPONENTIAL),
+            ("toPrecision", B_NUM_TO_PRECISION),
             ("toString", B_NUM_TO_STR),
             ("toLocaleString", B_NUM_TO_LOCALE_STR),
             ("valueOf", B_NUMBER_VALUE),
@@ -733,6 +740,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_OBJ_PROTO_TO_STR
         || bid == B_ERROR_TEXT
         || bid == B_OBJECT_TAG
+        || bid == B_OBJ_VALUE_OF
         || bid == B_STRING_VALUE
         || bid == B_NUMBER_VALUE
         || bid == B_BOOLEAN_VALUE

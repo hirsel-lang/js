@@ -80,6 +80,8 @@ fn arg_hint(
             || bid == B_STR_CHAR_CODE_AT
             || bid == B_STR_CODE_POINT_AT
             || bid == B_NUM_TO_FIXED
+            || bid == B_NUM_TO_EXPONENTIAL
+            || bid == B_NUM_TO_PRECISION
             || bid == B_NUM_TO_STR
             || bid == B_BIGINT_TO_STR
             || bid == B_GLOBAL_IS_NAN

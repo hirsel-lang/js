@@ -223,7 +223,8 @@ fn coerce_primitive(value: u64) -> bool {
 }
 
 fn coerce_invoke(mut vm: Vm, mut work: CoerceWork, method: u64) -> Result[CallbackNext, u64] {
-    if !is_callable(method) {
+    // Object.prototype.valueOf returns the object itself, which is never the primitive wanted here.
+    if !is_callable(method) || (work.method != 0 && native_is(vm, method, B_OBJ_VALUE_OF)) {
         if work.method == 0 && method != val.UNDEFINED && method != val.NULL {
             return Err_type(mut vm, string.from("Symbol.toPrimitive is not callable"))
         }
@@ -440,21 +441,17 @@ fn keyed_roots(work: KeyedWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.convert.method)
 }
 
-type DateJsonPhase: send = DateValue | DateMethod | DateResult
+type MethodPhase: send = JsonValue | LocaleText | MethodRead | MethodResult
 
-type DateJsonWork: send {
+type MethodWork: send {
     convert: CoerceWork,
-    phase: DateJsonPhase
+    phase: MethodPhase
 }
 
-fn date_json_step(
-    mut vm: Vm,
-    mut w: DateJsonWork,
-    reply: Option[u64],
-) -> Result[CallbackNext, u64] {
+fn method_step(mut vm: Vm, mut w: MethodWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
     let recv = w.convert.value
     let method = match w.phase {
-        DateValue => {
+        JsonValue => {
             let primitive = match coerce_step(mut vm, mut w.convert, reply)? {
                 Complete(value) => value,
                 take pending => return Ok(take pending),
@@ -465,15 +462,25 @@ fn date_json_step(
             let key = intern_or_throw(mut vm, "toISOString")?
             match read_prop(mut vm, recv, key)? {
                 Getter(g) => {
-                    w.phase = DateMethod
+                    w.phase = MethodRead
                     return Ok(Invoke(g, recv, list.new()))
                 },
                 Value(v) => v,
             }
         },
-        DateMethod => option.unwrap(reply),
-        DateResult => return Ok(Complete(option.unwrap(reply))),
+        LocaleText => {
+            let key = intern_or_throw(mut vm, "toString")?
+            match read_prop(mut vm, recv, key)? {
+                Getter(g) => {
+                    w.phase = MethodRead
+                    return Ok(Invoke(g, recv, list.new()))
+                },
+                Value(v) => v,
+            }
+        },
+        MethodRead => option.unwrap(reply),
+        MethodResult => return Ok(Complete(option.unwrap(reply))),
     }
-    w.phase = DateResult
+    w.phase = MethodResult
     Ok(Invoke(method, recv, list.new()))
 }

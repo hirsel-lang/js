@@ -29,11 +29,16 @@ fn repeat_step(mut vm: Vm, mut work: RepeatWork, reply: Option[u64]) -> Result[C
             take pending => return Ok(take pending),
         }
         let count = to_number(mut vm, value)?
-        if !std.float.is_finite(count) || float.lt(count, 0.0) {
+        let n = if std.float.is_nan(count) {
+            0.0
+        } else {
+            float.trunc(count)
+        }
+        if !std.float.is_finite(n) || float.lt(n, 0.0) {
             return Err_range(mut vm, string.from("Invalid count value"))
         }
         if width != 0 {
-            let Ok(copies) = (float.to_int(float.trunc(count)) : Result[u64, FloatError]) else {
+            let Ok(copies) = (float.to_int(n) : Result[u64, FloatError]) else {
                 vm.stop = Some(js.limit_error(ChargedBytes))
                 return Error(val.UNDEFINED)
             }

@@ -1498,6 +1498,22 @@ fn invoke_builtin(
             str_slice(mut vm, sid, int.narrow(s), int.narrow(e))
         }
     }
+    if bid == B_STR_SUBSTR {
+        return {
+            let sid = val.unbox_str(recv)
+            let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, sid))
+            let s = array_clamp(array_arg_index(mut vm, arg_or(args, 0), 0)?, len)
+            let l = array_arg_index(mut vm, arg_or(args, 1), len)?
+            if s >= len || l <= 0i64 {
+                return Ok(val.box_str(0u32))
+            }
+            let e = order.min(len, s + order.min(l, len))
+            str_slice(mut vm, sid, int.narrow(s), int.narrow(e))
+        }
+    }
+    if bid == B_STR_ITER {
+        return new_cursor(mut vm, recv, heap.SUB_ITER_VALUES)
+    }
     if bid == B_STR_INDEX_OF || bid == B_STR_INCLUDES {
         return {
             let hay = val.unbox_str(recv)
@@ -3396,7 +3412,13 @@ const B_FROM_ASYNC_OK: u32 = 337u32
 
 const B_FROM_ASYNC_ERR: u32 = 338u32
 
-pkg const BUILTIN_END: u32 = 339u32
+const B_STR_RAW: u32 = 339u32
+
+const B_STR_SUBSTR: u32 = 340u32
+
+const B_STR_ITER: u32 = 341u32
+
+pkg const BUILTIN_END: u32 = 342u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

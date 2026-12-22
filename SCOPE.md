@@ -54,8 +54,8 @@ the reflection it would need to be observed fully is outside the surface.
   reverse, toReversed, sort, toSorted, fill, flat, flatMap, map, filter,
   reduce, reduceRight, forEach, find, findIndex, findLast, findLastIndex,
   some, every, entries, keys, values, with, toSpliced and toString.
-- String statics are fromCharCode and fromCodePoint. Operations are charAt,
-  charCodeAt, codePointAt, at, slice, substring, indexOf, lastIndexOf,
+- String statics are fromCharCode, fromCodePoint and raw. Operations are charAt,
+  charCodeAt, codePointAt, at, slice, substring, substr, indexOf, lastIndexOf,
   includes, startsWith, endsWith, split, replace, replaceAll, match,
   matchAll, search, trim, trimStart, trimEnd, padStart, padEnd, repeat,
   toUpperCase, toLowerCase, localeCompare and concat.

@@ -79,6 +79,7 @@ pkg type CallbackOp: send =
     | Join(JoinWork)
     | Flat(FlatWork)
     | Repeat(RepeatWork)
+    | StringRaw(StringRawWork)
     | StringFinish(StringFinishWork)
     | Clone(CloneWork)
     | GenStep(GenStepWork)
@@ -598,6 +599,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_SET_FOR_EACH
         || (bid == B_ARR_CTOR && list.len(args) == 1 && val.is_number(args[0]))
         || (bid == B_STR_REPEAT && val.is_str(recv))
+        || bid == B_STR_RAW
         || uses_regex_work(bid, args)
         || uses_object_work(bid)
         || uses_descriptors(bid)
@@ -807,6 +809,9 @@ fn prepare_callback_op(
     if bid == B_STR_REPEAT {
         return Ok(Repeat(start_repeat_work(recv, args)))
     }
+    if bid == B_STR_RAW {
+        return Ok(StringRaw(start_string_raw(mut vm, args)?))
+    }
     if bid == B_ARR_JOIN {
         return Ok(Join(start_join_work(mut vm, recv, args)?))
     }
@@ -921,6 +926,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Join(mut work) => join_step(mut vm, mut work, reply),
         Flat(mut work) => flat_step(mut vm, mut work, reply),
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
+        StringRaw(mut work) => string_raw_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
         GenStep(mut work) => gen_step(mut vm, mut work, reply),
@@ -973,6 +979,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Join(w) => w.reserved,
         Flat(w) => w.reserved,
         Repeat(w) => w.reserved,
+        StringRaw(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
         GenStep(_) => 0,
@@ -1244,6 +1251,15 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.pending_val)
             heap.root(mut roots, w.reason)
             heap.root(mut roots, val.box_obj(val.KIND_PROMISE, w.out_prom))
+            heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
+        },
+        StringRaw(w) => {
+            heap.root(mut roots, w.template)
+            heap.root(mut roots, w.raw)
+            for s in w.subs {
+                heap.root(mut roots, s)
+            }
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
         },

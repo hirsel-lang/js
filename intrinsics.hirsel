@@ -284,6 +284,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("at", B_STR_AT),
             ("slice", B_STR_SLICE),
             ("substring", B_STR_SUBSTRING),
+            ("substr", B_STR_SUBSTR),
             ("indexOf", B_STR_INDEX_OF),
             ("lastIndexOf", B_STR_LAST_INDEX_OF),
             ("includes", B_STR_INCLUDES),
@@ -309,11 +310,17 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("toString", B_STRING_VALUE),
         ],
     )?
+    let str_iter = mk_native(mut vm, B_STR_ITER, "[Symbol.iterator]")?
+    member(mut vm, mut p, iterator, str_iter, true, true)?
     let mut s = heap.object_members()
     method_members(
         mut vm,
         mut s,
-        [("fromCharCode", B_STR_FROM_CHAR_CODE), ("fromCodePoint", B_STR_FROM_CODE_POINT)],
+        [
+            ("fromCharCode", B_STR_FROM_CHAR_CODE),
+            ("fromCodePoint", B_STR_FROM_CODE_POINT),
+            ("raw", B_STR_RAW),
+        ],
     )?
     install_class(mut vm, "String", vm.h.proto_string, take p, take s)?
 
@@ -520,7 +527,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         getter_member(mut vm, mut p, name, bid)?
         bid += 1u32
     }
-    method_members(mut vm, mut p, [("test", B_RE_TEST), ("exec", B_RE_EXEC)])?
+    method_members(
+        mut vm,
+        mut p,
+        [("test", B_RE_TEST), ("exec", B_RE_EXEC), ("toString", B_OBJ_PROTO_TO_STR)],
+    )?
     install_class(mut vm, "RegExp", vm.h.proto_regex, take p, heap.object_members())?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
@@ -643,6 +654,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_ARR_TO_SPLICED
         || bid == B_STR_SLICE
         || bid == B_STR_SUBSTRING
+        || bid == B_STR_SUBSTR
         || bid == B_STR_SPLIT
         || bid == B_STR_REPLACE
         || bid == B_STR_REPLACE_ALL
@@ -691,6 +703,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || (bid >= B_STR_TRIM && bid <= B_STR_TRIM_END)
         || bid == B_STR_TO_UPPER
         || bid == B_STR_TO_LOWER
+        || bid == B_STR_ITER
         || bid == B_NUM_TO_LOCALE_STR
         || bid == B_SYM_CTOR
         || bid == B_MATH_RANDOM

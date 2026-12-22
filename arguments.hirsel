@@ -87,6 +87,7 @@ fn arg_hint(
             || bid == B_ARR_WITH
             || bid == B_STR_SLICE
             || bid == B_STR_SUBSTRING
+            || bid == B_STR_SUBSTR
             || bid == B_U8_SLICE
             || bid == B_ARR_SLICE
             || bid == B_ARR_SPLICE
@@ -154,6 +155,7 @@ fn arg_hint(
         }
         if bid == B_STR_SLICE
             || bid == B_STR_SUBSTRING
+            || bid == B_STR_SUBSTR
             || bid == B_U8_SLICE
             || bid == B_ARR_SLICE
             || bid == B_ARR_SPLICE
@@ -215,6 +217,9 @@ fn next_conversion(
             if let StringArg = arg_hint(mut vm, bid, receiver, args, at)? {
                 return Err_type(mut vm, "Cannot convert a Symbol to a string")
             }
+        }
+        if val.is_kind(value, val.KIND_SYMBOL) && bid == B_STR_SUBSTR {
+            return Err_type(mut vm, "Cannot convert a Symbol to a number")
         }
         if converts_on_driver(vm, value) {
             match arg_hint(mut vm, bid, receiver, args, at)? {
@@ -335,7 +340,16 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
         if work.elements != None {
             args_keep_element(mut vm, mut work, value)?
         } else {
-            work.args[work.index] = value
+            let stored = if (work.bid == B_STR_SPLIT || work.bid == B_STR_SUBSTR)
+                && work.index == 1
+                && value == val.UNDEFINED {
+                // An object whose ToPrimitive returns undefined was not omitted;
+                // ToNumber(undefined) is NaN -> ToUint32 / ToIntegerOrInfinity is 0.
+                val.box_i32(0i32)
+            } else {
+                value
+            }
+            work.args[work.index] = stored
             work.index += 1
         }
         return Ok(Continue)

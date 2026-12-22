@@ -103,6 +103,9 @@ fn converts_on_driver(vm: Vm, value: u64) -> bool {
     if val.is_kind(value, val.KIND_ARR) {
         return true
     }
+    if val.is_kind(value, val.KIND_REGEX) {
+        return vm.h.regexes[int.widen(val.unbox_handle(value))].props != heap.NO_HANDLE
+    }
     if !val.is_kind(value, val.KIND_OBJ) {
         return false
     }

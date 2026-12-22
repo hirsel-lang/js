@@ -154,7 +154,11 @@ fn start_array_work(mut vm: Vm, bid: u32, target: u64, args: List[u64]) -> Resul
     if nullish(target) {
         return Err_type(mut vm, string.from("array method requires a receiver"))
     }
-    let receiver = if val.is_str(target) || val.is_bool(target) || val.is_number(target) {
+    let receiver = if val.is_str(target)
+        || val.is_bool(target)
+        || val.is_number(target)
+        || val.is_kind(target, val.KIND_SYMBOL)
+        || val.is_kind(target, val.KIND_BIGINT) {
         box_primitive(mut vm, target)?
     } else {
         target

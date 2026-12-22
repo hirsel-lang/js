@@ -3137,6 +3137,18 @@ fn exec_op(
             ) {
                 return Err_range(mut vm, take e)
             }
+            let callee = intern_or_throw(mut vm, string.from("callee"))?
+            let thrower = vm.h.throw_type_error
+            if let Error(
+                take e,
+            ) = heap.obj_def_accessor(mut vm.h, oid, callee, false, thrower, false, false) {
+                return Err_range(mut vm, take e)
+            }
+            if let Error(
+                take e,
+            ) = heap.obj_def_accessor(mut vm.h, oid, callee, true, thrower, false, false) {
+                return Err_range(mut vm, take e)
+            }
             for i in 0u64 .. count {
                 let mut name = string.new()
                 string.push(mut name, "\(i)")

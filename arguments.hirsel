@@ -341,7 +341,12 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
         if work.elements != None {
             args_keep_element(mut vm, mut work, value)?
         } else {
-            let stored = if (work.bid == B_STR_SPLIT || work.bid == B_STR_SUBSTR)
+            let stored = if (
+                work.bid == B_STR_SPLIT
+                    || work.bid == B_STR_SUBSTR
+                    || work.bid == B_STR_SLICE
+                    || work.bid == B_STR_SUBSTRING
+            )
                 && work.index == 1
                 && value == val.UNDEFINED {
                 // An object whose ToPrimitive returns undefined was not omitted;

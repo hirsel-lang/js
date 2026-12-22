@@ -151,6 +151,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     heap.object_members_finish(mut vm.h, methods, take p)
     let thrower = mk_native(mut vm, B_THROW_TYPE_ERROR, "")?
+    vm.h.throw_type_error = thrower
     for restricted in ["caller", "arguments"] {
         let rk = heap.intern_str(mut vm.h, restricted)?
         let _ = heap.obj_def_accessor(mut vm.h, methods, rk, false, thrower, false, true)?

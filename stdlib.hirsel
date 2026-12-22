@@ -1783,16 +1783,17 @@ fn invoke_builtin(
     }
     if bid == B_NUM_PARSE_INT {
         return {
-            let s = string
-                .from(std.string.trim_ascii(to_string_native(mut vm, arg_or(args, 0u64))?))
+            let full = to_string_native(mut vm, arg_or(args, 0u64))?
+            let full_bytes = string.as_bytes(full)
+            admit_bulk(mut vm, list.len(full_bytes))?
+            let (trim_s, trim_e) = lex.trim_bounds(full_bytes, true, false)
+            let raw = list.slice(full_bytes, trim_s, trim_e)
             let mut rad: u32 = if list.len(args) >= 2u64 && args[1u64] != val.UNDEFINED {
                 val.to_uint32(to_number(mut vm, args[1u64])?)
             } else {
                 0u32
             }
-            let raw = string.as_bytes(s)
             let n = list.len(raw)
-            admit_bulk(mut vm, n)?
             if n == 0u64 {
                 return Ok(val.NAN_CANON)
             }
@@ -1859,14 +1860,32 @@ fn invoke_builtin(
     }
     if bid == B_NUM_PARSE_FLOAT {
         return {
-            let s = string
-                .from(std.string.trim_ascii(to_string_native(mut vm, arg_or(args, 0u64))?))
-            let raw = string.as_bytes(s)
+            let full = to_string_native(mut vm, arg_or(args, 0u64))?
+            let full_bytes = string.as_bytes(full)
+            admit_bulk(mut vm, list.len(full_bytes))?
+            let (trim_s, trim_e) = lex.trim_bounds(full_bytes, true, false)
+            let raw = list.slice(full_bytes, trim_s, trim_e)
             let mut end: u64 = 0u64
             let n = list.len(raw)
-            admit_bulk(mut vm, n)?
+            let mut neg = false
             if end < n && (raw[end] == b'+' || raw[end] == b'-') {
+                neg = raw[end] == b'-'
                 end += 1u64
+            }
+            if end + 8u64 <= n
+                && raw[end] == b'I'
+                && raw[end + 1u64] == b'n'
+                && raw[end + 2u64] == b'f'
+                && raw[end + 3u64] == b'i'
+                && raw[end + 4u64] == b'n'
+                && raw[end + 5u64] == b'i'
+                && raw[end + 6u64] == b't'
+                && raw[end + 7u64] == b'y' {
+                return Ok(val.box_f64(if neg {
+                    -float.INFINITY
+                } else {
+                    float.INFINITY
+                }))
             }
             while end < n && raw[end] >= b'0' && raw[end] <= b'9' {
                 end += 1u64

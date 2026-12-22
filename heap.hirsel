@@ -417,6 +417,7 @@ pkg type JsHeap: send {
     proto_iterator: u32,
     // %Array.prototype.values%, which an arguments object takes whatever the guest changes.
     array_values: u64,
+    throw_type_error: u64,
     error_prototypes: Map[String, u32],
     sym_registry: Map[String, u32],
     reg_syms: List[u32],
@@ -534,6 +535,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_gen_fn: NO_HANDLE,
         proto_iterator: NO_HANDLE,
         array_values: val.UNDEFINED,
+        throw_type_error: val.UNDEFINED,
         proto_error: NO_HANDLE,
         error_prototypes: map.new(),
         sym_registry: map.new(),
@@ -1959,6 +1961,7 @@ pkg fn gc_begin(mut h: JsHeap) {
     }
     gc_shade(mut h, h.function_value)
     gc_shade(mut h, h.array_values)
+    gc_shade(mut h, h.throw_type_error)
     for name in ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"] {
         let proto: u32 = match map.get(h.error_prototypes, name) {
             Some(id) => id,

@@ -2727,11 +2727,11 @@ fn invoke_builtin(
                 return Err_type(mut vm, "cannot convert a Symbol to a string")
             }
             let msg = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                to_string_native(mut vm, args[0u64])?
+                Some(to_string_native(mut vm, args[0u64])?)
             } else {
-                string.new()
+                None
             }
-            Ok(make_error_obj(mut vm, take kind, take msg))
+            Ok(make_error_obj_opt(mut vm, take kind, take msg))
         }
     }
     if bid == B_CONSOLE_LOG
@@ -2777,6 +2777,9 @@ fn invoke_builtin(
     }
     if bid == B_GEN_RETURN || bid == B_GEN_THROW || bid == B_GEN_NEXT {
         return Err_type(mut vm, string.from("Generator method called on incompatible receiver"))
+    }
+    if bid == B_THROW_TYPE_ERROR {
+        return Err_type(mut vm, string.from("restricted function property"))
     }
     Ok(val.UNDEFINED)
 }
@@ -3385,7 +3388,9 @@ const B_OBJ_PREVENT_EXT: u32 = 333u32
 
 const B_OBJ_IS_EXTENSIBLE: u32 = 334u32
 
-pkg const BUILTIN_END: u32 = 335u32
+const B_THROW_TYPE_ERROR: u32 = 335u32
+
+pkg const BUILTIN_END: u32 = 336u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

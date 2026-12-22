@@ -2552,6 +2552,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (332u32, string.from("Object.isSealed({})")))
     list.push(mut table, (333u32, string.from("Object.preventExtensions({})")))
     list.push(mut table, (334u32, string.from("Object.isExtensible({})")))
+    list.push(
+        mut table,
+        (
+            335u32,
+            string.from(
+                "try { Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get(); } catch (e) {}",
+            ),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -3098,6 +3107,11 @@ fn law_test262_padding_abrupt_resume_and_promise_brand() -> Result[(), ()] {
     assert_js(
         "const e = new URIError('bad'); let d = false, en = false; try { decodeURI('%'); } catch (x) { d = x instanceof URIError && x.name === 'URIError'; } try { encodeURI('\\uD800'); } catch (x) { en = x instanceof URIError; } class Sub extends URIError {} const s = new Sub('sub'); return [e instanceof URIError, e instanceof Error, e.name, e.message, Object.getPrototypeOf(URIError) === Error, Object.getPrototypeOf(URIError.prototype) === Error.prototype, URIError.prototype.constructor === URIError, d, en, s instanceof Sub, s instanceof URIError, s instanceof Error]",
         "[true,true,\"URIError\",\"bad\",true,true,true,true,true,true,true,true]",
+    )
+    // Class constructors require new, Error own message/name, Function.prototype restricted accessors
+    assert_js(
+        "class B {} class D extends B {} let bErr = false, dErr = false, cErr = false, calErr = false; try { B(); } catch (e) { bErr = e instanceof TypeError; } try { D(); } catch (e) { dErr = e instanceof TypeError; } try { D.call({}); } catch (e) { cErr = e instanceof TypeError; } try { D.caller; } catch (e) { calErr = e instanceof TypeError; } const e0 = new TypeError(), e1 = new TypeError('x'); return [bErr, dErr, cErr, calErr, Object.hasOwn(e0, 'message'), Object.hasOwn(e0, 'name'), Object.hasOwn(e1, 'message'), e1.message, new D() instanceof B]",
+        "[true,true,true,true,false,false,true,\"x\",true]",
     )
     Ok(())
 }

@@ -145,6 +145,12 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)],
     )?
     heap.object_members_finish(mut vm.h, methods, take p)
+    let thrower = mk_native(mut vm, B_THROW_TYPE_ERROR, "")?
+    for restricted in ["caller", "arguments"] {
+        let rk = heap.intern_str(mut vm.h, restricted)?
+        let _ = heap.obj_def_accessor(mut vm.h, methods, rk, false, thrower, false, true)?
+        let _ = heap.obj_def_accessor(mut vm.h, methods, rk, true, thrower, false, true)?
+    }
     let mut s = heap.object_members()
     let function_name = val.box_str(heap.intern_str(mut vm.h, "Function")?)
     member(mut vm, mut s, vm.key_length, val.box_i32(1i32), false, true)?
@@ -656,6 +662,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         return 2
     }
     if bid == B_FN_PROTO
+        || bid == B_THROW_TYPE_ERROR
         || bid == B_SYMBOL_VALUE
         || bid == B_SYMBOL_TEXT
         || bid == B_SYMBOL_DESCRIPTION

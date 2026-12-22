@@ -1159,6 +1159,13 @@ fn invoke_builtin(
         }
         return Ok(val.box_bool(has_own_key(vm, recv, k)))
     }
+    if bid == B_IS_ENUMERABLE {
+        let k = to_prop_key(mut vm, arg_or(args, 0))?
+        if nullish(recv) {
+            return Err_type(mut vm, "propertyIsEnumerable requires a receiver")
+        }
+        return Ok(val.box_bool(option.unwrap_or(own_enumerable(vm, recv, k), false)))
+    }
     if bid == B_OBJ_IS {
         return {
             Ok(val.box_bool(same_value(vm, arg_or(args, 0u64), arg_or(args, 1u64))))
@@ -3008,8 +3015,16 @@ const B_U8_LENGTH: u32 = 314u32
 
 const B_U8_BYTE_LENGTH: u32 = 315u32
 
+const B_OWN_NAMES: u32 = 316u32
+
+const B_OWN_SYMBOLS: u32 = 317u32
+
+const B_OWN_DESCRIPTORS: u32 = 318u32
+
+const B_IS_ENUMERABLE: u32 = 319u32
+
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 316u32
+pkg const BUILTIN_END: u32 = 320u32
 
 /// The builtin registry: the ids a native function can carry. `mk_native` and `mk_bound_native`
 /// refuse any other id, and the registry metering law requires an entry for each of these, so a

@@ -154,7 +154,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(
         mut vm,
         mut p,
-        [("hasOwnProperty", B_OBJ_PROTO_HAS_OWN), ("toString", B_OBJECT_TAG)],
+        [
+            ("hasOwnProperty", B_OBJ_PROTO_HAS_OWN),
+            ("propertyIsEnumerable", B_IS_ENUMERABLE),
+            ("toString", B_OBJECT_TAG),
+        ],
     )?
     let mut s = heap.object_members()
     method_members(
@@ -175,6 +179,9 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("defineProperty", B_DEFINE_PROPERTY),
             ("defineProperties", B_DEFINE_PROPERTIES),
             ("getOwnPropertyDescriptor", B_GET_DESCRIPTOR),
+            ("getOwnPropertyDescriptors", B_OWN_DESCRIPTORS),
+            ("getOwnPropertyNames", B_OWN_NAMES),
+            ("getOwnPropertySymbols", B_OWN_SYMBOLS),
         ],
     )?
     install_class(mut vm, "Object", proto_object, take p, take s)?

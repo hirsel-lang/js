@@ -963,6 +963,23 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if snapshot_error.limit != Some(ChargedBytes) {
         fail("sort snapshot did not exhaust the byte budget")
     }
+    // The lists that reflection returns count against the byte limit while a cell holds them.
+    for call in ["getOwnPropertyNames", "getOwnPropertySymbols", "getOwnPropertyDescriptors"] {
+        limits = cell_limits()
+        limits.charged_bytes = 262144
+        let mut holder = start_cell(
+            "const o = {}; for (let i = 0; i < 16; i++) { o['k' + i] = i; o[Symbol()] = i; } const held = []; for (let i = 0; i < 20000; i++) held.push(Object.\(call)(o)); return held.length",
+            list.new(),
+            limits,
+        )
+        let listed = finish_cell(mut holder)
+        let Some(stopped) = view listed.error else {
+            fail("Object.\(call) escaped the byte ledger")
+        }
+        if stopped.limit != Some(ChargedBytes) {
+            fail("Object.\(call) did not exhaust the byte budget")
+        }
+    }
     let mut builtin_cases: List[(String, Bytes)] = list.new()
     // The getter sums 0 through 49. Its returned object is shared by both
     // properties and the clone's self-reference must point to the clone.
@@ -1181,6 +1198,20 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (301u32, string.from("Object.defineProperty({}, 'x', {value:1})")))
     list.push(mut table, (302u32, string.from("Object.defineProperties({}, {x:{value:1}})")))
     list.push(mut table, (303u32, string.from("Object.getOwnPropertyDescriptor({x:1}, 'x')")))
+    for (
+        id,
+        call,
+    ) in [
+        (316u32, "Object.getOwnPropertyNames(o)"),
+        (317u32, "Object.getOwnPropertySymbols(o)"),
+        (318u32, "Object.getOwnPropertyDescriptors(o)"),
+        (319u32, "o.propertyIsEnumerable('k5')"),
+    ] {
+        list.push(
+            mut table,
+            (id, "const o = {}; for (let i = 0; i < 100; i++) o['k' + i] = i; \(call)"),
+        )
+    }
     list.push(
         mut table,
         (
@@ -2780,6 +2811,35 @@ fn law_test262_profile() -> Result[(), ()] {
     assert_js_fails("Array.prototype = {}", "TypeError")
     assert_js_fails("Array.prototype.map.name = 'x'", "TypeError")
     assert_js_fails("Math.abs = null; Math.abs(1)", "TypeError")
+    Ok(())
+}
+
+// The own-key order of ECMA-262 §10.1.11.1 for ordinary and exotic objects, and the copies that
+// esbuild's CommonJS wrapper makes from it.
+@test
+fn law_own_key_reflection() -> Result[(), ()] {
+    assert_js(
+        "const s = Symbol('s'), t = Symbol('t'); const o = { b: 1, [s]: 2, 7: 0, a: 3, 1: 0, [t]: 4 }; Object.defineProperty(o, 'h', { value: 5 }); function f(a, b) {} f.z = 1; f[3] = 1; const g = () => 0; g.k = 1; class C { #p = 1; static q = 2; static #r = 3; static m() {} } const a = ['x', , 'y']; a.n = 1; Object.defineProperty(a, 1, { get() { return 'g'; }, enumerable: true }); const N = Object.getOwnPropertyNames; return [N(o), Object.getOwnPropertySymbols(o).map(String), N(f), N(g), N(C), N(new C()), N(a), Object.keys(a), Object.values(a), Object.entries(a), N('hi'), N(new String('hi')), N(/x/), N(new Uint8Array(2)), Object.keys(new Uint8Array(2)), Object.values(new Uint8Array(2)), N(5), N(new Map())]",
+        "[[\"1\",\"7\",\"b\",\"a\",\"h\"],[\"Symbol(s)\",\"Symbol(t)\"],[\"3\",\"length\",\"name\",\"prototype\",\"z\"],[\"length\",\"name\",\"k\"],[\"length\",\"name\",\"prototype\",\"m\",\"q\"],[],[\"0\",\"1\",\"2\",\"length\",\"n\"],[\"0\",\"1\",\"2\",\"n\"],[\"x\",\"g\",\"y\",1],[[\"0\",\"x\"],[\"1\",\"g\"],[\"2\",\"y\"],[\"n\",1]],[\"0\",\"1\",\"length\"],[\"0\",\"1\",\"length\"],[\"lastIndex\"],[\"0\",\"1\"],[\"0\",\"1\"],[0,0],[],[]]",
+    )
+    assert_js(
+        "const s = Symbol('s'); let ran = 0; const o = { get v() { ran++; return 1; }, w: 2, [s]: 3 }; Object.defineProperty(o, 'h', { value: 4 }); const d = Object.getOwnPropertyDescriptors(o); const copy = Object.defineProperties({}, d); const e = Object.getOwnPropertyDescriptors([5]); return [ran, Object.keys(d), typeof d.v.get, d.v.set === undefined, d.w, d[s], d.h, Object.keys(copy), copy.v, copy.h, copy[s], ran, e, Object.keys(Object.getOwnPropertyDescriptors('ab'))]",
+        "[0,[\"v\",\"w\",\"h\"],\"function\",true,{\"value\":2,\"writable\":true,\"enumerable\":true,\"configurable\":true},{\"value\":3,\"writable\":true,\"enumerable\":true,\"configurable\":true},{\"value\":4,\"writable\":false,\"enumerable\":false,\"configurable\":false},[\"v\",\"w\"],1,4,3,1,{\"0\":{\"value\":5,\"writable\":true,\"enumerable\":true,\"configurable\":true},\"length\":{\"value\":1,\"writable\":true,\"enumerable\":false,\"configurable\":false}},[\"0\",\"1\",\"length\"]]",
+    )
+    assert_js(
+        "const s = Symbol('s'); const o = { a: 1, [s]: 1 }; Object.defineProperty(o, 'h', { value: 1 }); const p = Object.create(o); const is = (v, k) => Object.prototype.propertyIsEnumerable.call(v, k); let order = ''; try { is(null, { toString() { order += 'k'; return 'a'; } }); } catch (e) { order += e.name; } return [o.propertyIsEnumerable('a'), is(o, s), is(o, 'h'), is(o, 'no'), is(p, 'a'), is([1], 0), is([1], 'length'), is('ab', 1), is('ab', 2), is('ab', 'length'), is(new Uint8Array(1), 0), is(() => 0, 'name'), is(Math, 'abs'), is(/x/, 'lastIndex'), order]",
+        "[true,true,false,false,false,true,false,true,false,false,true,false,false,false,\"kTypeError\"]",
+    )
+    assert_js(
+        "const N = Object.getOwnPropertyNames; function a() {} Object.defineProperty(a, 'length', { value: 3 }); function b() {} Object.defineProperty(b, 'name', { value: 'q' }); function c() {} c.x = 1; delete c.name; const d = N(c); c.length2 = 1; delete c.length; const h = (function () {}).bind(null); return [N(a), N(b), d, N(c), N(h), N(Object.getOwnPropertyNames), N(Math).includes('PI'), N(Object.prototype).includes('propertyIsEnumerable')]",
+        "[[\"length\",\"name\",\"prototype\"],[\"length\",\"name\",\"prototype\"],[\"length\",\"prototype\",\"x\"],[\"prototype\",\"x\",\"length2\"],[\"length\",\"name\"],[\"length\",\"name\"],true,true]",
+    )
+    assert_js(
+        "const __defProp = Object.defineProperty; const __getOwnPropDesc = Object.getOwnPropertyDescriptor; const __getOwnPropNames = Object.getOwnPropertyNames; const __hasOwnProp = Object.prototype.hasOwnProperty; var __commonJS = (cb, mod) => function __require() { return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports; }; var __export = (target, all) => { for (var name in all) __defProp(target, name, { get: all[name], enumerable: true }); }; var __copyProps = (to, from, except, desc) => { if (from && typeof from === 'object' || typeof from === 'function') { for (let key of __getOwnPropNames(from)) if (!__hasOwnProp.call(to, key) && key !== except) __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable }); } return to; }; var __toCommonJS = (mod) => __copyProps(__defProp({}, '__esModule', { value: true }), mod); var require_dep = __commonJS({ 'dep.cjs'(exports, module2) { module2.exports = { k: 1 }; exports.z = 2; } }); var in_exports = {}; __export(in_exports, { bump: () => bump, live: () => live }); const out = __toCommonJS(in_exports); var live = 1; function bump() { live++; } const before = out.live; out.bump(); return [Object.getOwnPropertyNames(out), Object.keys(out), out.__esModule, before, out.live, require_dep(), require_dep() === require_dep()]",
+        "[[\"__esModule\",\"bump\",\"live\"],[\"bump\",\"live\"],true,1,2,{\"k\":1},true]",
+    )
+    assert_js_fails("Object.getOwnPropertyNames(null)", "TypeError")
+    assert_js_fails("Object.getOwnPropertyDescriptors(undefined)", "TypeError")
     Ok(())
 }
 

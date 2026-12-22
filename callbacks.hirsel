@@ -861,7 +861,7 @@ fn prepare_callback_op(
         if nullish(arg_or(args, 0)) {
             return Err_type(mut vm, "object enumeration requires a value")
         }
-        return Ok(Object(start_object_work(vm, bid, args)))
+        return Ok(Object(start_object_work(mut vm, bid, args)?))
     }
     if uses_descriptors(bid) {
         return Ok(Create(start_create(mut vm, bid, args)?))
@@ -1129,6 +1129,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.target)
             heap.root(mut roots, heap.shape_value(w.shape))
             heap.root(mut roots, w.key)
+            heap.root(mut roots, w.object)
             heap.root_list(mut roots, w.out)
         },
         Resize(w) => {

@@ -125,7 +125,8 @@ fn arg_hint(
             || bid == B_URL_CTOR
             || bid == B_RE_CTOR
             || bid == B_STR_CTOR
-            || bid == B_OBJ_PROTO_HAS_OWN {
+            || bid == B_OBJ_PROTO_HAS_OWN
+            || bid == B_IS_ENUMERABLE {
             return Ok(StringArg)
         }
         if bid == B_DATE_CTOR {

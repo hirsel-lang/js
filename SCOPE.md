@@ -39,12 +39,14 @@ only. The native TypeScript laws remain required.
 The following operations, including coercion and guest callbacks, define the
 intended API. Method names denote instance operations unless marked static.
 Where a method is supported, its ordinary behavior is in scope even when
-the VM has no general API for inspecting or replacing intrinsic prototypes.
+the reflection it would need to be observed fully is outside the surface.
 
 - Object literals, property reads and writes, accessors, deletion, membership,
-  hasOwnProperty and toString. Object statics are create, keys, values,
-  entries, fromEntries, assign, freeze, isFrozen, hasOwn, is, groupBy,
-  defineProperty, defineProperties and getOwnPropertyDescriptor.
+  hasOwnProperty, propertyIsEnumerable and toString. Object statics are
+  create, keys, values, entries, fromEntries, assign, freeze, isFrozen,
+  hasOwn, is, groupBy, defineProperty, defineProperties,
+  getOwnPropertyDescriptor, getOwnPropertyDescriptors, getOwnPropertyNames
+  and getOwnPropertySymbols.
   Callables have call, apply and bind.
 - Array statics are isArray, of and from. Operations are push, pop, shift,
   unshift, slice, splice, concat, join, indexOf, lastIndexOf, includes, at,
@@ -77,6 +79,24 @@ the VM has no general API for inspecting or replacing intrinsic prototypes.
   with from, length, byteLength, slice and subarray, TextEncoder, TextDecoder,
   atob, btoa, structuredClone and the bounded console.
 
+## Reflection
+
+A cell can list the own names, symbols and descriptors of any value, built-ins
+included. Private class state is never listed. Each list is charged against
+the memory limit as it grows and takes at least one step per key. A cell sees
+and changes only its own heap, which ends with the run. The host reads the
+result without running guest code.
+
+These join the surface in this order, and stay outside until they do:
+
+1. Object.getPrototypeOf, Object.setPrototypeOf and isPrototypeOf.
+2. Object.seal, isSealed, preventExtensions and isExtensible.
+3. Reflect, starting with construct and ownKeys.
+
+Proxy stays outside. Any object could be one, so every property read, write,
+deletion, membership test, key list and call in the VM would first have to
+check for a trap.
+
 ## Test262 scope rules
 
 [scope.tsv](tools/test262/scope.tsv) gives ordered path prefixes, exact
@@ -100,7 +120,7 @@ limit never selects an exclusion.
 | modules | No module linking, import, export, resolution or imported fixtures. |
 | dynamic | No eval, source constructors or exposed constructors for generator and async function types. |
 | realm | No global script realm, raw host scripts, ShadowRealm or $262 host hooks. |
-| meta | No Proxy, Reflect, prototype mutation or bulk descriptor reflection (getOwnPropertyDescriptors). |
+| meta | No Proxy, no Reflect, and no reading or changing of prototypes or extensibility, as Reflection above explains. |
 | weak | No weak collections, weak references or finalization callbacks. |
 | binary | No general typed-array hierarchy, shared buffers, DataView, atomics or byte-array base64 extensions. |
 | resource | No explicit resource management stacks, using declarations or SuppressedError. |

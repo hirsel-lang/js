@@ -5,22 +5,31 @@ pkg type ObjectWork: send {
     elements: u64,
     size: u64,
     cursor: u64,
+    // How many of the keys `implicit_key` numbers have been visited.
+    implicit: u32,
     key: u64,
     out: List[u64],
+    object: u64,
     reserved: u64
 }
 
 fn uses_object_work(bid: u32) -> bool {
-    bid == B_OBJ_KEYS || bid == B_OBJ_VALUES || bid == B_OBJ_ENTRIES
+    bid == B_OBJ_KEYS
+        || bid == B_OBJ_VALUES
+        || bid == B_OBJ_ENTRIES
+        || (bid >= B_OWN_NAMES && bid <= B_OWN_DESCRIPTORS)
 }
 
-pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
+pkg fn start_object_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[ObjectWork, u64] {
     let target = arg_or(args, 0)
     let oid: u64 = int.widen(val.unbox_handle(target))
-    let array = val.is_kind(target, val.KIND_ARR)
     let text = unbox_primitive(vm, target)
-    let elements = if array {
+    let elements = if bid == B_OWN_SYMBOLS {
+        0u64
+    } else if val.is_kind(target, val.KIND_ARR) {
         list.len(vm.h.arrs[oid].elems)
+    } else if val.is_kind(target, val.KIND_BYTES) {
+        list.len(vm.h.bytes_list[oid].data)
     } else if val.is_str(text) {
         int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text)))
     } else {
@@ -33,17 +42,27 @@ pkg fn start_object_work(vm: Vm, bid: u32, args: List[u64]) -> ObjectWork {
         0
     }
     let size = elements + list.len(vm.h.shapes[shape].props)
-    ObjectWork(
+    let object = if bid == B_OWN_DESCRIPTORS {
+        match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+            Ok(id) => val.box_obj(val.KIND_OBJ, id),
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+    } else {
+        val.UNDEFINED
+    }
+    Ok(ObjectWork(
         bid: bid,
         target: target,
         shape: shape,
         elements: elements,
         size: size,
         cursor: 0,
+        implicit: 0,
         key: val.UNDEFINED,
         out: list.new(),
+        object: object,
         reserved: 0,
-    )
+    ))
 }
 
 fn push_object_item(mut vm: Vm, mut work: ObjectWork, value: u64) -> Result[CallbackNext, u64] {
@@ -51,15 +70,88 @@ fn push_object_item(mut vm: Vm, mut work: ObjectWork, value: u64) -> Result[Call
         return Error(val.UNDEFINED)
     }
     work.reserved += bytes[u64]
-    let item = if work.bid == B_OBJ_KEYS {
-        work.key
-    } else if work.bid == B_OBJ_VALUES {
+    let item = if work.bid == B_OBJ_VALUES {
         value
-    } else {
+    } else if work.bid == B_OBJ_ENTRIES {
         from_pair(mut vm, work.key, value)?
+    } else {
+        work.key
     }
     list.push(mut work.out, item)
     Ok(Continue)
+}
+
+// The own keys that a value has without storing them as properties, in the order they were
+// created. Each comes after the array indices and before every other name.
+const IMPLICIT_KEYS: u32 = 4
+
+fn implicit_key(vm: Vm, at: u32) -> u32 {
+    if at == 0 {
+        vm.key_length
+    } else if at == 1 {
+        vm.key_name
+    } else if at == 2 {
+        vm.key_prototype
+    } else {
+        vm.key_last_index
+    }
+}
+
+/// Whether own property `key` of `target` is enumerable, None when `target` has no such property.
+fn own_enumerable(vm: Vm, target: u64, key: u32) -> Option[bool] {
+    if let Some(prop) = own_prop(vm, target, key) {
+        return Some(prop.enumerable)
+    }
+    if has_own_key(vm, target, key) {
+        Some(option.is_some(key_index(vm, key)))
+    } else {
+        None
+    }
+}
+
+// Visits one own key of the target. Names that start with NUL hold private class state.
+fn object_key(mut vm: Vm, mut work: ObjectWork, key: u32) -> Result[CallbackNext, u64] {
+    let symbol = heap.key_is_sym(key)
+    if work.bid != B_OWN_DESCRIPTORS && symbol != (work.bid == B_OWN_SYMBOLS) {
+        return Ok(Continue)
+    }
+    if !symbol {
+        let name = str_js.raw_bytes(vm.h.strs, key)
+        if list.len(name) > 0 && name[0] == 0 {
+            return Ok(Continue)
+        }
+    }
+    let target = work.target
+    let Some(enumerable) = own_enumerable(vm, target, key) else {
+        return Ok(Continue)
+    }
+    work.key = heap.key_value(key)
+    if work.bid == B_OWN_DESCRIPTORS {
+        let descriptor = get_descriptor(mut vm, target, key)?
+        return match heap.obj_set_data(
+            mut vm.h,
+            val.unbox_handle(work.object),
+            key,
+            descriptor,
+            true,
+        ) {
+            Ok(_) => Ok(Continue),
+            Error(take e) => Err_range(mut vm, take e),
+        }
+    }
+    if work.bid == B_OWN_NAMES || work.bid == B_OWN_SYMBOLS {
+        return push_object_item(mut vm, mut work, val.UNDEFINED)
+    }
+    if !enumerable {
+        return Ok(Continue)
+    }
+    if work.bid == B_OBJ_KEYS {
+        return push_object_item(mut vm, mut work, val.UNDEFINED)
+    }
+    match read_prop(mut vm, target, key)? {
+        Value(v) => push_object_item(mut vm, mut work, v),
+        Getter(g) => Ok(Invoke(g, target, list.new())),
+    }
 }
 
 pkg fn object_step(
@@ -71,7 +163,64 @@ pkg fn object_step(
         return push_object_item(mut vm, mut work, value)
     }
     let at = work.cursor
-    if at == work.size {
+    let target = work.target
+    let array = val.is_kind(target, val.KIND_ARR)
+    if at < work.elements {
+        work.cursor += 1
+        if array {
+            let id: u64 = int.widen(val.unbox_handle(target))
+            let value = if at < list.len(vm.h.arrs[id].elems) {
+                vm.h.arrs[id].elems[at]
+            } else {
+                val.HOLE
+            }
+            if value == val.HOLE {
+                // An index with its own descriptor leaves a hole among the elements.
+                if vm.h.arrs[id].indexed_descriptors {
+                    if let Some(key) = str_js.existing(vm.h.strs, string.as_bytes("\(at)")) {
+                        return object_key(mut vm, mut work, heap.key_from_str(key))
+                    }
+                }
+                return Ok(Continue)
+            }
+            if work.bid != B_OWN_DESCRIPTORS {
+                if work.bid != B_OBJ_VALUES {
+                    work.key = index_key(mut vm, at)?
+                }
+                return push_object_item(mut vm, mut work, value)
+            }
+        }
+        let key = val.unbox_str(index_key(mut vm, at)?)
+        return object_key(mut vm, mut work, heap.key_from_str(key))
+    }
+    let next = if at < work.size {
+        Some(vm.h.shapes[work.shape].props[at - work.elements].key)
+    } else {
+        None
+    }
+    if work.implicit < IMPLICIT_KEYS && (work.bid == B_OWN_NAMES || work.bid == B_OWN_DESCRIPTORS) {
+        // A function's length and name keep their places once a descriptor change has stored them.
+        let stored_first = match next {
+            Some(
+                key,
+            ) => key == vm.key_length
+                || (key == vm.key_name && work.implicit == 2)
+                || option.is_some(key_index(vm, key)),
+            None => false,
+        }
+        if !stored_first {
+            let key = implicit_key(vm, work.implicit)
+            work.implicit += 1
+            if option.is_some(own_prop(vm, target, key)) {
+                return Ok(Continue)
+            }
+            return object_key(mut vm, mut work, key)
+        }
+    }
+    let Some(key) = next else {
+        if work.bid == B_OWN_DESCRIPTORS {
+            return Ok(Complete(work.object))
+        }
         let out = replace(mut work.out, list.new())
         vm.h.heap_bytes -= work.reserved
         work.reserved = 0
@@ -81,56 +230,10 @@ pkg fn object_step(
         }
     }
     work.cursor += 1
-    let target = work.target
-    let oid: u64 = int.widen(val.unbox_handle(target))
-    if at < work.elements {
-        let text = unbox_primitive(vm, target)
-        if val.is_str(text) {
-            if work.bid != B_OBJ_VALUES {
-                work.key = index_key(mut vm, at)?
-            }
-            let value = if work.bid == B_OBJ_KEYS {
-                val.UNDEFINED
-            } else {
-                str_slice(mut vm, val.unbox_str(text), int.narrow(at), int.narrow(at + 1))?
-            }
-            return push_object_item(mut vm, mut work, value)
-        }
-        if at >= list.len(vm.h.arrs[oid].elems) || vm.h.arrs[oid].elems[at] == val.HOLE {
-            return Ok(Continue)
-        }
-        if work.bid != B_OBJ_VALUES {
-            work.key = index_key(mut vm, at)?
-        }
-        let value = vm.h.arrs[oid].elems[at]
-        return push_object_item(mut vm, mut work, value)
-    }
-    let initial = vm.h.shapes[work.shape].props[at - work.elements]
-    if heap.key_is_sym(initial.key) {
+    if array && option.is_some(key_index(vm, key)) {
         return Ok(Continue)
     }
-    let internal = {
-        let name = str_js.raw_bytes(vm.h.strs, initial.key)
-        list.len(name) > 0 && name[0] == 0
-    }
-    if internal {
-        return Ok(Continue)
-    }
-    let owner: u64 = int.widen(own_props(vm, target))
-    let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, initial.key) else {
-        return Ok(Continue)
-    }
-    if !prop.enumerable {
-        return Ok(Continue)
-    }
-    work.key = val.box_str(prop.key)
-    if work.bid == B_OBJ_KEYS {
-        return push_object_item(mut vm, mut work, val.UNDEFINED)
-    }
-    match read_prop(mut vm, target, prop.key)? {
-        Value(v) => push_object_item(mut vm, mut work, v),
-        Getter(g) => Ok(Invoke(g, target, list.new())),
-    }
+    object_key(mut vm, mut work, key)
 }
 
 // Object.defineProperties converts every enumerable entry before touching

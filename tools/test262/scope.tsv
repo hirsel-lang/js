@@ -129,9 +129,6 @@ include	testBigIntTypedArray.js	binary
 include	dynamicImport.js	modules
 include	testIntl.js	internationalization
 marker	$262	realm
-path	test/built-ins/Object/getOwnPropertyDescriptors/	meta
-path	test/built-ins/Object/getOwnPropertyNames/	meta
-path	test/built-ins/Object/getOwnPropertySymbols/	meta
 path	test/built-ins/Object/getPrototypeOf/	meta
 path	test/built-ins/Object/setPrototypeOf/	meta
 path	test/built-ins/Object/seal/	meta
@@ -139,7 +136,6 @@ path	test/built-ins/Object/isSealed/	meta
 path	test/built-ins/Object/isExtensible/	meta
 path	test/built-ins/Object/preventExtensions/	meta
 path	test/built-ins/Object/prototype/isPrototypeOf/	extensions
-path	test/built-ins/Object/prototype/propertyIsEnumerable/	extensions
 path	test/built-ins/Object/prototype/toLocaleString/	extensions
 path	test/built-ins/Object/prototype/valueOf/	extensions
 path	test/built-ins/Array/prototype/copyWithin/	extensions

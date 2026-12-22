@@ -280,7 +280,11 @@ fn array_edit_result(
     }
 }
 
-pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNext, u64] {
+pkg fn array_edit_step(
+    mut vm: Vm,
+    mut work: ArrayEditWork,
+    reply: Option[u64],
+) -> Result[CallbackNext, u64] {
     let aid: u64 = int.widen(val.unbox_handle(work.recv))
     let bid = work.bid
     if bid == B_ARR_POP {
@@ -307,8 +311,13 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
     }
     if bid == B_ARR_CONCAT {
         if work.cursor < work.size {
-            let value = if val.is_kind(work.recv, val.KIND_ARR) {
-                array_property(vm, aid, work.cursor)
+            let value = if let Some(v) = reply {
+                v
+            } else if val.is_kind(work.recv, val.KIND_ARR) {
+                match array_get(mut vm, work.recv, work.cursor)? {
+                    Getter(g) => return Ok(Invoke(g, work.recv, list.new())),
+                    Value(v) => v,
+                }
             } else {
                 work.recv
             }
@@ -323,7 +332,14 @@ pkg fn array_edit_step(mut vm: Vm, mut work: ArrayEditWork) -> Result[CallbackNe
         if val.is_kind(part, val.KIND_ARR) {
             let other: u64 = int.widen(val.unbox_handle(part))
             if work.inner < list.len(vm.h.arrs[other].elems) {
-                let value = array_property(vm, other, work.inner)
+                let value = if let Some(v) = reply {
+                    v
+                } else {
+                    match array_get(mut vm, part, work.inner)? {
+                        Getter(g) => return Ok(Invoke(g, part, list.new())),
+                        Value(v) => v,
+                    }
+                }
                 work.inner += 1
                 return array_edit_append(mut vm, mut work, value, false)
             }

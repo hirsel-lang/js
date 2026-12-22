@@ -129,7 +129,6 @@ test/built-ins/Array/prototype/at/name.js	fail
 test/built-ins/Array/prototype/at/prop-desc.js	fail
 test/built-ins/Array/prototype/concat/15.4.4.4-5-b-iii-3-b-1.js	fail
 test/built-ins/Array/prototype/concat/15.4.4.4-5-c-i-1.js	fail
-test/built-ins/Array/prototype/concat/S15.4.4.4_A3_T3.js	fail
 test/built-ins/Array/prototype/concat/create-non-array.js	fail
 test/built-ins/Array/prototype/concat/length.js	fail
 test/built-ins/Array/prototype/concat/name.js	fail

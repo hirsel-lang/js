@@ -902,8 +902,9 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
                     return Ok(take next)
                 }
                 work.check_constructor = false
+                return array_edit_step(mut vm, mut work, None)
             }
-            array_edit_step(mut vm, mut work)
+            array_edit_step(mut vm, mut work, reply)
         },
         Regex(mut work) => regex_step(mut vm, mut work, reply),
         Args(mut work) => args_step(mut vm, mut work, reply),

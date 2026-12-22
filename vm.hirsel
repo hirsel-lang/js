@@ -754,6 +754,11 @@ fn array_read_index(mut vm: Vm, target: u64, i: u64) -> Result[Option[PropertyRe
     }
 }
 
+// [[Get]] of an index, keeping a missing element distinct from undefined.
+fn array_get(mut vm: Vm, target: u64, i: u64) -> Result[PropertyRead, u64] {
+    Ok(option.unwrap_or(array_read_index(mut vm, target, i)?, Value(val.HOLE)))
+}
+
 // An array's named-property object also represents the array in a chain
 // of ordinary prototypes. Its indexed properties and length stay live.
 fn array_props(mut vm: Vm, target: u64) -> Result[u32, u64] {
@@ -3704,6 +3709,23 @@ fn dispatch_call(
             }
         }
         match receiver {
+            Some(
+                (bid, target),
+            ) if bid == B_ARR_AT && array_special(vm, int.widen(val.unbox_handle(target))) => {
+                let id: u64 = int.widen(val.unbox_handle(target))
+                let len: i64 = int.narrow(list.len(vm.h.arrs[id].elems))
+                let mut i = search_start(mut vm, arg_or(args, 0), len)?
+                if i < 0i64 {
+                    i += len
+                }
+                if i < 0i64 || i >= len {
+                    vm.regs[ret_reg] = val.UNDEFINED
+                    return Ok(())
+                }
+                let key = array_index(int.narrow(i))
+                let work = start_keyed(ElemGet, target, key, val.UNDEFINED, ret_reg)
+                return queue_callback_op(mut vm, Keyed(work), ret_reg)
+            },
             Some((bid, target)) if bid == B_FN_APPLY => {
                 if !is_callable(target) {
                     return Err_type(mut vm, string.from("apply requires a callable receiver"))

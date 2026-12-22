@@ -2756,6 +2756,10 @@ fn law_test262_profile() -> Result[(), ()] {
         "[\"x\",\"q\",[\"w\"],true,true]",
     )
     assert_js(
+        "let n = 0; const a = [1, 2, 3]; Object.defineProperty(a, 1, { value: 7 }); Object.defineProperty(a, 2, { get() { return ++n; } }); const names = ['x', 'y']; Object.defineProperty(names, 1, { value: 'k' }); return [JSON.stringify(a), structuredClone(a), a.join('-'), String(a), a.concat([9], a), a.at(1), a.at('-1'), JSON.stringify({ x: 1, y: 2, k: 3 }, names)]",
+        "[\"[1,7,1]\",[1,7,2],\"1-7-3\",\"1,7,4\",[1,7,5,9,1,7,6],7,7,\"{\\\"x\\\":1,\\\"k\\\":3}\"]",
+    )
+    assert_js(
         "Object.defineProperty(Number.prototype, 'me', { get() { 'use strict'; return typeof this; } }); return (1).me",
         "\"number\"",
     )

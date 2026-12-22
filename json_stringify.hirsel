@@ -298,7 +298,15 @@ fn json_next(mut vm: Vm, mut work: JsonWriteWork) -> Result[CallbackNext, u64] {
     let target = work.frames[at].value
     if array {
         work.key = index_key(mut vm, cursor)?
-        work.value = array_slot(vm, target, cursor)
+        match array_get(mut vm, target, cursor)? {
+            Value(v) => {
+                work.value = element_value(v)
+            },
+            Getter(g) => {
+                work.phase = ReadValue
+                return Ok(Invoke(g, target, list.new()))
+            },
+        }
     } else {
         let key = if val.is_kind(work.replacer, val.KIND_ARR) {
             val.unbox_str(work.names[cursor])
@@ -343,7 +351,14 @@ pkg fn json_write_step(
                 work.phase = Visit
                 return Ok(Continue)
             }
-            let item = array_slot(vm, work.replacer, work.next_name)
+            let item = if let Some(v) = reply {
+                v
+            } else {
+                match array_get(mut vm, work.replacer, work.next_name)? {
+                    Value(v) => element_value(v),
+                    Getter(g) => return Ok(Invoke(g, work.replacer, list.new())),
+                }
+            }
             work.next_name += 1
             if val.is_number(item) || val.is_str(item) {
                 json_name(mut vm, mut work, item)?

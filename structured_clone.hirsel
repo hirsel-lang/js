@@ -271,8 +271,18 @@ fn clone_obj_step(mut vm: Vm, mut work: CloneWork, top: u64, id: u64) -> Result[
     if !prop.enumerable {
         return Ok(Continue)
     }
-    let value = vm.h.objs[id].slots[int.widen(prop.slot)]
     work.stack[top].edge = Property(prop.key)
+    clone_property(mut work, top, vm, id, prop)
+}
+
+fn clone_property(
+    mut work: CloneWork,
+    top: u64,
+    vm: Vm,
+    owner: u64,
+    prop: heap.ShapeProp,
+) -> Result[CallbackNext, u64] {
+    let value = vm.h.objs[owner].slots[int.widen(prop.slot)]
     if prop.kind == heap.PROP_DATA {
         work.stage = Visit(value)
     } else if is_callable(value) {
@@ -306,7 +316,17 @@ fn clone_step(mut vm: Vm, mut work: CloneWork, reply: Option[u64]) -> Result[Cal
         }
         work.stack[top].index += 1
         work.stack[top].edge = Element
-        work.stage = Visit(vm.h.arrs[id].elems[at])
+        let value = vm.h.arrs[id].elems[at]
+        if value == val.HOLE && vm.h.arrs[id].indexed_descriptors {
+            let key = val.unbox_str(index_key(mut vm, at)?)
+            let owner: u64 = int.widen(vm.h.arrs[id].props)
+            if let Some(prop) = heap.shape_lookup(vm.h, vm.h.objs[owner].shape, key) {
+                if prop.enumerable {
+                    return clone_property(mut work, top, vm, owner, prop)
+                }
+            }
+        }
+        work.stage = Visit(value)
         return Ok(Continue)
     }
     let is_map = val.is_kind(source, val.KIND_MAP)

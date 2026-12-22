@@ -122,8 +122,10 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
             let value = if let Some(v) = reply {
                 v
             } else if val.is_kind(frame.array, val.KIND_ARR) {
-                let aid: u64 = int.widen(val.unbox_handle(frame.array))
-                array_property(vm, aid, frame.index)
+                match array_get(mut vm, frame.array, frame.index)? {
+                    Getter(g) => return Ok(Invoke(g, frame.array, list.new())),
+                    Value(v) => element_value(v),
+                }
             } else {
                 let key = intern_or_throw(mut vm, "\(frame.index)")?
                 match read_prop(mut vm, frame.array, key)? {

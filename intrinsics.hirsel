@@ -394,6 +394,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("valueOf", B_BIGINT_VALUE),
         ],
     )?
+    let bi_tag = val.box_str(heap.intern_str(mut vm.h, "BigInt")?)
+    member(mut vm, mut p, to_string_tag, bi_tag, false, true)?
     install_class(mut vm, "BigInt", vm.h.proto_bigint, take p, heap.object_members())?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
@@ -403,6 +405,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     getter_member(mut vm, mut p, "description", B_SYMBOL_DESCRIPTION)?
     let primitive = mk_native(mut vm, B_SYMBOL_PRIMITIVE, "[Symbol.toPrimitive]")?
     member(mut vm, mut p, to_primitive, primitive, false, true)?
+    let sym_tag = val.box_str(heap.intern_str(mut vm.h, "Symbol")?)
+    member(mut vm, mut p, to_string_tag, sym_tag, false, true)?
     let mut s = heap.object_members()
     for (
         name,
@@ -412,6 +416,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("asyncIterator", heap.SYM_ASYNC_ITERATOR),
         ("toStringTag", heap.SYM_TO_STRING_TAG),
         ("toPrimitive", heap.SYM_TO_PRIMITIVE),
+        ("hasInstance", heap.SYM_HAS_INSTANCE),
     ] {
         constant_member(mut vm, mut s, name, val.box_obj(val.KIND_SYMBOL, id))?
     }
@@ -438,6 +443,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     named_member(mut vm, mut p, "entries", entries)?
     member(mut vm, mut p, iterator, entries, true, true)?
     getter_member(mut vm, mut p, "size", B_MAP_SIZE)?
+    let map_tag = val.box_str(heap.intern_str(mut vm.h, "Map")?)
+    member(mut vm, mut p, to_string_tag, map_tag, false, true)?
     let mut s = heap.object_members()
     method_members(mut vm, mut s, [("groupBy", B_MAP_GROUP_BY)])?
     install_class(mut vm, "Map", vm.h.proto_map, take p, take s)?
@@ -483,6 +490,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     named_member(mut vm, mut p, "keys", values)?
     member(mut vm, mut p, iterator, values, true, true)?
     getter_member(mut vm, mut p, "size", B_SET_SIZE)?
+    let set_tag = val.box_str(heap.intern_str(mut vm.h, "Set")?)
+    member(mut vm, mut p, to_string_tag, set_tag, false, true)?
     install_class(mut vm, "Set", vm.h.proto_set, take p, heap.object_members())?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
@@ -493,6 +502,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         mut p,
         [("then", B_PROM_THEN), ("catch", B_PROM_CATCH), ("finally", B_PROM_FINALLY)],
     )?
+    let prom_tag = val.box_str(heap.intern_str(mut vm.h, "Promise")?)
+    member(mut vm, mut p, to_string_tag, prom_tag, false, true)?
     let mut s = heap.object_members()
     method_members(
         mut vm,
@@ -589,6 +600,14 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     install_class(mut vm, "Uint8Array", vm.h.proto_bytes, heap.object_members(), take s)?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_iterator = object
+    let mut p = heap.object_members()
+    method_members(mut vm, mut p, [("next", B_ITER_NEXT)])?
+    let identity = mk_native(mut vm, B_ITER_SELF, "[Symbol.iterator]")?
+    member(mut vm, mut p, iterator, identity, true, true)?
+    heap.object_members_finish(mut vm.h, vm.h.proto_iterator, take p)
+
+    let object = heap.alloc_obj(mut vm.h, vm.h.proto_iterator)?
     vm.h.proto_generator = object
     let mut p = heap.object_members()
     method_members(
@@ -596,15 +615,24 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         mut p,
         [("next", B_GEN_NEXT), ("return", B_GEN_RETURN), ("throw", B_GEN_THROW)],
     )?
+    let gen_tag = val.box_str(heap.intern_str(mut vm.h, "Generator")?)
+    member(mut vm, mut p, to_string_tag, gen_tag, false, true)?
     heap.object_members_finish(mut vm.h, vm.h.proto_generator, take p)
 
-    let object = heap.alloc_obj(mut vm.h, proto_object)?
-    vm.h.proto_iterator = object
+    let object = heap.alloc_obj(mut vm.h, vm.h.proto_function)?
+    vm.h.proto_gen_fn = object
     let mut p = heap.object_members()
-    method_members(mut vm, mut p, [("next", B_ITER_NEXT)])?
-    let identity = mk_native(mut vm, B_ITER_SELF, "[Symbol.iterator]")?
-    member(mut vm, mut p, iterator, identity, true, true)?
-    heap.object_members_finish(mut vm.h, vm.h.proto_iterator, take p)
+    member(
+        mut vm,
+        mut p,
+        vm.key_prototype,
+        val.box_obj(val.KIND_OBJ, vm.h.proto_generator),
+        false,
+        true,
+    )?
+    let gen_fn_tag = val.box_str(heap.intern_str(mut vm.h, "GeneratorFunction")?)
+    member(mut vm, mut p, to_string_tag, gen_fn_tag, false, true)?
+    heap.object_members_finish(mut vm.h, vm.h.proto_gen_fn, take p)
 
     // Each native error has its own prototype. Keep the constructor there so
     // exceptions retain their identity even after a guest replaces a global.
@@ -818,6 +846,12 @@ fn builtin_parent(vm: Vm, target: u64) -> u32 {
     if kind == val.KIND_ARR {
         array_parent(vm)
     } else if is_callable(target) {
+        if val.is_kind(target, val.KIND_CLOSURE) {
+            let pid: u64 = int.widen(vm.h.closures[int.widen(val.unbox_handle(target))].proto_idx)
+            if vm.prog.protos[pid].is_generator && !vm.prog.protos[pid].is_async {
+                return vm.h.proto_gen_fn
+            }
+        }
         vm.h.proto_function
     } else if kind == val.KIND_MAP {
         vm.h.proto_map
@@ -832,7 +866,7 @@ fn builtin_parent(vm: Vm, target: u64) -> u32 {
     } else if kind == val.KIND_BYTES {
         vm.h.proto_bytes
     } else if kind == val.KIND_GEN {
-        vm.h.proto_generator
+        vm.h.gens[int.widen(val.unbox_handle(target))].proto
     } else if kind == val.KIND_BIGINT {
         vm.h.proto_bigint
     } else if kind == val.KIND_SYMBOL {

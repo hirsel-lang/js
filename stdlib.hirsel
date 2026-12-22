@@ -1901,17 +1901,23 @@ fn invoke_builtin(
     if bid == B_NUM_TO_FIXED {
         return {
             let f = val.unbox_f64(unbox_primitive(vm, recv))
-            let d = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
-                val.to_uint32(to_number(mut vm, args[0u64])?)
+            let digits_f = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
+                let n = to_number(mut vm, args[0u64])?
+                if std.float.is_nan(n) {
+                    0.0
+                } else {
+                    float.trunc(n)
+                }
             } else {
-                0u32
+                0.0
             }
-            if d > 100u32 {
+            if !std.float.is_finite(digits_f) || float.lt(digits_f, 0.0) || float.gt(digits_f, 100.0) {
                 return Err_range(
                     mut vm,
                     string.from("toFixed() digits argument must be between 0 and 100"),
                 )
             }
+            let d: u32 = result.unwrap(float.to_int(digits_f))
             alloc_str_val(mut vm, num_to_fixed(f, d))
         }
     }

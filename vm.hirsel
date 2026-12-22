@@ -874,17 +874,24 @@ fn ordinary_prototype(mut vm: Vm, fn_v: u64) -> Result[u32, u64] {
     let pid: u64 = int.widen(vm.h.closures[cid].proto_idx)
     if vm.h.closures[cid].home != val.UNDEFINED
         || vm.prog.protos[pid].is_arrow
-        || vm.prog.protos[pid].is_async
-        || vm.prog.protos[pid].is_generator {
+        || vm.prog.protos[pid].is_async {
         return Ok(heap.NO_HANDLE)
     }
-    let proto = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
+    let is_gen = vm.prog.protos[pid].is_generator
+    let parent = if is_gen {
+        vm.h.proto_generator
+    } else {
+        vm.h.proto_object
+    }
+    let proto = match heap.alloc_obj(mut vm.h, parent) {
         Ok(x) => x,
         Error(take e) => return Err_range(mut vm, take e),
     }
-    let key = intern_or_throw(mut vm, "constructor")?
-    if let Error(take e) = heap.obj_set_data(mut vm.h, proto, key, fn_v, false) {
-        return Err_range(mut vm, take e)
+    if !is_gen {
+        let key = intern_or_throw(mut vm, "constructor")?
+        if let Error(take e) = heap.obj_set_data(mut vm.h, proto, key, fn_v, false) {
+            return Err_range(mut vm, take e)
+        }
     }
     heap.gc_shade_obj(mut vm.h, proto)
     vm.h.closures[cid].class_proto = proto
@@ -989,7 +996,7 @@ fn read_found(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
 fn function_read(mut vm: Vm, target: u64, key: u32) -> Result[Option[PropertyRead], u64] {
     let id: u64 = int.widen(val.unbox_handle(target))
     if key == vm.key_prototype {
-        if !val.is_kind(target, val.KIND_CLOSURE) {
+        if !val.is_kind(target, val.KIND_CLOSURE) || option.is_some(own_prop(vm, target, key)) {
             return Ok(None)
         }
         let proto = ordinary_prototype(mut vm, target)?
@@ -1201,15 +1208,20 @@ fn write_member(
     if is_callable(target) && !own && function_owns(vm, target, key) {
         return Err_type(mut vm, "Cannot assign to read-only function property")
     }
-    if val.is_kind(target, val.KIND_CLOSURE) && key == vm.key_prototype {
-        if own {
-            return Err_type(mut vm, "Cannot assign to class prototype")
-        }
+    if val.is_kind(target, val.KIND_CLOSURE) && key == vm.key_prototype && !own {
+        let cid: u64 = int.widen(val.unbox_handle(target))
         if iter_object(value) {
             let proto = member_object(mut vm, value)?
             heap.gc_shade_obj(mut vm.h, proto)
-            vm.h.closures[int.widen(val.unbox_handle(target))].class_proto = proto
+            vm.h.closures[cid].class_proto = proto
             return Ok(())
+        }
+        let props = member_object(mut vm, target)?
+        vm.h.closures[cid].class_proto = heap.NO_HANDLE
+        return match heap.obj_def_data(mut vm.h, props, key, value, false, true, false) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err_type(mut vm, "Cannot assign to read-only property"),
+            Error(take e) => Err_range(mut vm, take e),
         }
     }
     if write_inherited(mut vm, target, key, value, destination)? {
@@ -3287,9 +3299,31 @@ fn exec_op(
                 async_parents: list.new(),
             )
             if starting {
+                let is_async = vm.prog.protos[p_idx].is_async
+                let gen_proto = if is_async {
+                    vm.h.proto_generator
+                } else {
+                    let fn_v = val.box_obj(val.KIND_CLOSURE, f.closure)
+                    if let Some(prop) = own_prop(vm, fn_v, vm.key_prototype) {
+                        let pv = vm.h.objs[int.widen(own_props(vm, fn_v))].slots[int.widen(prop.slot)]
+                        if iter_object(pv) {
+                            member_object(mut vm, pv)?
+                        } else {
+                            vm.h.proto_generator
+                        }
+                    } else {
+                        let p = ordinary_prototype(mut vm, fn_v)?
+                        if p != heap.NO_HANDLE {
+                            p
+                        } else {
+                            vm.h.proto_generator
+                        }
+                    }
+                }
                 let id = match heap.alloc_gen(
                     mut vm.h,
-                    vm.prog.protos[p_idx].is_async,
+                    is_async,
+                    gen_proto,
                     take suspended,
                 ) {
                     Ok(x) => x,
@@ -3853,15 +3887,23 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         return Ok(false)
     }
     let target_proto = if val.is_kind(rhs, val.KIND_CLOSURE) {
-        let proto = ordinary_prototype(mut vm, rhs)?
-        if proto == heap.NO_HANDLE {
-            let pid = vm.h.closures[int.widen(val.unbox_handle(rhs))].proto_idx
-            if vm.prog.protos[int.widen(pid)].is_generator {
-                return Ok(false)
+        if let Some(prop) = own_prop(vm, rhs, vm.key_prototype) {
+            let proto = vm.h.objs[int.widen(own_props(vm, rhs))].slots[int.widen(prop.slot)]
+            if !iter_object(proto) {
+                return Err_type(mut vm, "instanceof requires an object prototype")
             }
-            return Err_type(mut vm, "instanceof requires an object prototype")
+            member_object(mut vm, proto)?
+        } else {
+            let proto = ordinary_prototype(mut vm, rhs)?
+            if proto == heap.NO_HANDLE {
+                let pid = vm.h.closures[int.widen(val.unbox_handle(rhs))].proto_idx
+                if vm.prog.protos[int.widen(pid)].is_generator {
+                    return Ok(false)
+                }
+                return Err_type(mut vm, "instanceof requires an object prototype")
+            }
+            proto
         }
-        proto
     } else {
         let Some(prop) = own_prop(vm, rhs, vm.key_prototype) else {
             return Ok(url_instance(vm, lhs, rhs))

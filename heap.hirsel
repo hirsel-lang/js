@@ -334,6 +334,7 @@ pkg type JsGen: send {
     charged: u64,
     state: u8,
     is_async: bool,
+    proto: u32,
     frame: SavedFrame
 }
 
@@ -345,6 +346,8 @@ pkg const SYM_ASYNC_ITERATOR: u32 = 1u32
 pkg const SYM_TO_STRING_TAG: u32 = 2u32
 
 pkg const SYM_TO_PRIMITIVE: u32 = 3u32
+
+pkg const SYM_HAS_INSTANCE: u32 = 4u32
 
 pkg type JsHeap: send {
     strs: str_js.StrArena,
@@ -406,6 +409,7 @@ pkg type JsHeap: send {
     proto_url_params: u32,
     proto_bytes: u32,
     proto_generator: u32,
+    proto_gen_fn: u32,
     proto_iterator: u32,
     // %Array.prototype.values%, which an arguments object takes whatever the guest changes.
     array_values: u64,
@@ -458,6 +462,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         "Symbol.asyncIterator",
         "Symbol.toStringTag",
         "Symbol.toPrimitive",
+        "Symbol.hasInstance",
     ] {
         list.push(mut symbols, JsSymbol(alive: true, mark: false, desc: Some(string.from(name))))
     }
@@ -516,6 +521,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_url_params: NO_HANDLE,
         proto_bytes: NO_HANDLE,
         proto_generator: NO_HANDLE,
+        proto_gen_fn: NO_HANDLE,
         proto_iterator: NO_HANDLE,
         array_values: val.UNDEFINED,
         proto_error: NO_HANDLE,
@@ -888,7 +894,12 @@ pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
     Ok(push_bytes(mut h, take copied))
 }
 
-pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Result[u32, String] {
+pkg fn alloc_gen(
+    mut h: JsHeap,
+    is_async: bool,
+    proto: u32,
+    take frame: SavedFrame,
+) -> Result[u32, String] {
     let charged = 136u64 + bytes[u32] + list.len(frame.regs) * 8u64
     charge(mut h, charged)?
     let gen = JsGen(
@@ -900,6 +911,7 @@ pkg fn alloc_gen(mut h: JsHeap, is_async: bool, take frame: SavedFrame) -> Resul
         charged: charged,
         state: GEN_SUSPENDED_START,
         is_async: is_async,
+        proto: proto,
         frame: take frame,
     )
     let id = place(mut h.gens, mut h.free_gens, take gen)
@@ -1924,6 +1936,7 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_url_params)
     gc_shade_obj(mut h, h.proto_bytes)
     gc_shade_obj(mut h, h.proto_generator)
+    gc_shade_obj(mut h, h.proto_gen_fn)
     gc_shade_obj(mut h, h.proto_iterator)
     gc_shade(mut h, h.function_value)
     gc_shade(mut h, h.array_values)
@@ -1955,7 +1968,7 @@ fn gc_child_count(h: JsHeap, kind: u8, id: u64) -> u64 {
     } else if kind == val.KIND_BOUND {
         4 + list.len(h.bounds[id].bound_args)
     } else if kind == val.KIND_GEN {
-        7 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
+        8 + list.len(h.gens[id].frame.regs) + list.len(h.gens[id].frame.saved_upvals)
     } else {
         1 + list.len(h.shapes[id].props)
     }
@@ -1993,10 +2006,11 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
             4 => handle_value(val.KIND_OBJ, h.gens[id].first_request),
             5 => handle_value(val.KIND_OBJ, h.gens[id].last_request),
             6 => handle_value(val.KIND_OBJ, h.gens[id].props),
-            _ => if at - 7 < regs {
-                frame.regs[at - 7]
+            7 => handle_value(val.KIND_OBJ, h.gens[id].proto),
+            _ => if at - 8 < regs {
+                frame.regs[at - 8]
             } else {
-                let (_, uid) = frame.saved_upvals[at - 7 - regs]
+                let (_, uid) = frame.saved_upvals[at - 8 - regs]
                 val.box_obj(KIND_UPVAL, uid)
             },
         }
@@ -2609,6 +2623,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 charged: 0,
                 state: GEN_COMPLETED,
                 is_async: false,
+                proto: NO_HANDLE,
                 frame: vacant_frame(),
             )
             list.push(mut h.free_gens, id)

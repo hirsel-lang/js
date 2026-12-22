@@ -902,33 +902,16 @@ fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNex
             string.from("Number")
         } else if kind == heap.SUB_BOOLEAN {
             string.from("Boolean")
-        } else if kind == heap.SUB_BIGINT {
-            string.from("BigInt")
-        } else if kind == heap.SUB_SYMBOL {
-            string.from("Symbol")
         } else {
             string.from("Object")
         }
     } else if val.is_kind(target, val.KIND_REGEX) {
         string.from("RegExp")
-    } else if val.is_kind(target, val.KIND_MAP) {
-        string.from("Map")
-    } else if val.is_kind(target, val.KIND_SET) {
-        string.from("Set")
-    } else if val.is_kind(target, val.KIND_PROMISE) {
-        string.from("Promise")
-    } else if val.is_kind(target, val.KIND_BIGINT) {
-        string.from("BigInt")
-    } else if val.is_kind(target, val.KIND_SYMBOL) {
-        string.from("Symbol")
     } else if val.is_kind(target, val.KIND_BYTES) {
         string.from("Uint8Array")
-    } else if val.is_kind(target, val.KIND_GEN) {
-        if vm.h.gens[int.widen(val.unbox_handle(target))].is_async {
-            string.from("AsyncGenerator")
-        } else {
-            string.from("Generator")
-        }
+    } else if val.is_kind(target, val.KIND_GEN)
+        && vm.h.gens[int.widen(val.unbox_handle(target))].is_async {
+        string.from("AsyncGenerator")
     } else {
         string.from("Object")
     }

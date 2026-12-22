@@ -102,8 +102,8 @@ jobs:
           hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/tools/test262
           hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg > consumer/JS.pack
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage JS
-          hirsel lock consumer --offline
-          hirsel build consumer --frozen --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
+          hirsel lock consumer --package-store source/vendor
+          hirsel build consumer --frozen --package-store source/vendor --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
       - name: Compare every outcome with the partition and known failures
         run: |

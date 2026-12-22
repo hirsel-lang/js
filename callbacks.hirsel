@@ -86,6 +86,7 @@ pkg type CallbackOp: send =
     | Cursor(CursorWork)
     | DateJson(DateJsonWork)
     | PromiseIter(PromiseIterWork)
+    | FromAsync(FromAsyncWork)
     | ResolveElement(u32, u64, u64)
     | Collect(CollectWork)
     | Settle(SettleWork)
@@ -587,6 +588,9 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_OBJ_ASSIGN
         || is_array_callback(bid)
         || bid == B_ARR_FROM
+        || bid == B_ARR_FROM_ASYNC
+        || bid == B_FROM_ASYNC_OK
+        || bid == B_FROM_ASYNC_ERR
         || bid == B_ITER_NEXT
         || bid == B_DATE_JSON
         || bid == B_DATE_PRIMITIVE
@@ -838,6 +842,12 @@ fn prepare_callback_op(
     if bid == B_ARR_FROM || bid == B_ARR_OF {
         return Ok(From(start_from_work(mut vm, recv, bid == B_ARR_OF, args, destination)?))
     }
+    if bid == B_ARR_FROM_ASYNC {
+        return Ok(FromAsync(start_from_async(mut vm, recv, args)?))
+    }
+    if bid == B_FROM_ASYNC_OK || bid == B_FROM_ASYNC_ERR {
+        return Ok(FromAsync(resume_from_async(mut vm, recv, bid == B_FROM_ASYNC_ERR, args)?))
+    }
     if uses_array_edit(bid) {
         if bid == B_ARR_CONCAT && !iter_object(recv) {
             if nullish(recv) {
@@ -918,6 +928,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Cursor(mut work) => cursor_step(mut vm, mut work, reply),
         DateJson(mut work) => date_json_step(mut vm, mut work, reply),
         PromiseIter(mut work) => promise_iter_step(mut vm, mut work, reply),
+        FromAsync(mut work) => from_async_step(mut vm, mut work, reply),
         ResolveElement(bid, cell, value) => resolve_element(mut vm, bid, cell, value, reply),
         Collect(mut work) => collect_step(mut vm, mut work, reply),
         Settle(mut work) => settle_step(mut vm, mut work, reply),
@@ -968,7 +979,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         GuestIter(_) => 0,
         Cursor(_) => 0,
         DateJson(_) => 0,
-        PromiseIter(_) | ResolveElement(_, _, _) => 0,
+        PromiseIter(_) | FromAsync(_) | ResolveElement(_, _, _) => 0,
         Collect(w) => w.reserved,
         Settle(_) => 0,
         InvokeThen(_) => 0,
@@ -1220,6 +1231,21 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.iter.record)
             heap.root(mut roots, w.iter.receiver)
             heap.root(mut roots, w.iter.result)
+        },
+        FromAsync(w) => {
+            heap.root(mut roots, w.ctor)
+            heap.root(mut roots, w.items)
+            heap.root(mut roots, w.mapper)
+            heap.root(mut roots, w.this_arg)
+            heap.root(mut roots, w.target)
+            heap.root(mut roots, w.iterator)
+            heap.root(mut roots, w.next_method)
+            heap.root(mut roots, w.pending)
+            heap.root(mut roots, w.pending_val)
+            heap.root(mut roots, w.reason)
+            heap.root(mut roots, val.box_obj(val.KIND_PROMISE, w.out_prom))
+            heap.root(mut roots, w.convert.value)
+            heap.root(mut roots, w.convert.method)
         },
         ResolveElement(_, cell, value) => {
             heap.root(mut roots, cell)

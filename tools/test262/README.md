@@ -19,8 +19,8 @@ that needs more source, compile or execution budget than a cell has.
 
 | Outcome | Paths |
 | --- | --- |
-| pass | 29,142 |
-| fail | 1,464 |
+| pass | 29,226 |
+| fail | 1,380 |
 | limit | 575 |
 | outside | 23,245 |
 

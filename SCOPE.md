@@ -49,7 +49,7 @@ the reflection it would need to be observed fully is outside the surface.
   defineProperty, defineProperties, getOwnPropertyDescriptor,
   getOwnPropertyDescriptors, getOwnPropertyNames and getOwnPropertySymbols.
   Callables have call, apply and bind.
-- Array statics are isArray, of and from. Operations are push, pop, shift,
+- Array statics are isArray, of, from and fromAsync. Operations are push, pop, shift,
   unshift, slice, splice, concat, join, indexOf, lastIndexOf, includes, at,
   reverse, toReversed, sort, toSorted, fill, flat, flatMap, map, filter,
   reduce, reduceRight, forEach, find, findIndex, findLast, findLastIndex,

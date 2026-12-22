@@ -258,7 +258,12 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(
         mut vm,
         mut s,
-        [("isArray", B_ARR_IS_ARRAY), ("from", B_ARR_FROM), ("of", B_ARR_OF)],
+        [
+            ("isArray", B_ARR_IS_ARRAY),
+            ("from", B_ARR_FROM),
+            ("fromAsync", B_ARR_FROM_ASYNC),
+            ("of", B_ARR_OF),
+        ],
     )?
     install_constructor(mut vm, "Array", val.box_obj(val.KIND_ARR, array_proto), take s)?
 

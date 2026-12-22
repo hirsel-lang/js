@@ -3390,7 +3390,13 @@ const B_OBJ_IS_EXTENSIBLE: u32 = 334u32
 
 const B_THROW_TYPE_ERROR: u32 = 335u32
 
-pkg const BUILTIN_END: u32 = 336u32
+const B_ARR_FROM_ASYNC: u32 = 336u32
+
+const B_FROM_ASYNC_OK: u32 = 337u32
+
+const B_FROM_ASYNC_ERR: u32 = 338u32
+
+pkg const BUILTIN_END: u32 = 339u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

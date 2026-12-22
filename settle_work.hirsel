@@ -263,6 +263,10 @@ pkg fn mark_threw(mut op: CallbackOp) -> bool {
             w.threw = true
             true
         },
+        FromAsync(mut w) => {
+            w.threw = true
+            true
+        },
         Settle(mut w) => {
             w.threw = true
             true
@@ -279,7 +283,7 @@ fn catches(op: CallbackOp) -> bool {
                 FromMapped | FromClose => true,
                 _ => false,
             },
-        Settle(_) | PromiseIter(_) => true,
+        Settle(_) | PromiseIter(_) | FromAsync(_) => true,
         _ => false,
     }
 }

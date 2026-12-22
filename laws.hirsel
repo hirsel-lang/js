@@ -2561,6 +2561,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    list.push(mut table, (336u32, string.from("await Array.fromAsync([1, 2])")))
+    list.push(mut table, (337u32, string.from("await Array.fromAsync([Promise.resolve(1)])")))
+    list.push(
+        mut table,
+        (
+            338u32,
+            string.from("try { await Array.fromAsync([Promise.reject(1)]); } catch (e) {}"),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -3112,6 +3121,11 @@ fn law_test262_padding_abrupt_resume_and_promise_brand() -> Result[(), ()] {
     assert_js(
         "class B {} class D extends B {} let bErr = false, dErr = false, cErr = false, calErr = false; try { B(); } catch (e) { bErr = e instanceof TypeError; } try { D(); } catch (e) { dErr = e instanceof TypeError; } try { D.call({}); } catch (e) { cErr = e instanceof TypeError; } try { D.caller; } catch (e) { calErr = e instanceof TypeError; } const e0 = new TypeError(), e1 = new TypeError('x'); return [bErr, dErr, cErr, calErr, Object.hasOwn(e0, 'message'), Object.hasOwn(e0, 'name'), Object.hasOwn(e1, 'message'), e1.message, new D() instanceof B]",
         "[true,true,true,true,false,false,true,\"x\",true]",
+    )
+    // Array.fromAsync across async iterators, sync iterators, array-likes, and error closing
+    assert_js(
+        "async function* ag() { yield 1; yield Promise.resolve(2); } const a = await Array.fromAsync(ag(), async (x, i) => x * 10 + i); const b = await Array.fromAsync({ length: 2, 0: Promise.resolve(3), 1: 4 }); let closed = false; const it = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; }, return() { closed = true; return { done: true }; } }; } }; let caught = 0; try { await Array.fromAsync(it, () => { throw 7; }); } catch (e) { caught = e; } return [a, b, closed, caught]",
+        "[[10,21],[3,4],true,7]",
     )
     Ok(())
 }

@@ -103,7 +103,8 @@ pkg const SUB_SYMBOL: u8 = 13u8
 
 pkg const SUB_THIS_BINDING: u8 = 14u8
 
-pkg const SUB_ARRAY_PROPS: u8 = 15u8
+/// The ordinary properties of the value in `boxed`, which is not itself an ordinary object.
+pkg const SUB_BAG: u8 = 15u8
 
 pkg const SUB_ITER_VALUES: u8 = 16u8
 
@@ -161,7 +162,6 @@ pkg type JsClosure: send {
     home: u64, // [[HomeObject]] for super property references
     class_proto: u32, // NO_HANDLE or own `.prototype` object handle
     static_obj: u32, // NO_HANDLE or backing object for static fields/methods on classes
-    parent: u64, // the constructor a class extends, else UNDEFINED
     name: String
 }
 
@@ -680,7 +680,7 @@ pkg fn alloc_native(
 
 const NATIVE_BYTES: u64 = 48 + bytes[u32]
 
-const CLOSURE_BYTES: u64 = 64 + bytes[u64]
+const CLOSURE_BYTES: u64 = 64
 
 const BOUND_BYTES: u64 = 64
 
@@ -1469,19 +1469,27 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
     true
 }
 
-// Lookup walking prototype chain; returns (owner_obj_id, ShapeProp)
-pkg fn obj_find(h: JsHeap, obj_id: u32, key: u32) -> Option[(u32, ShapeProp)] {
-    let mut cur = obj_id
-    let mut hops: u32 = 0u32
-    while cur != NO_HANDLE && hops < 64u32 {
-        let sh = h.objs[int.widen(cur)].shape
-        if let Some(sp) = shape_lookup(h, sh, key) {
-            return Some((cur, sp))
+pkg type ChainStep =
+    Held(u32, ShapeProp)
+    | Missing
+    | Onward(u32)
+
+/// Looks `key` up on object `start` and the prototypes above it, `hops` objects at most. `Onward`
+/// is the first object it did not read.
+pkg fn obj_find(h: JsHeap, start: u32, key: u32, hops: u64) -> ChainStep {
+    let mut cur = start
+    let mut left = hops
+    while cur != NO_HANDLE {
+        if left == 0 {
+            return Onward(cur)
+        }
+        if let Some(sp) = shape_lookup(h, h.objs[int.widen(cur)].shape, key) {
+            return Held(cur, sp)
         }
         cur = h.objs[int.widen(cur)].proto
-        hops += 1u32
+        left -= 1
     }
-    None
+    Missing
 }
 
 // ---- Incremental mark and sweep over every heap arena ----
@@ -1810,7 +1818,7 @@ pkg fn gc_has_gray(h: JsHeap) -> bool {
 // The references a gray closure, bound function, generator or shape holds, as one list.
 fn gc_child_count(h: JsHeap, kind: u8, id: u64) -> u64 {
     if kind == val.KIND_CLOSURE {
-        5 + list.len(h.closures[id].upvals)
+        4 + list.len(h.closures[id].upvals)
     } else if kind == val.KIND_BOUND {
         4 + list.len(h.bounds[id].bound_args)
     } else if kind == val.KIND_GEN {
@@ -1828,8 +1836,7 @@ fn gc_child(h: JsHeap, kind: u8, id: u64, at: u64) -> u64 {
             1 => closure.home,
             2 => handle_value(val.KIND_OBJ, closure.class_proto),
             3 => handle_value(val.KIND_OBJ, closure.static_obj),
-            4 => closure.parent,
-            _ => val.box_obj(KIND_UPVAL, closure.upvals[at - 5]),
+            _ => val.box_obj(KIND_UPVAL, closure.upvals[at - 4]),
         }
     }
     if kind == val.KIND_BOUND {
@@ -2214,7 +2221,6 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 home: val.UNDEFINED,
                 class_proto: NO_HANDLE,
                 static_obj: NO_HANDLE,
-                parent: val.UNDEFINED,
                 name: string.new(),
             )
             list.push(mut h.free_closures, id)

@@ -47,25 +47,14 @@ fn start_generic_resize(mut vm: Vm, mut w: ArrayWork) -> Result[CallbackNext, u6
 }
 
 fn generic_set(mut vm: Vm, recv: u64, key: u32, value: u64) -> Result[CallbackNext, u64] {
-    if val.is_kind(recv, val.KIND_ARR) {
-        let id: u64 = int.widen(val.unbox_handle(recv))
-        if let Some(i) = key_index(vm, key) {
-            if i >= list.len(vm.h.arrs[id].elems) || vm.h.arrs[id].elems[i] == val.HOLE {
-                if let Some((owner, prop)) = array_descriptor(vm, recv, key) {
-                    if prop.kind == heap.PROP_ACCESSOR {
-                        let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
-                        if !is_callable(setter) {
-                            return Err_type(mut vm, "property has no setter")
-                        }
-                        return Ok(Invoke(setter, recv, [value]))
-                    }
-                }
-            }
-        }
-    }
-    if val.is_kind(recv, val.KIND_OBJ) {
-        let id = val.unbox_handle(recv)
-        if let Some((owner, prop)) = heap.obj_find(vm.h, id, key) {
+    let inherits = val.is_kind(recv, val.KIND_OBJ)
+        || (
+            val.is_kind(recv, val.KIND_ARR)
+                && option.is_some(key_index(vm, key))
+                && (option.is_some(own_prop(vm, recv, key)) || !has_own_key(vm, recv, key))
+        )
+    if inherits {
+        if let Stored(owner, prop) = find_property(mut vm, recv, key)? {
             if prop.kind == heap.PROP_ACCESSOR {
                 let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
                 if !is_callable(setter) {
@@ -507,9 +496,7 @@ fn sparse_read(mut vm: Vm, receiver: u64, index: u64) -> Result[PropertyRead, u6
     }
     let key = intern_or_throw(mut vm, "\(index)")?
     if val.is_kind(receiver, val.KIND_OBJ)
-        && option.is_none(heap.obj_find(vm.h, val.unbox_handle(receiver), key))
-        && !inherited_array_key(vm, val.unbox_handle(receiver), key)
-        && !has_own_key(vm, receiver, key) {
+        && !has_property(mut vm, receiver, key)? {
         return Ok(Value(val.HOLE))
     }
     read_prop(mut vm, receiver, key)

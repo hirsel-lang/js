@@ -41,9 +41,10 @@ intended API. Method names denote instance operations unless marked static.
 Where a method is supported, its ordinary behavior is in scope even when
 the reflection it would need to be observed fully is outside the surface.
 
-- Object literals, property reads and writes, accessors, deletion, membership,
-  hasOwnProperty, propertyIsEnumerable and toString. Object statics are
-  create, keys, values, entries, fromEntries, assign, freeze, isFrozen,
+- Object literals (including `__proto__` property syntax), property reads and
+  writes, accessors, deletion, membership, hasOwnProperty, isPrototypeOf,
+  propertyIsEnumerable and toString. Object statics are create, getPrototypeOf,
+  setPrototypeOf, keys, values, entries, fromEntries, assign, freeze, isFrozen,
   hasOwn, is, groupBy, defineProperty, defineProperties,
   getOwnPropertyDescriptor, getOwnPropertyDescriptors, getOwnPropertyNames
   and getOwnPropertySymbols.
@@ -83,16 +84,19 @@ the reflection it would need to be observed fully is outside the surface.
 ## Reflection
 
 A cell can list the own names, symbols and descriptors of any value, built-ins
-included. Private class state is never listed. Each list is charged against
+included, and read or change prototypes via `Object.getPrototypeOf`,
+`Object.setPrototypeOf`, `Object.create`, `isPrototypeOf`, and `{__proto__: p}`
+in object literals. Private class state is never listed. Prototype cycles and
+relinking non-extensible or `Object.prototype` objects are refused, and chains
+deeper than 512 links throw a `RangeError`. Each list is charged against
 the memory limit as it grows and takes at least one step per key. A cell sees
 and changes only its own heap, which ends with the run. The host reads the
 result without running guest code.
 
 These join the surface in this order, and stay outside until they do:
 
-1. Object.getPrototypeOf, Object.setPrototypeOf and isPrototypeOf.
-2. Object.seal, isSealed, preventExtensions and isExtensible.
-3. Reflect, starting with construct and ownKeys.
+1. Object.seal, isSealed, preventExtensions and isExtensible.
+2. Reflect, starting with construct and ownKeys.
 
 Proxy stays outside. Any object could be one, so every property read, write,
 deletion, membership test, key list and call in the VM would first have to

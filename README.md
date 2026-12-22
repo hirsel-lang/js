@@ -104,7 +104,9 @@ the standard property attributes, made for each cell when its VM starts
 (`intrinsics.hirsel`). A program can add, replace and delete their members, and
 inherits what it adds to `Object.prototype`. Nothing it changes outlives the
 cell, and the encoder for results reads the value itself, never a built-in the
-program could have changed. Reading a method, such as `arr.at` or `Date.now`,
+program could have changed. Installing private fields on a frozen object is
+refused with a `TypeError`; this follows the stage 3 proposal and the pinned
+Test262 corpus rather than today's specification text or Node 25.2.1. Reading a method, such as `arr.at` or `Date.now`,
 allocates nothing, and the same function comes back every time
 (`[].at === [].at`). Methods are unbound and take their receiver from the call. A native call is
 charged its instruction plus 12 steps for dispatch, argument and receiver

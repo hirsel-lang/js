@@ -311,7 +311,6 @@ pkg fn start(
             home: val.UNDEFINED,
             class_proto: heap.NO_HANDLE,
             static_obj: heap.NO_HANDLE,
-            parent: val.UNDEFINED,
             name: string.from("<main>"),
         ),
     )
@@ -648,7 +647,9 @@ fn array_property(vm: Vm, aid: u64, i: u64) -> u64 {
         return vm.h.arrs[aid].elems[i]
     }
     let proto: u64 = int.widen(vm.h.proto_array)
-    if proto != aid && i < list.len(vm.h.arrs[proto].elems) {
+    if proto != aid
+        && i < list.len(vm.h.arrs[proto].elems)
+        && parent_link(vm, val.box_obj(val.KIND_ARR, int.narrow(aid))) == array_parent(vm) {
         return vm.h.arrs[proto].elems[i]
     }
     val.HOLE
@@ -672,25 +673,6 @@ fn property_result(
         },
         Getter(g) => dispatch_call(mut vm, g, target, list.new(), false, destination),
     }
-}
-
-fn array_descriptor(vm: Vm, target: u64, key: u32) -> Option[(u32, heap.ShapeProp)] {
-    let (owner, prop) = heap.obj_find(vm.h, chain_start(vm, target), key)?
-    if owner == vm.h.proto_object {
-        if let Some(index) = key_index(vm, key) {
-            let proto: u64 = int.widen(vm.h.proto_array)
-            if index < list.len(vm.h.arrs[proto].elems)
-                && vm.h.arrs[proto].elems[index] != val.HOLE {
-                return None
-            }
-        }
-    }
-    Some((owner, prop))
-}
-
-fn array_named(vm: Vm, target: u64, key: u32) -> Option[u64] {
-    let (owner, prop) = array_descriptor(vm, target, key)?
-    Some(vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)])
 }
 
 // A builtin size or flag getter answers here: a call would only read the same field.
@@ -742,8 +724,10 @@ fn array_read_index(mut vm: Vm, target: u64, i: u64) -> Result[Option[PropertyRe
     if array_special(vm, id)
         && (i >= list.len(vm.h.arrs[id].elems) || vm.h.arrs[id].elems[i] == val.HOLE) {
         let key = val.unbox_str(index_key(mut vm, i)?)
-        if let Some((owner, prop)) = array_descriptor(vm, target, key) {
-            return Ok(Some(found_read(mut vm, target, owner, prop)?))
+        return match find_property(mut vm, target, key)? {
+            Stored(owner, prop) => Ok(Some(found_read(mut vm, target, owner, prop)?)),
+            Virtual(holder) => Ok(Some(read_prop(mut vm, holder, key)?)),
+            _ => Ok(None),
         }
     }
     let value = array_property(vm, id, i)
@@ -759,70 +743,23 @@ fn array_get(mut vm: Vm, target: u64, i: u64) -> Result[PropertyRead, u64] {
     Ok(option.unwrap_or(array_read_index(mut vm, target, i)?, Value(val.HOLE)))
 }
 
-// An array's named-property object also represents the array in a chain
-// of ordinary prototypes. Its indexed properties and length stay live.
-fn array_props(mut vm: Vm, target: u64) -> Result[u32, u64] {
-    let id: u64 = int.widen(val.unbox_handle(target))
-    if vm.h.arrs[id].props == heap.NO_HANDLE {
-        let proto = vm.h.arrs[int.widen(vm.h.proto_array)].props
-        let props = match heap.alloc_obj(mut vm.h, proto) {
-            Ok(p) => p,
-            Error(take e) => return Err_range(mut vm, take e),
-        }
-        heap.gc_shade_obj(mut vm.h, props)
-        vm.h.arrs[id].props = props
-    }
-    let props = vm.h.arrs[id].props
-    heap.gc_shade(mut vm.h, target)
-    vm.h.objs[int.widen(props)].sub_kind = heap.SUB_ARRAY_PROPS
-    vm.h.objs[int.widen(props)].boxed = target
-    Ok(props)
-}
-
-fn inherited_array(vm: Vm, oid: u32) -> Option[u64] {
-    let mut cur = vm.h.objs[int.widen(oid)].proto
-    let mut hops = 0u32
-    while cur != heap.NO_HANDLE && hops < 64u32 {
-        let obj = view vm.h.objs[int.widen(cur)]
-        if obj.sub_kind == heap.SUB_ARRAY_PROPS {
-            return Some(obj.boxed)
-        }
-        cur = obj.proto
-        hops += 1u32
-    }
-    None
-}
-
-fn inherited_array_key(vm: Vm, oid: u32, key: u32) -> bool {
-    let Some(array) = inherited_array(vm, oid) else {
-        return false
-    }
-    if let Some(i) = key_index(vm, key) {
-        return array_property(vm, int.widen(val.unbox_handle(array)), i) != val.HOLE
-    }
-    key == vm.key_length
-}
-
-fn array_guest_iterator(vm: Vm, target: u64, is_async: bool) -> bool {
+fn array_guest_iterator(mut vm: Vm, target: u64, is_async: bool) -> Result[bool, u64] {
     if !val.is_kind(target, val.KIND_ARR) {
-        return false
+        return Ok(false)
     }
     if array_special(vm, int.widen(val.unbox_handle(target))) {
-        return true
+        return Ok(true)
     }
+    let start = chain_start(vm, target)
     if is_async
-        && option.is_some(array_named(vm, target, heap.key_from_sym(heap.SYM_ASYNC_ITERATOR))) {
-        return true
+        && option.is_some(chain_find(mut vm, start, heap.key_from_sym(heap.SYM_ASYNC_ITERATOR))?) {
+        return Ok(true)
     }
-    let Some(method) = array_named(vm, target, heap.key_from_sym(heap.SYM_ITERATOR)) else {
-        return true
+    let Some((owner, prop)) = chain_find(mut vm, start, heap.key_from_sym(heap.SYM_ITERATOR))? else {
+        return Ok(true)
     }
-    if val.is_kind(method, val.KIND_NATIVE) {
-        if let NBuiltin(id) = vm.h.natives[int.widen(val.unbox_handle(method))].id {
-            return id != B_ARR_VALUES
-        }
-    }
-    true
+    let method = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)]
+    Ok(!native_is(vm, method, B_ARR_VALUES))
 }
 
 // Callable name and length are configurable own properties. Keep their
@@ -966,15 +903,7 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
                 }
             }
         }
-        if let Some((owner, prop)) = heap.obj_find(vm.h, oid, key) {
-            return found_read(mut vm, target, owner, prop)
-        }
-        if key == vm.key_length || option.is_some(key_index(vm, key)) {
-            if let Some(array) = inherited_array(vm, oid) {
-                return read_prop(mut vm, array, key)
-            }
-        }
-        return Ok(Value(val.UNDEFINED))
+        return read_found(mut vm, target, key)
     }
     if val.is_kind(target, val.KIND_ARR) {
         if key == vm.key_length {
@@ -1016,21 +945,15 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
             return Ok(read)
         }
     }
-    match heap.obj_find(vm.h, chain_start(vm, target), key) {
-        Some((owner, prop)) => found_read(mut vm, target, owner, prop),
-        None => Ok(Value(val.UNDEFINED)),
-    }
+    read_found(mut vm, target, key)
 }
 
-// The function a missing name or length is inherited from.
-fn function_parent(vm: Vm, target: u64) -> u64 {
-    if val.is_kind(target, val.KIND_CLOSURE) {
-        let parent = vm.h.closures[int.widen(val.unbox_handle(target))].parent
-        if is_callable(parent) {
-            return parent
-        }
+fn read_found(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
+    match find_property(mut vm, target, key)? {
+        Stored(owner, prop) => found_read(mut vm, target, owner, prop),
+        Virtual(holder) => read_prop(mut vm, holder, key),
+        _ => Ok(Value(val.UNDEFINED)),
     }
-    vm.h.function_value
 }
 
 /// The properties a function has without storing them.
@@ -1044,13 +967,7 @@ fn function_read(mut vm: Vm, target: u64, key: u32) -> Result[Option[PropertyRea
         if proto == heap.NO_HANDLE {
             return Ok(None)
         }
-        if proto == vm.h.proto_function {
-            return Ok(Some(Value(vm.h.function_value)))
-        }
-        if vm.h.objs[int.widen(proto)].sub_kind == heap.SUB_ARRAY_PROPS {
-            return Ok(Some(Value(vm.h.objs[int.widen(proto)].boxed)))
-        }
-        return Ok(Some(Value(val.box_obj(val.KIND_OBJ, proto))))
+        return Ok(Some(Value(holder_value(vm, proto))))
     }
     let named = function_key(vm, key)
     if named == 0 {
@@ -1061,15 +978,8 @@ fn function_read(mut vm: Vm, target: u64, key: u32) -> Result[Option[PropertyRea
         }
         return Ok(None)
     }
-    if option.is_some(own_prop(vm, target, key)) {
+    if option.is_some(own_prop(vm, target, key)) || !function_owns(vm, target, key) {
         return Ok(None)
-    }
-    if !function_owns(vm, target, key) {
-        if target == vm.h.function_value {
-            return Ok(None)
-        }
-        let parent = function_parent(vm, target)
-        return Ok(Some(read_prop(mut vm, parent, key)?))
     }
     let is_name = key == vm.key_name
     if val.is_kind(target, val.KIND_BOUND) {
@@ -1096,26 +1006,19 @@ fn function_read(mut vm: Vm, target: u64, key: u32) -> Result[Option[PropertyRea
     Ok(Some(Value(alloc_str_val(mut vm, take name)?)))
 }
 
-fn has_property(vm: Vm, target: u64, key: u32) -> bool {
+fn has_property(mut vm: Vm, target: u64, key: u32) -> Result[bool, u64] {
     if has_own_key(vm, target, key) {
-        return true
-    }
-    if val.is_kind(target, val.KIND_ARR) {
-        if let Some(i) = key_index(vm, key) {
-            return array_property(vm, int.widen(val.unbox_handle(target)), i) != val.HOLE
-                || option.is_some(array_descriptor(vm, target, key))
-        }
+        return Ok(true)
     }
     if val.is_kind(target, val.KIND_BYTES) && option.is_some(key_index(vm, key)) {
-        return false
+        return Ok(false)
     }
-    if is_callable(target) && function_key(vm, key) != 0 && target != vm.h.function_value {
-        return has_property(vm, function_parent(vm, target), key)
-    }
-    if option.is_some(heap.obj_find(vm.h, chain_start(vm, target), key)) {
-        return true
-    }
-    val.is_kind(target, val.KIND_OBJ) && inherited_array_key(vm, val.unbox_handle(target), key)
+    Ok(
+        match find_property(mut vm, target, key)? {
+            Stored(_, _) | Virtual(_) => true,
+            _ => false,
+        },
+    )
 }
 
 fn write_prop(
@@ -1143,25 +1046,8 @@ fn write_prop(
             && has_own_key(vm, vm.h.objs[int.widen(oid)].boxed, key) {
             return Err_type(mut vm, "Cannot assign to read-only string property")
         }
-        // Check for inherited or own setter first
-        if let Some((owner, sp)) = heap.obj_find(vm.h, oid, key) {
-            if sp.kind == heap.PROP_ACCESSOR {
-                let slot_u: u64 = int.widen(sp.slot)
-                let setter = vm.h.objs[int.widen(owner)].slots[slot_u + 1u64]
-                if is_callable(setter) {
-                    let mut args: List[u64] = list.new()
-                    list.push(mut args, value)
-                    // A native data definition (the JSON reviver) never runs a setter.
-                    let Some(out) = destination else {
-                        return Err_type(mut vm, string.from("Cannot redefine an accessor property"))
-                    }
-                    return dispatch_call(mut vm, setter, target, take args, false, out)
-                }
-                return Err_type(mut vm, string.from("Cannot set property which has only a getter"))
-            }
-            if !sp.writable || vm.h.objs[int.widen(owner)].frozen {
-                return Err_type(mut vm, string.from("Cannot assign to read-only property"))
-            }
+        if write_inherited(mut vm, target, key, value, destination)? {
+            return Ok(())
         }
         if oid == vm.h.proto_object && option.is_some(key_index(vm, key)) {
             vm.h.arrs[int.widen(vm.h.proto_array)].indexed_descriptors = true
@@ -1181,34 +1067,23 @@ fn write_prop(
         let dense = if let Some(i) = key_index(vm, key) {
             i < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[i] != val.HOLE
         } else {
-            false
+            key == vm.key_length
         }
         if !dense {
-            if let Some((owner, prop)) = array_descriptor(vm, target, key) {
-                if prop.kind == heap.PROP_ACCESSOR {
-                    let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
-                    let Some(out) = destination else {
-                        return Err_type(mut vm, "Cannot invoke array setter")
-                    }
-                    if !is_callable(setter) {
-                        return Err_type(mut vm, "Missing array setter")
-                    }
-                    return dispatch_call(mut vm, setter, target, [value], false, out)
-                }
-                if !prop.writable || vm.h.objs[int.widen(owner)].frozen {
-                    return Err_type(mut vm, "Cannot assign to read-only array property")
-                }
-                if owner == vm.h.arrs[id].props {
-                    heap.gc_shade(mut vm.h, value)
-                    vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)] = value
-                    return Ok(())
-                }
+            if write_inherited(mut vm, target, key, value, destination)? {
+                return Ok(())
+            }
+            if let Some(prop) = own_prop(vm, target, key) {
+                let owner: u64 = int.widen(vm.h.arrs[id].props)
+                heap.gc_shade(mut vm.h, value)
+                vm.h.objs[owner].slots[int.widen(prop.slot)] = value
+                return Ok(())
             }
         }
         if let Some(take work) = array_resize(mut vm, target, key, value)? {
             return write_resize(mut vm, take work, destination)
         }
-        let props = array_props(mut vm, target)?
+        let props = member_object(mut vm, target)?
         match heap.obj_set_data(mut vm.h, props, key, value, true) {
             Ok(true) => Ok(()),
             Ok(false) => Err_type(mut vm, string.from("Cannot write array property")),
@@ -1216,6 +1091,44 @@ fn write_prop(
         }
     } else {
         write_member(mut vm, target, key, value, destination)
+    }
+}
+
+// The part of [[Set]] the chain decides: runs a setter, or refuses a property that is not writable.
+// True when the assignment is finished.
+fn write_inherited(
+    mut vm: Vm,
+    target: u64,
+    key: u32,
+    value: u64,
+    destination: Option[u64],
+) -> Result[bool, u64] {
+    match find_property(mut vm, target, key)? {
+        Stored(owner, prop) => {
+            let object: u64 = int.widen(owner)
+            if prop.kind == heap.PROP_ACCESSOR {
+                let setter = vm.h.objs[object].slots[int.widen(prop.slot) + 1]
+                if !is_callable(setter) {
+                    return Err_type(mut vm, "Cannot set property which has only a getter")
+                }
+                // A native data definition (the JSON reviver) never runs a setter.
+                let Some(out) = destination else {
+                    return Err_type(mut vm, "Cannot redefine an accessor property")
+                }
+                dispatch_call(mut vm, setter, target, [value], false, out)?
+                return Ok(true)
+            }
+            if !prop.writable || vm.h.objs[object].frozen {
+                return Err_type(mut vm, "Cannot assign to read-only property")
+            }
+            Ok(false)
+        },
+        Virtual(holder) if !virtual_writable(vm, holder, key) => Err_type(
+            mut vm,
+            "Cannot assign to read-only property",
+        ),
+        Barred => Ok(true),
+        _ => Ok(false),
     }
 }
 
@@ -1262,7 +1175,7 @@ fn write_member(
     }
     let own = option.is_some(own_prop(vm, target, key))
     if is_callable(target) && !own {
-        if function_key(vm, key) != 0
+        if function_owns(vm, target, key)
             || (val.is_kind(target, val.KIND_BOUND) && restricted_function_key(vm, key)) {
             return Err_type(mut vm, "Cannot assign to read-only function property")
         }
@@ -1271,35 +1184,15 @@ fn write_member(
         if own {
             return Err_type(mut vm, "Cannot assign to class prototype")
         }
-        let proto = if value == vm.h.function_value {
-            vm.h.proto_function
-        } else if val.is_kind(value, val.KIND_ARR) {
-            array_props(mut vm, value)?
-        } else if val.is_kind(value, val.KIND_OBJ) {
-            val.unbox_handle(value)
-        } else {
-            heap.NO_HANDLE
-        }
-        if proto != heap.NO_HANDLE {
+        if iter_object(value) {
+            let proto = member_object(mut vm, value)?
             heap.gc_shade_obj(mut vm.h, proto)
             vm.h.closures[int.widen(val.unbox_handle(target))].class_proto = proto
             return Ok(())
         }
     }
-    if let Some((owner, prop)) = heap.obj_find(vm.h, chain_start(vm, target), key) {
-        if prop.kind == heap.PROP_ACCESSOR {
-            let setter = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot) + 1]
-            if !is_callable(setter) {
-                return Err_type(mut vm, "Cannot set property which has only a getter")
-            }
-            let Some(out) = destination else {
-                return Err_type(mut vm, "Cannot redefine an accessor property")
-            }
-            return dispatch_call(mut vm, setter, target, [value], false, out)
-        }
-        if !prop.writable || vm.h.objs[int.widen(owner)].frozen {
-            return Err_type(mut vm, "Cannot assign to read-only property")
-        }
+    if write_inherited(mut vm, target, key, value, destination)? {
+        return Ok(())
     }
     if !iter_object(target) {
         return Err_type(mut vm, "Cannot create property on a primitive value")
@@ -2338,7 +2231,8 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                 )
             }
             let key = to_prop_key(mut vm, kb)?
-            vm.regs[destination] = val.box_bool(has_property(vm, target, key))
+            let found = has_property(mut vm, target, key)?
+            vm.regs[destination] = val.box_bool(found)
             Ok(None)
         },
         _ => fail("unexpected primitive opcode"),
@@ -2470,8 +2364,8 @@ fn exec_op(
                 Ok(id) => id,
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            let parent = vm.h.closures[int.widen(vm.frames[fidx].closure)].parent
-            def_data_prop(mut vm, binding, "parent", parent)?
+            let active = val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
+            def_data_prop(mut vm, binding, "active", active)?
             let receiver = vm.frames[fidx].this_val
             heap.gc_shade(mut vm.h, receiver)
             vm.h.objs[int.widen(binding)].sub_kind = heap.SUB_THIS_BINDING
@@ -2488,18 +2382,12 @@ fn exec_op(
             let binding = vm.frames[fidx].this_val
             let receiver = read_this(mut vm, binding, false)?
             // A static field initializer has no home: its receiver is the class.
-            let parent = if val.is_kind(home, val.KIND_OBJ) {
-                let proto = vm.h.objs[int.widen(val.unbox_handle(home))].proto
-                if proto == heap.NO_HANDLE {
-                    val.NULL
-                } else {
-                    val.box_obj(val.KIND_OBJ, proto)
-                }
-            } else if val.is_kind(home, val.KIND_CLOSURE) {
-                function_parent(vm, home)
+            let owner = if home == val.UNDEFINED {
+                receiver
             } else {
-                function_parent(vm, receiver)
+                home
             }
+            let parent = parent_value(vm, owner)
             let key = if op == bc.OP_SUPER_INDEX {
                 to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
             } else {
@@ -2511,12 +2399,18 @@ fn exec_op(
         },
         79u32 => {
             let binding = vm.frames[fidx].this_val
-            if this_binding(vm, binding) {
-                let parent = get_prop_by_str(mut vm, binding, "parent")?
-                vm.regs[base + a] = parent
-                return Ok(None)
+            let active = if this_binding(vm, binding) {
+                get_prop_by_str(mut vm, binding, "active")?
+            } else {
+                val.box_obj(val.KIND_CLOSURE, vm.frames[fidx].closure)
             }
-            vm.regs[base + a] = vm.h.closures[int.widen(vm.frames[fidx].closure)].parent
+            let parent = parent_value(vm, active)
+            // The arguments run before the call refuses a parent that is no constructor.
+            vm.regs[base + a] = if constructs(vm, parent) {
+                parent
+            } else {
+                val.NULL
+            }
             Ok(None)
         },
         6u32 => {
@@ -2729,8 +2623,9 @@ fn exec_op(
                 heap.gc_shade_obj(mut vm.h, cache)
                 vm.h.template_cache = cache
             }
-            vm.regs[base + a] = match heap.obj_find(vm.h, vm.h.template_cache, key) {
-                Some((owner, prop)) => vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)],
+            let cache: u64 = int.widen(vm.h.template_cache)
+            vm.regs[base + a] = match heap.shape_lookup(vm.h, vm.h.objs[cache].shape, key) {
+                Some(prop) => vm.h.objs[cache].slots[int.widen(prop.slot)],
                 None => val.UNDEFINED,
             }
             Ok(None)
@@ -2740,7 +2635,7 @@ fn exec_op(
             let cooked = vm.regs[base + a]
             let raw = vm.regs[base + bc.dec_c(ins)]
             let _ = freeze_value(mut vm, raw)?
-            let props = array_props(mut vm, cooked)?
+            let props = member_object(mut vm, cooked)?
             let name = intern_or_throw(mut vm, "raw")?
             if let Error(
                 take e,
@@ -2804,14 +2699,11 @@ fn exec_op(
                 // Native constructors retain the derived prototype alongside
                 // their internal slots. Guest return overrides keep their own.
                 if val.is_kind(parent, val.KIND_NATIVE) && val.is_kind(receiver, val.KIND_OBJ) {
-                    if val.is_kind(result, val.KIND_OBJ) {
-                        let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
-                        heap.gc_shade_obj(mut vm.h, proto)
-                        vm.h.objs[int.widen(val.unbox_handle(result))].proto = proto
-                    } else if builtin_parent(vm, result) != heap.NO_HANDLE
-                        || val.is_kind(result, val.KIND_ARR) {
-                        set_own_props(mut vm, result, val.unbox_handle(receiver))
-                    }
+                    let proto = vm.h.objs[int.widen(val.unbox_handle(receiver))].proto
+                    let object = member_object(mut vm, result)?
+                    heap.gc_shade_obj(mut vm.h, proto)
+                    vm.h.objs[int.widen(object)].proto = proto
+                    note_parent(mut vm, result, proto)
                 }
                 heap.gc_shade(mut vm.h, result)
                 vm.h.objs[id].boxed = result
@@ -3051,22 +2943,14 @@ fn exec_op(
         59u32 => {
             let target = vm.regs[base + a]
             let proto = vm.regs[base + bc.dec_b(ins)]
-            if proto != val.NULL && !iter_object(proto) {
+            let literal = bc.dec_c(ins) == 1
+            if proto == val.NULL && val.is_kind(target, val.KIND_CLOSURE) {
+                return Ok(None)
+            }
+            if proto == val.NULL || iter_object(proto) {
+                relink(mut vm, target, proto)?
+            } else if !literal {
                 return Err_type(mut vm, "class parent has an invalid prototype")
-            }
-            let object = member_object(mut vm, target)?
-            let parent = if proto != val.NULL {
-                member_object(mut vm, proto)?
-            } else if val.is_kind(target, val.KIND_CLOSURE) {
-                vm.h.proto_function
-            } else {
-                heap.NO_HANDLE
-            }
-            heap.gc_shade_obj(mut vm.h, parent)
-            vm.h.objs[int.widen(object)].proto = parent
-            if val.is_kind(target, val.KIND_CLOSURE) {
-                heap.gc_shade(mut vm.h, proto)
-                vm.h.closures[int.widen(val.unbox_handle(target))].parent = proto
             }
             Ok(None)
         },
@@ -3111,7 +2995,6 @@ fn exec_op(
                     home: home,
                     class_proto: heap.NO_HANDLE,
                     static_obj: heap.NO_HANDLE,
-                    parent: val.UNDEFINED,
                     name: take cname,
                 ),
             ) {
@@ -3430,7 +3313,7 @@ fn exec_op(
                     string.from("Async generator is not synchronously iterable"),
                 )
             }
-            if array_guest_iterator(vm, src, is_async)
+            if array_guest_iterator(mut vm, src, is_async)?
                 || (
                     val.is_kind(src, val.KIND_OBJ)
                         && vm.h.objs[int.widen(val.unbox_handle(src))].sub_kind != heap.SUB_ITER
@@ -3527,7 +3410,7 @@ fn exec_op(
             while at < count && key == val.UNDEFINED {
                 let next = vm.h.arrs[keys].elems[at]
                 at += 1
-                if for_in_visits(vm, target, heap.key_from_str(val.unbox_str(next))) {
+                if for_in_visits(mut vm, target, heap.key_from_str(val.unbox_str(next)))? {
                     key = next
                 }
             }
@@ -3908,17 +3791,13 @@ fn instance_prototype(
     let proto = if let Some(value) = reply {
         value
     } else {
-        let methods = val.box_obj(val.KIND_OBJ, vm.h.proto_function)
-        match read_prop(mut vm, methods, vm.key_prototype)? {
+        match read_prop(mut vm, vm.h.function_value, vm.key_prototype)? {
             Getter(g) => return Ok(Invoke(g, rhs, list.new())),
             Value(value) => value,
         }
     }
     if !iter_object(proto) {
         return Err_type(mut vm, "instanceof requires an object prototype")
-    }
-    if proto == val.box_obj(val.KIND_ARR, vm.h.proto_array) && val.is_kind(lhs, val.KIND_ARR) {
-        return Ok(Complete(val.box_bool(lhs != proto)))
     }
     let target = own_props(vm, proto)
     let found = target != heap.NO_HANDLE && has_prototype(mut vm, lhs, target)?
@@ -3950,23 +3829,6 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         member_object(mut vm, proto)?
     }
     has_prototype(mut vm, lhs, target_proto)
-}
-
-fn has_prototype(mut vm: Vm, lhs: u64, target_proto: u32) -> Result[bool, u64] {
-    let own = own_props(vm, lhs)
-    let mut cur = if own == heap.NO_HANDLE {
-        builtin_parent(vm, lhs)
-    } else {
-        vm.h.objs[int.widen(own)].proto
-    }
-    while cur != heap.NO_HANDLE {
-        take_work(mut vm, 1)?
-        if cur == target_proto {
-            return Ok(true)
-        }
-        cur = vm.h.objs[int.widen(cur)].proto
-    }
-    Ok(false)
 }
 
 fn url_instance(vm: Vm, lhs: u64, rhs: u64) -> bool {
@@ -4539,26 +4401,6 @@ fn exec_def_accessor(
 
 fn nullish(value: u64) -> bool {
     value == val.UNDEFINED || value == val.NULL || value == val.HOLE
-}
-
-/// The object that holds `target`'s own ordinary properties, made when it has none.
-fn member_object(mut vm: Vm, target: u64) -> Result[u32, u64] {
-    if val.is_kind(target, val.KIND_ARR) {
-        return array_props(mut vm, target)
-    }
-    if !iter_object(target) {
-        return Err_type(mut vm, string.from("Invalid method target"))
-    }
-    let own = own_props(vm, target)
-    if own != heap.NO_HANDLE {
-        return Ok(own)
-    }
-    let props = match heap.alloc_obj(mut vm.h, builtin_parent(vm, target)) {
-        Ok(id) => id,
-        Error(take e) => return Err_range(mut vm, take e),
-    }
-    set_own_props(mut vm, target, props)
-    Ok(props)
 }
 
 fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> Result[(), u64] {

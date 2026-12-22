@@ -243,7 +243,7 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             if sk == heap.SUB_ERROR {
                 let nkey = intern_or_throw(mut vm, string.from("name"))?
                 let mkey = intern_or_throw(mut vm, string.from("message"))?
-                let name = match heap.obj_find(vm.h, int.narrow(id), nkey) {
+                let name = match chain_find(mut vm, int.narrow(id), nkey)? {
                     Some(
                         (o, sp),
                     ) => to_string_native(
@@ -252,7 +252,7 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
                     )?,
                     None => string.from("Error"),
                 }
-                let msg = match heap.obj_find(vm.h, int.narrow(id), mkey) {
+                let msg = match chain_find(mut vm, int.narrow(id), mkey)? {
                     Some(
                         (o, sp),
                     ) => to_string_native(
@@ -274,7 +274,7 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             }
             if sk == heap.SUB_URL {
                 let hkey = intern_or_throw(mut vm, string.from("href"))?
-                if let Some((o, sp)) = heap.obj_find(vm.h, int.narrow(id), hkey) {
+                if let Some((o, sp)) = chain_find(mut vm, int.narrow(id), hkey)? {
                     return to_string_native(
                         mut vm,
                         vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)],

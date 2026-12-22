@@ -854,60 +854,77 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
 
 pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     let mut out: List[u64] = list.new()
-    let mut seen: Map[u32, bool] = map.new()
-    let text = unbox_primitive(vm, target)
-    if val.is_str(text) {
-        let n: u64 = int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text)))
-        admit_bulk(mut vm, n)?
-        for i in 0 .. n {
-            let key = intern_or_throw(mut vm, "\(i)")?
-            map.insert(mut seen, key, true)
-            list.push(mut out, val.box_str(key))
-        }
+    if nullish(target) {
+        return Ok(take out)
     }
-    if val.is_kind(target, val.KIND_ARR) {
-        let n = list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
-        admit_bulk(mut vm, n)?
-        let mut i: u64 = 0u64
-        while i < n {
-            if vm.h.arrs[int.widen(val.unbox_handle(target))].elems[i] == val.HOLE {
-                i += 1
+    let mut seen: Map[u32, bool] = map.new()
+    // The holders passed so far whose indices are not in `seen`.
+    let mut indexed: List[u64] = list.new()
+    let mut holder = target
+    while holder != val.NULL {
+        let own = own_props(vm, holder)
+        let shape = if own == heap.NO_HANDLE {
+            0u32
+        } else {
+            vm.h.objs[int.widen(own)].shape
+        }
+        let named = list.len(vm.h.shapes[int.widen(shape)].props)
+        let count = index_extent(vm, holder)
+        admit_bulk(mut vm, 1 + (count + named) * (1 + list.len(indexed)))?
+        for i in 0u64 .. count {
+            if val.is_kind(holder, val.KIND_ARR)
+                && vm.h.arrs[int.widen(val.unbox_handle(holder))].elems[i] == val.HOLE {
                 continue
             }
-            let mut s = string.new()
-            string.push(mut s, "\(i)")
-            list.push(mut out, alloc_str_val(mut vm, take s)?)
-            i += 1u64
+            let text = index_key(mut vm, i)?
+            if !map.contains(seen, val.unbox_str(text))
+                && !owned_by_any(vm, indexed, val.unbox_str(text)) {
+                list.push(mut out, text)
+            }
         }
-    }
-    if val.is_kind(target, val.KIND_BYTES) {
-        let n = list.len(vm.h.bytes_list[int.widen(val.unbox_handle(target))].data)
-        admit_bulk(mut vm, n)?
-        for i in 0 .. n {
-            list.push(mut out, index_key(mut vm, i)?)
-        }
-    }
-    let start = chain_start(vm, target)
-    if start != heap.NO_HANDLE {
-        let mut cur = start
-        while cur != heap.NO_HANDLE {
-            let sh = vm.h.objs[int.widen(cur)].shape
-            admit_bulk(mut vm, 1 + list.len(vm.h.shapes[int.widen(sh)].props))?
-            let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
+        if named != 0 {
+            let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(shape)].props)
             for pr in props {
-                if heap.key_is_sym(pr.key) || map.contains(seen, pr.key) {
+                if heap.key_is_sym(pr.key)
+                    || map.contains(seen, pr.key)
+                    || owned_by_any(vm, indexed, pr.key) {
                     continue
                 }
                 map.insert(mut seen, pr.key, true)
-                if !pr.enumerable {
-                    continue
+                if pr.enumerable {
+                    list.push(mut out, val.box_str(pr.key))
                 }
-                list.push(mut out, val.box_str(pr.key))
             }
-            cur = vm.h.objs[int.widen(cur)].proto
         }
+        if count != 0 {
+            list.push(mut indexed, holder)
+        }
+        holder = parent_value(vm, holder)
     }
     Ok(take out)
+}
+
+fn owned_by_any(vm: Vm, holders: List[u64], key: u32) -> bool {
+    for holder in holders {
+        if has_own_key(vm, holder, key) {
+            return true
+        }
+    }
+    false
+}
+
+/// How many indices `target` has without storing them as properties, holes counted.
+fn index_extent(vm: Vm, target: u64) -> u64 {
+    let text = unbox_primitive(vm, target)
+    if val.is_str(text) {
+        int.widen(str_js.utf16_len(vm.h.strs, val.unbox_str(text)))
+    } else if val.is_kind(target, val.KIND_ARR) {
+        list.len(vm.h.arrs[int.widen(val.unbox_handle(target))].elems)
+    } else if val.is_kind(target, val.KIND_BYTES) {
+        list.len(vm.h.bytes_list[int.widen(val.unbox_handle(target))].data)
+    } else {
+        0
+    }
 }
 
 fn arg_or(args: List[u64], idx: u64) -> u64 {
@@ -1127,6 +1144,9 @@ fn invoke_builtin(
             return to_str_val(mut vm, v)
         }
         return Err_type(mut vm, string.from("incompatible primitive receiver"))
+    }
+    if bid >= B_GET_PROTOTYPE && bid <= B_IS_PROTOTYPE_OF {
+        return prototype_builtin(mut vm, bid, recv, args)
     }
     if bid == B_OBJ_FREEZE {
         return freeze_value(mut vm, arg_or(args, 0))
@@ -3190,7 +3210,13 @@ const B_ENCODE_URI: u32 = 321u32
 const B_DECODE_URI: u32 = 322u32
 
 /// Every builtin id is below this bound.
-pkg const BUILTIN_END: u32 = 323u32
+const B_GET_PROTOTYPE: u32 = 323u32
+
+const B_SET_PROTOTYPE: u32 = 324u32
+
+const B_IS_PROTOTYPE_OF: u32 = 325u32
+
+pkg const BUILTIN_END: u32 = 326u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

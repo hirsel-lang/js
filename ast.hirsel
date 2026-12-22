@@ -48,7 +48,7 @@ pkg type AssignOp: key + send =
     | ALogOr
     | ANullish
 
-pkg type PropKind: key + send = PInit | PGet | PSet | PMethod
+pkg type PropKind: key + send = PInit | PProto | PGet | PSet | PMethod
 
 pkg type PropKey: send =
     KIdent(String)

@@ -1704,7 +1704,7 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
                         }
                         list.push(mut pp, PatRest(expr_to_pat(mut p, e)?))
                     },
-                    PField(PInit, k, v) => {
+                    PField(PInit | PProto, k, v) => {
                         let (target, value) = split_default(mut p, v)?
                         list.push(mut pp, PatKey(clone(k), target, value))
                     },
@@ -2554,7 +2554,12 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
             }
             sets_prototype = sets_prototype || prototype
             let val_e = parse_assign(mut p)?
-            list.push(mut props, PField(PInit, take key, val_e))
+            let kind: ast.PropKind = if prototype {
+                PProto
+            } else {
+                PInit
+            }
+            list.push(mut props, PField(kind, take key, val_e))
         } else {
             // Shorthand `{ x }` or `{ x = 1 }` (for assignment destructuring)
             let Some(take id_name) = take referred else {

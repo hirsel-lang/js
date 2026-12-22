@@ -619,7 +619,7 @@ fn promise_iter_step(
         }
         value
     } else if val.is_kind(w.iter.record, val.KIND_ARR)
-        && !array_guest_iterator(vm, w.iter.record, false) {
+        && !array_guest_iterator(mut vm, w.iter.record, false)? {
         let index = w.count
         if index >= list.len(vm.h.arrs[int.widen(val.unbox_handle(w.iter.record))].elems) {
             w.finished = true

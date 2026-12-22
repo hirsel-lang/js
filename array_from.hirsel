@@ -94,7 +94,7 @@ pkg fn start_from_work(
         return Err_type(mut vm, string.from("Array.from requires a source"))
     }
     let oid: u64 = int.widen(val.unbox_handle(receiver))
-    let check_method = array_guest_iterator(vm, receiver, false)
+    let check_method = array_guest_iterator(mut vm, receiver, false)?
         || (
             val.is_kind(receiver, val.KIND_OBJ)
                 && !public_iterator(vm, receiver)

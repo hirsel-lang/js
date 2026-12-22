@@ -55,7 +55,7 @@ pkg fn start_entries_work(
     if groups(bid) && !is_callable(callback) {
         return Err_type(mut vm, string.from("groupBy callback is not a function"))
     }
-    let guest = array_guest_iterator(vm, source, false)
+    let guest = array_guest_iterator(mut vm, source, false)?
         || (
             val.is_kind(source, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(source))].sub_kind != heap.SUB_URL_PARAMS

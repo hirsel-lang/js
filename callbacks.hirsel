@@ -500,12 +500,10 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             array_read_index(mut vm, recv, i)?
         } else if val.is_kind(recv, val.KIND_OBJ) {
             let key = intern_or_throw(mut vm, "\(i)")?
-            if option.is_none(heap.obj_find(vm.h, val.unbox_handle(recv), key))
-                && !inherited_array_key(vm, val.unbox_handle(recv), key)
-                && !has_own_key(vm, recv, key) {
-                None
-            } else {
+            if has_property(mut vm, recv, key)? {
                 Some(read_prop(mut vm, recv, key)?)
+            } else {
+                None
             }
         } else {
             Some(read_elem(mut vm, recv, array_index(i))?)
@@ -1318,7 +1316,37 @@ fn launch_call(
     match take next {
         SearchArray(take search) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
-            work.op = BulkArray(take search)
+            let aid: u64 = int.widen(val.unbox_handle(search.recv))
+            if array_special(vm, aid) {
+                let start: u64 = if reverse_walk(search.bid) {
+                    int.narrow(order.max(search.cursor + 1, 0))
+                } else {
+                    int.narrow(order.max(search.cursor, 0))
+                }
+                work.op = Array(ArrayWork(
+                    insert: list.new(),
+                    skip: 0,
+                    cursor: 0,
+                    argc: 2,
+                    bid: search.bid,
+                    recv: search.recv,
+                    callback: search.value,
+                    this_arg: val.UNDEFINED,
+                    phase: ArrayRead,
+                    convert: coerce_start(val.UNDEFINED, false),
+                    current: val.UNDEFINED,
+                    index: start,
+                    needs_initial: false,
+                    has_from_index: false,
+                    acc: val.UNDEFINED,
+                    out: list.new(),
+                    reserved: 0,
+                    size: search.size,
+                    flatten: None,
+                ))
+            } else {
+                work.op = BulkArray(take search)
+            }
             list.push(mut vm.callback_work, take work)
         },
         FlatLike(take flat) => {

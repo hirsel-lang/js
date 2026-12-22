@@ -111,14 +111,17 @@ fn own_enumerable(vm: Vm, target: u64, key: u32) -> Option[bool] {
 
 /// Whether a for-in loop over `target` still visits `key`: the first object on the chain that has
 /// the property decides.
-fn for_in_visits(vm: Vm, target: u64, key: u32) -> bool {
+fn for_in_visits(mut vm: Vm, target: u64, key: u32) -> Result[bool, u64] {
     if let Some(enumerable) = own_enumerable(vm, target, key) {
-        return enumerable
+        return Ok(enumerable)
     }
-    match heap.obj_find(vm.h, chain_start(vm, target), key) {
-        Some((_, prop)) => prop.enumerable,
-        None => false,
-    }
+    Ok(
+        match find_property(mut vm, target, key)? {
+            Stored(_, prop) => prop.enumerable,
+            Virtual(_) => option.is_some(key_index(vm, key)),
+            _ => false,
+        },
+    )
 }
 
 // Visits one own key of the target.
@@ -644,7 +647,7 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
                 w.phase = DescriptorResize
                 return Ok(Continue)
             }
-            let props = array_props(mut vm, w.object)?
+            let props = member_object(mut vm, w.object)?
             let value = vm.h.arrs[id].elems[i]
             if value != val.HOLE {
                 if let Error(
@@ -814,12 +817,7 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
             let names = ["enumerable", "configurable", "value", "writable", "get", "set"]
             let key = intern_or_throw(mut vm, string.from(names[w.attribute]))?
             let desc = w.descriptor
-            let present = if val.is_kind(desc, val.KIND_OBJ) {
-                option.is_some(heap.obj_find(vm.h, val.unbox_handle(desc), key))
-            } else {
-                has_own_key(vm, desc, key)
-            }
-            if !present {
+            if !has_property(mut vm, desc, key)? {
                 w.attribute += 1;
                 return Ok(Continue)
             }

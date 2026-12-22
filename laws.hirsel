@@ -2177,7 +2177,7 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         (
             314u32,
             string.from(
-                "Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'length').get.call(new Uint8Array(2))",
+                "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get.call(new Uint8Array(2))",
             ),
         ),
     )
@@ -2186,7 +2186,7 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         (
             315u32,
             string.from(
-                "Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'byteLength').get.call(new Uint8Array(2))",
+                "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength').get.call(new Uint8Array(2))",
             ),
         ),
     )
@@ -2533,6 +2533,9 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (320u32, string.from("Symbol('a').description")))
     list.push(mut table, (321u32, string.from("encodeURI('a b')")))
     list.push(mut table, (322u32, string.from("decodeURI('a%20b')")))
+    list.push(mut table, (323u32, string.from("Object.getPrototypeOf([])")))
+    list.push(mut table, (324u32, string.from("Object.setPrototypeOf({}, null)")))
+    list.push(mut table, (325u32, string.from("Object.prototype.isPrototypeOf([])")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -2874,7 +2877,7 @@ fn law_own_key_reflection() -> Result[(), ()] {
     // ECMA-262 6.2.12: a Private Name is no property key. Every static of Object, on every kind of
     // receiver, answers without one, and freezing leaves private fields writable (7.3.31).
     assert_js(
-        "class Id { constructor(v) { return v; } } class A extends Id { #x = 1; #m() { return 2; } get #g() { return 3; } static has(v) { return (typeof v === 'object' || typeof v === 'function') && v !== null && (#x in v || #m in v || #g in v); } static all(v) { return [v.#x, v.#m(), v.#g]; } static set(v) { v.#x += 4; return v.#x; } } const leaks = [], after = []; for (const v of [{}, [1], () => 0, function () {}.bind(), Object.keys, new Map(), new Set(), /x/, new Uint8Array(1), Promise.resolve(), new Date(0), (function* () {})(), class {}]) { new A(v); if (A.all(v).join() !== '1,2,3') leaks.push('own'); for (const name of Object.getOwnPropertyNames(Object)) { if (typeof Object[name] !== 'function') continue; let r; try { r = Object[name](v); } catch (e) { continue; } if (r !== v && (A.has(r) || Object.getOwnPropertySymbols(Object(r)).length || (Array.isArray(r) && r.some((k) => typeof k === 'symbol')))) leaks.push(name); } if (A.has({ ...v }) || A.has(Object.assign({}, v)) || v['#x'] !== undefined || '#x' in v) leaks.push('copy'); after.push(A.set(v)); } return [leaks, after]",
+        "class Id { constructor(v) { return v; } } class A extends Id { #x = 1; #m() { return 2; } get #g() { return 3; } static has(v) { return (typeof v === 'object' || typeof v === 'function') && v !== null && (#x in v || #m in v || #g in v); } static all(v) { return [v.#x, v.#m(), v.#g]; } static set(v) { v.#x += 4; return v.#x; } } const leaks = [], after = []; for (const v of [{}, [1], () => 0, function () {}.bind(), Object.keys, new Map(), new Set(), /x/, new Uint8Array(1), Promise.resolve(), new Date(0), (function* () {})(), class {}]) { new A(v); if (A.all(v).join() !== '1,2,3') leaks.push('own'); for (const name of Object.getOwnPropertyNames(Object)) { if (typeof Object[name] !== 'function') continue; let r; try { r = Object[name](v); } catch (e) { continue; } if (r !== v && (A.has(r) || (name !== 'getPrototypeOf' && Object.getOwnPropertySymbols(Object(r)).length) || (Array.isArray(r) && r.some((k) => typeof k === 'symbol')))) leaks.push(name); } if (A.has({ ...v }) || A.has(Object.assign({}, v)) || v['#x'] !== undefined || '#x' in v) leaks.push('copy'); after.push(A.set(v)); } return [leaks, after]",
         "[[],[5,5,5,5,5,5,5,5,5,5,5,5,5]]",
     )
     assert_js_fails("class A { #m() {} set() { this.#m = 1; } } new A().set()", "TypeError")
@@ -2896,6 +2899,39 @@ fn law_own_key_reflection() -> Result[(), ()] {
         "const seen = (o, act) => { const r = []; for (const k in o) { r.push(k); act(o, k); } return r.join(); }; const p = { x: 1, y: 2 }, c = Object.create(p); c.a = 1; class A { static s = 1; } class B extends A { static t = 1; } let deep = {}; for (let i = 0; i < 40; i++) { deep = Object.create(deep); deep['k' + i] = i; } let hops = 0; for (const k in deep) hops++; return [seen({ a: 1, b: 2, c: 3 }, (o) => delete o.b), seen({ a: 1, b: 2 }, (o, k) => { if (k === 'a') { delete o.b; o.b = 3; o.z = 1; } }), seen(c, () => delete p.y), seen(Object.assign(Object.create({ b: 5 }), { a: 1, b: 2 }), (o) => delete o.b), seen([1, 2, 3, 4], (o) => { o.length = 2; }), seen(B, () => delete A.s), seen(new Uint8Array(2), () => 0), hops]",
         "[\"a,c\",\"a,b\",\"a,x\",\"a,b\",\"0,1\",\"t\",\"0,1\",40]",
     )
+    // Prototype calls: getPrototypeOf, setPrototypeOf, Object.create, isPrototypeOf, and
+    // {__proto__: p}. Bagged values (arrays, functions, maps) return themselves, never their bag.
+    assert_js(
+        "const G = Object.getPrototypeOf, S = Object.setPrototypeOf, I = Object.prototype.isPrototypeOf; const f = function () {}; class M extends Map {} const p = { x: 1 }; const __proto__ = p; const sh = { __proto__ }, comp = { ['__proto__']: p }, lit = { __proto__: p, a: 2 }, nul = { __proto__: null }, prim = { __proto__: 5 }; return [G({}) === Object.prototype, G([]) === Array.prototype, G(f) === Function.prototype, G(new M()) === M.prototype, G(M) === Map, G('s') === String.prototype, G(1) === Number.prototype, G(Object.create(null)), G(lit) === p, lit.x, G(nul), G(prim) === Object.prototype, G(sh) === Object.prototype, Object.keys(sh), G(comp) === Object.prototype, Object.keys(comp), I.call(p, lit), I.call(Object.prototype, nul)]",
+        "[true,true,true,true,true,true,true,null,true,1,null,true,true,[\"__proto__\"],true,[\"__proto__\"],true,false]",
+    )
+    // Cycles, Object.prototype, and frozen objects refuse relinking; no partial mutation.
+    assert_js(
+        "const S = Object.setPrototypeOf, G = Object.getPrototypeOf, r = []; const t = (fn) => { try { fn(); r.push('ok'); } catch (e) { r.push(e.name); } }; const a = {}, b = Object.create(a), c = Object.create(b); t(() => S(a, a)); t(() => S(a, c)); t(() => S(Object.prototype, {})); t(() => S(Object.prototype, null)); const arr = [1, 2]; t(() => S(arr, Object.create(arr))); t(() => S(Array.prototype, arr)); const fn = () => 0; t(() => S(fn, Object.create(fn))); const m = new Map([[1, 2]]); t(() => S(m, Object.create(m))); const fz = Object.freeze({}); t(() => S(fz, {})); t(() => S(fz, Object.prototype)); t(() => S({}, 1)); t(() => G(null)); t(() => G(undefined)); return [r, G(a) === Object.prototype, arr.length, m.size]",
+        "[[\"TypeError\",\"TypeError\",\"TypeError\",\"ok\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"ok\",\"TypeError\",\"TypeError\",\"TypeError\"],true,2,1]",
+    )
+    // No list internals reachable or changeable through a prototype, and coercion mid-search sees
+    // a new prototype.
+    assert_js(
+        "const arr = [10, 20, , 40]; const o = Object.create(arr); o[1] = 'own'; o[7] = 'far'; o.length = 1; const a = [, 1]; const idx = a.indexOf('x', { valueOf() { Object.setPrototypeOf(a, { 0: 'x', __proto__: Array.prototype }); return 0; } }); const deep = { v: 1 }; let cur = deep; for (let i = 0; i < 600; i++) cur = Object.create(cur); let deepErr = ''; try { cur.v; } catch (e) { deepErr = e.name; } return [Object.getPrototypeOf(o) === arr, Array.isArray(o), arr[1], arr.length, o.length, o[0], idx, deepErr]",
+        "[true,false,20,4,1,10,0,\"RangeError\"]",
+    )
+    // Host tools object cannot be relinked or mutated through a prototype, and one cell's
+    // prototype mutations cannot leak into another cell's built-ins.
+    let mut cell1 = start_cell(
+        "const S = Object.setPrototypeOf, G = Object.getPrototypeOf, r = [G(tools)]; try { S(tools, {}); r.push('ok'); } catch (e) { r.push(e.name); } const child = Object.create(tools); try { child.echo = 1; r.push('ok'); } catch (e) { r.push(e.name); } r.push(G(child) === tools, typeof tools.echo); Object.prototype.poison = 99; S(Array.prototype, { extra: 7 }); S(Map.prototype, { m: 9 }); S(Function.prototype, { f: 3 }); return [r, [].extra, new Map().m, (() => 0).f]",
+        [string.from("echo")],
+        cell_limits(),
+    )
+    let out1 = finish_cell(mut cell1)
+    assert(out1.value_json == Some(clone(b"[[null,\"TypeError\",\"TypeError\",true,\"function\"],7,9,3]")))
+    let mut cell2 = start_cell(
+        "const G = Object.getPrototypeOf; return [G(Array.prototype) === Object.prototype, G(Map.prototype) === Object.prototype, G(Function.prototype) === Object.prototype, ({}).poison === undefined, [].extra === undefined, new Map().m === undefined, (() => 0).f === undefined]",
+        [string.from("echo")],
+        cell_limits(),
+    )
+    let out2 = finish_cell(mut cell2)
+    assert(out2.value_json == Some(clone(b"[true,true,true,true,true,true,true]")))
     Ok(())
 }
 

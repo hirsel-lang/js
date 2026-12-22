@@ -130,7 +130,7 @@ pkg const OP_SET_ELEM: u32 = 57u32 // ABC:  r[a][r[b]] = r[c]
 
 pkg const OP_DEL_PROP: u32 = 58u32 // ABC:  r[a] = delete r[b][r[c]]
 
-pkg const OP_SET_PROTO: u32 = 59u32 // ABC:  set proto of r[a] to r[b]
+pkg const OP_SET_PROTO: u32 = 59u32 // ABC:  set proto of r[a] to r[b]. c=1: a literal's `__proto__: r[b]`, ignored when r[b] is no prototype
 
 pkg const OP_NEW_REGEX: u32 = 60u32 // ABx:  r[a] = regex from const[bx]
 

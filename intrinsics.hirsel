@@ -86,7 +86,7 @@ fn install_constructor(
     constant_member(mut vm, mut statics, "prototype", prototype)?
     let props = heap.alloc_obj(mut vm.h, vm.h.proto_function)?
     heap.object_members_finish(mut vm.h, props, take statics)
-    vm.h.natives[int.widen(val.unbox_handle(ctor))].props = props
+    attach_bag(mut vm, ctor, props)
     Ok(())
 }
 
@@ -134,7 +134,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let function_proto = mk_native(mut vm, B_FN_PROTO, "")?
     vm.h.proto_function = methods
     vm.h.function_value = function_proto
-    vm.h.natives[int.widen(val.unbox_handle(function_proto))].props = methods
+    attach_bag(mut vm, function_proto, methods)
+    vm.h.objs[int.widen(functions)].proto = methods
     let mut p = heap.object_members()
     named_member(mut vm, mut p, "constructor", namespace)?
     method_members(
@@ -157,6 +158,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         [
             ("hasOwnProperty", B_OBJ_PROTO_HAS_OWN),
             ("propertyIsEnumerable", B_IS_ENUMERABLE),
+            ("isPrototypeOf", B_IS_PROTOTYPE_OF),
             ("toString", B_OBJECT_TAG),
         ],
     )?
@@ -182,6 +184,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("getOwnPropertyDescriptors", B_OWN_DESCRIPTORS),
             ("getOwnPropertyNames", B_OWN_NAMES),
             ("getOwnPropertySymbols", B_OWN_SYMBOLS),
+            ("getPrototypeOf", B_GET_PROTOTYPE),
+            ("setPrototypeOf", B_SET_PROTOTYPE),
         ],
     )?
     install_class(mut vm, "Object", proto_object, take p, take s)?
@@ -189,9 +193,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let array_proto = heap.alloc_arr(mut vm.h, list.new())?
     vm.h.proto_array = array_proto
     let props = heap.alloc_obj(mut vm.h, proto_object)?
-    vm.h.arrs[int.widen(array_proto)].props = props
-    vm.h.objs[int.widen(props)].sub_kind = heap.SUB_ARRAY_PROPS
-    vm.h.objs[int.widen(props)].boxed = val.box_obj(val.KIND_ARR, array_proto)
+    attach_bag(mut vm, val.box_obj(val.KIND_ARR, array_proto), props)
     let mut p = heap.object_members()
     let array_ctor = builtin_constructor(vm, "Array")?
     named_member(mut vm, mut p, "constructor", array_ctor)?
@@ -529,15 +531,18 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "URLSearchParams", vm.h.proto_url_params, take p, heap.object_members())?
 
-    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    let typed_array_proto = heap.alloc_obj(mut vm.h, proto_object)?
+    let mut tp = heap.object_members()
+    method_members(mut vm, mut tp, [("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)])?
+    getter_member(mut vm, mut tp, "length", B_U8_LENGTH)?
+    getter_member(mut vm, mut tp, "byteLength", B_U8_BYTE_LENGTH)?
+    heap.object_members_finish(mut vm.h, typed_array_proto, take tp)
+
+    let object = heap.alloc_obj(mut vm.h, typed_array_proto)?
     vm.h.proto_bytes = object
-    let mut p = heap.object_members()
-    method_members(mut vm, mut p, [("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)])?
-    getter_member(mut vm, mut p, "length", B_U8_LENGTH)?
-    getter_member(mut vm, mut p, "byteLength", B_U8_BYTE_LENGTH)?
     let mut s = heap.object_members()
     method_members(mut vm, mut s, [("from", B_U8_FROM)])?
-    install_class(mut vm, "Uint8Array", vm.h.proto_bytes, take p, take s)?
+    install_class(mut vm, "Uint8Array", vm.h.proto_bytes, heap.object_members(), take s)?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
     vm.h.proto_generator = object
@@ -571,6 +576,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             heap.alloc_obj(mut vm.h, vm.h.proto_error)?
         }
         install_class(mut vm, name, proto, take p, heap.object_members())?
+        if name != "Error" {
+            let own = own_props(vm, builtin_constructor(vm, name)?)
+            let base = own_props(vm, builtin_constructor(vm, "Error")?)
+            vm.h.objs[int.widen(own)].proto = base
+        }
         map.insert(mut vm.h.error_prototypes, string.from(name), proto)
     }
     Ok(())
@@ -591,6 +601,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_OBJ_IS
         || bid == B_OBJ_GROUP_BY
         || bid == B_OBJ_CREATE
+        || bid == B_SET_PROTOTYPE
         || bid == B_DEFINE_PROPERTIES
         || bid == B_GET_DESCRIPTOR
         || bid == B_ARR_SLICE
@@ -752,7 +763,7 @@ fn builtin_parent(vm: Vm, target: u64) -> u32 {
     }
     let kind = val.obj_kind(target)
     if kind == val.KIND_ARR {
-        vm.h.arrs[int.widen(vm.h.proto_array)].props
+        array_parent(vm)
     } else if is_callable(target) {
         vm.h.proto_function
     } else if kind == val.KIND_MAP {

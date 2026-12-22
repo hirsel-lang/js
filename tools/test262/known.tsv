@@ -449,17 +449,8 @@ test/built-ins/RegExp/CharacterClassEscapes/character-class-whitespace-class-esc
 test/built-ins/RegExp/CharacterClassEscapes/character-class-whitespace-class-escape-positive-cases.js	fail
 test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-negative-cases.js	fail
 test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-positive-cases.js	fail
-test/built-ins/RegExp/S15.10.2.10_A2.1_T1.js	fail
-test/built-ins/RegExp/S15.10.2.10_A2.1_T2.js	fail
-test/built-ins/RegExp/S15.10.2.10_A5.1_T1.js	fail
-test/built-ins/RegExp/S15.10.2.11_A1_T1.js	fail
 test/built-ins/RegExp/S15.10.2.11_A1_T8.js	limit
 test/built-ins/RegExp/S15.10.2.11_A1_T9.js	limit
-test/built-ins/RegExp/S15.10.2.13_A2_T4.js	fail
-test/built-ins/RegExp/S15.10.2.13_A3_T1.js	fail
-test/built-ins/RegExp/S15.10.2.13_A3_T2.js	fail
-test/built-ins/RegExp/S15.10.2.13_A3_T3.js	fail
-test/built-ins/RegExp/S15.10.2.13_A3_T4.js	fail
 test/built-ins/RegExp/S15.10.2.5_A1_T4.js	fail
 test/built-ins/RegExp/S15.10.2.8_A1_T3.js	limit
 test/built-ins/RegExp/S15.10.2.8_A2_T1.js	fail
@@ -473,7 +464,6 @@ test/built-ins/RegExp/buffer-boundaries/slash-upper-case-a-matches-start-of-buff
 test/built-ins/RegExp/buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffer-u-mode.js	fail
 test/built-ins/RegExp/character-class-escape-non-whitespace.js	fail
 test/built-ins/RegExp/dotall/with-dotall.js	fail
-test/built-ins/RegExp/dotall/without-dotall-unicode.js	fail
 test/built-ins/RegExp/dotall/without-dotall.js	fail
 test/built-ins/RegExp/lookBehind/alternations.js	limit
 test/built-ins/RegExp/lookBehind/back-references-to-captures.js	limit
@@ -490,7 +480,6 @@ test/built-ins/RegExp/lookBehind/sticky.js	limit
 test/built-ins/RegExp/lookBehind/variable-length.js	limit
 test/built-ins/RegExp/named-groups/groups-object-subclass-sans.js	fail
 test/built-ins/RegExp/named-groups/groups-object-subclass.js	fail
-test/built-ins/RegExp/named-groups/groups-object.js	fail
 test/built-ins/RegExp/named-groups/lookbehind.js	limit
 test/built-ins/RegExp/named-groups/non-unicode-property-names-valid.js	limit
 test/built-ins/RegExp/named-groups/unicode-property-names-valid.js	limit
@@ -947,7 +936,6 @@ test/built-ins/RegExp/prototype/source/value-slash.js	fail
 test/built-ins/RegExp/prototype/source/value-u.js	fail
 test/built-ins/RegExp/prototype/source/value.js	fail
 test/built-ins/RegExp/prototype/toString/called-as-function.js	fail
-test/built-ins/RegExp/unicode_character_class_backspace_escape.js	fail
 test/built-ins/Set/set-undefined-newtarget.js	fail
 test/built-ins/Set/set.js	fail
 test/built-ins/String/S15.5.1.1_A1_T6.js	fail
@@ -1408,7 +1396,6 @@ test/language/literals/regexp/S7.8.5_A2.5_T6.js	fail
 test/language/literals/regexp/mongolian-vowel-separator-eval.js	fail
 test/language/literals/regexp/named-groups/invalid-lone-surrogate-groupname.js	fail
 test/language/literals/regexp/u-case-mapping.js	fail
-test/language/literals/regexp/u-null-character-escape.js	fail
 test/language/literals/regexp/u-surrogate-pairs-atom-char-class.js	fail
 test/language/literals/regexp/u-surrogate-pairs-atom-escape-decimal.js	limit
 test/language/literals/regexp/u-surrogate-pairs.js	fail

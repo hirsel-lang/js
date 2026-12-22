@@ -189,6 +189,16 @@ pkg fn source_of(c: Compiled) -> String {
 }
 
 // Translate JS regex pattern + flags into Rust-regex syntax for regex.
+fn push_hex_escape(mut out: String, b: u8) {
+    let hex = string.as_bytes("0123456789abcdef")
+    let mut esc: Bytes = list.with_capacity(4u64)
+    list.push(mut esc, b'\\')
+    list.push(mut esc, b'x')
+    list.push(mut esc, hex[int.widen(b >> 4u8)])
+    list.push(mut esc, hex[int.widen(b & 15u8)])
+    string.push(mut out, result.unwrap(string.from_utf8(take esc)))
+}
+
 fn to_std_pattern(pat: String, f: Flags) -> String {
     let mut out = string.new()
     if f.ignore_case || f.multiline || f.dot_all {
@@ -213,8 +223,26 @@ fn to_std_pattern(pat: String, f: Flags) -> String {
         let b = raw[i]
         if b == b'\\' && i + 1u64 < n {
             let nxt = raw[i + 1u64]
-            if nxt == b'/' {
-                string.push(mut out, "/")
+            if nxt == b'b' && in_class {
+                string.push(mut out, "\\x08")
+                i += 2u64
+            } else if nxt == b'0'
+                && (i + 2u64 >= n || raw[i + 2u64] < b'0' || raw[i + 2u64] > b'9') {
+                string.push(mut out, "\\x00")
+                i += 2u64
+            } else if nxt == b'c'
+                && i + 2u64 < n
+                && (
+                    (raw[i + 2u64] >= b'A' && raw[i + 2u64] <= b'Z')
+                        || (raw[i + 2u64] >= b'a' && raw[i + 2u64] <= b'z')
+                ) {
+                push_hex_escape(mut out, raw[i + 2u64] % 32u8)
+                i += 3u64
+            } else if nxt < 128u8
+                && !int.is_ascii_alnum(nxt)
+                && nxt != b'_' {
+                push_hex_escape(mut out, nxt)
+                i += 2u64
             } else {
                 let mut pair: Bytes = list.with_capacity(2u64)
                 list.push(mut pair, b)
@@ -222,9 +250,14 @@ fn to_std_pattern(pat: String, f: Flags) -> String {
                 if let Ok(take s) = string.from_utf8(take pair) {
                     string.push(mut out, s)
                 }
+                i += 2u64
             }
-            i += 2u64
         } else {
+            if b == b'.' && !in_class && !f.dot_all {
+                string.push(mut out, "[^\\n\\r\\u{2028}\\u{2029}]")
+                i += 1u64
+                continue
+            }
             if b == b'[' && !in_class {
                 if i + 1u64 < n && raw[i + 1u64] == b']' {
                     string.push(mut out, "[^\\s\\S]")
@@ -445,6 +478,8 @@ fn bt_read_class_char(mut p: BtParser) -> Result[u8, String] {
             b'n' => b'\n',
             b'r' => b'\r',
             b't' => b'\t',
+            b'b' => 8u8,
+            b'0' => 0u8,
             b'f' => 12u8,
             b'v' => 11u8,
             b'0' => 0u8,

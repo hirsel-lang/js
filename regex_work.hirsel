@@ -308,12 +308,10 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     let groups = capture_object(mut vm, rid, work.captures)?
     let values = replace(mut work.captures, list.new())
     let entry = regex_array(mut vm, mut work, take values)?
-    let index = intern_or_throw(mut vm, string.from("index"))?
-    let input = intern_or_throw(mut vm, string.from("input"))?
-    write_prop(mut vm, entry, index, array_index(work.indexed_units), None)?
-    write_prop(mut vm, entry, input, work.input, None)?
-    let key = intern_or_throw(mut vm, "groups")?
-    write_prop(mut vm, entry, key, groups, None)?
+    let props = member_object(mut vm, entry)?
+    def_data_prop(mut vm, props, string.from("index"), array_index(work.indexed_units))?
+    def_data_prop(mut vm, props, string.from("input"), work.input)?
+    def_data_prop(mut vm, props, string.from("groups"), groups)?
     if !work.repeated {
         return Ok(Complete(entry))
     }

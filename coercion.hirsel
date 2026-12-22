@@ -100,25 +100,32 @@ fn primitive_op_step(
 /// error whose `name` or `message` is such a value. Such a value converts on the continuation
 /// driver; every other value has a fixed native conversion.
 fn converts_on_driver(vm: Vm, value: u64) -> bool {
-    if val.is_kind(value, val.KIND_ARR) {
-        return true
-    }
-    if val.is_kind(value, val.KIND_REGEX) {
-        return vm.h.regexes[int.widen(val.unbox_handle(value))].props != heap.NO_HANDLE
-    }
-    if !val.is_kind(value, val.KIND_OBJ) {
+    if !val.is_obj(value) {
         return false
     }
-    let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
-    kind == heap.SUB_PLAIN
-        || kind == heap.SUB_DATE
-        || kind == heap.SUB_ARGUMENTS
-        || kind == heap.SUB_NUMBER
-        || kind == heap.SUB_BOOLEAN
-        || kind == heap.SUB_BIGINT
-        || kind == heap.SUB_SYMBOL
-        || kind == heap.SUB_STRING_PROTO
-        || kind == heap.SUB_ERROR
+    let k = val.obj_kind(value)
+    if k == val.KIND_OBJ {
+        let kind = vm.h.objs[int.widen(val.unbox_handle(value))].sub_kind
+        return kind == heap.SUB_PLAIN
+            || kind == heap.SUB_DATE
+            || kind == heap.SUB_ARGUMENTS
+            || kind == heap.SUB_NUMBER
+            || kind == heap.SUB_BOOLEAN
+            || kind == heap.SUB_BIGINT
+            || kind == heap.SUB_SYMBOL
+            || kind == heap.SUB_STRING_PROTO
+            || kind == heap.SUB_ERROR
+    }
+    if k == val.KIND_ARR {
+        return true
+    }
+    if k == val.KIND_REGEX {
+        return vm.h.regexes[int.widen(val.unbox_handle(value))].props != heap.NO_HANDLE
+    }
+    if k == val.KIND_CLOSURE {
+        return vm.h.closures[int.widen(val.unbox_handle(value))].static_obj != heap.NO_HANDLE
+    }
+    false
 }
 
 // Error.prototype.toString reads and converts name before getting message.
@@ -297,6 +304,7 @@ fn coerce_step(mut vm: Vm, mut work: CoerceWork, reply: Option[u64]) -> Result[C
 // performs the operation once with the primitives.
 pkg type KeyedOp: send =
     ElemGet
+    | SuperGet
     | ElemSet
     | ElemDelete
     | DefineGetter
@@ -388,6 +396,13 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
             Getter(getter) => {
                 work.phase = KeyedGetter
                 Ok(Invoke(getter, target, list.new()))
+            },
+        },
+        SuperGet => match read_prop(mut vm, target, key)? {
+            Value(value) => Ok(Complete(value)),
+            Getter(getter) => {
+                work.phase = KeyedGetter
+                Ok(Invoke(getter, work.value, list.new()))
             },
         },
         ElemSet => {

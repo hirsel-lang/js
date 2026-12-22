@@ -432,8 +432,12 @@ pkg fn collection_keyed(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Res
 }
 
 /// ECMA-262 CanBeHeldWeakly: objects and non-registered symbols.
-pkg fn can_be_held_weakly(v: u64) -> bool {
-    iter_object(v) || val.is_kind(v, val.KIND_SYMBOL)
+pkg fn can_be_held_weakly(vm: Vm, v: u64) -> bool {
+    iter_object(v)
+        || (
+            val.is_kind(v, val.KIND_SYMBOL)
+                && !vm.h.symbols[int.widen(val.unbox_handle(v))].registered
+        )
 }
 
 pkg fn weakmap_find(mut vm: Vm, id: u64, key: u64) -> Result[Option[u64], u64] {
@@ -445,7 +449,7 @@ pkg fn weakmap_find(mut vm: Vm, id: u64, key: u64) -> Result[Option[u64], u64] {
 }
 
 pkg fn weakmap_put(mut vm: Vm, id: u64, key: u64, value: u64) -> Result[(), u64] {
-    if !can_be_held_weakly(key) {
+    if !can_be_held_weakly(vm, key) {
         return Err_type(mut vm, string.from("Invalid value used as weak map key"))
     }
     let h = coll_mix(key)
@@ -475,7 +479,7 @@ pkg fn weakmap_keyed(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result
         weakmap_put(mut vm, id, key, arg_or(args, 1))?
         return Ok(recv)
     }
-    if !can_be_held_weakly(key) {
+    if !can_be_held_weakly(vm, key) {
         return Ok(
             if bid == B_WEAKMAP_GET {
                 val.UNDEFINED

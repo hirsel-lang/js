@@ -142,7 +142,12 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(
         mut vm,
         mut p,
-        [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND)],
+        [
+            ("call", B_FN_CALL),
+            ("apply", B_FN_APPLY),
+            ("bind", B_FN_BIND),
+            ("toString", B_OBJ_PROTO_TO_STR),
+        ],
     )?
     heap.object_members_finish(mut vm.h, methods, take p)
     let thrower = mk_native(mut vm, B_THROW_TYPE_ERROR, "")?
@@ -417,9 +422,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         ("toStringTag", heap.SYM_TO_STRING_TAG),
         ("toPrimitive", heap.SYM_TO_PRIMITIVE),
         ("hasInstance", heap.SYM_HAS_INSTANCE),
+        ("species", heap.SYM_SPECIES),
     ] {
         constant_member(mut vm, mut s, name, val.box_obj(val.KIND_SYMBOL, id))?
     }
+    method_members(mut vm, mut s, [("for", B_SYM_FOR), ("keyFor", B_SYM_KEY_FOR)])?
     install_class(mut vm, "Symbol", vm.h.proto_symbol, take p, take s)?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
@@ -520,6 +527,16 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "Promise", vm.h.proto_promise, take p, take s)?
     vm.promise_ctor = builtin_constructor(vm, "Promise")?
+    let species_get = mk_native(mut vm, B_PROM_SPECIES, "get [Symbol.species]")?
+    let _ = heap.obj_def_accessor(
+        mut vm.h,
+        own_props(vm, vm.promise_ctor),
+        heap.key_from_sym(heap.SYM_SPECIES),
+        false,
+        species_get,
+        false,
+        true,
+    )?
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
     vm.h.proto_regex = object
@@ -741,6 +758,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || (bid >= B_MAP_CLEAR && bid <= B_MAP_ENTRIES)
         || (bid >= B_SET_CLEAR && bid <= B_SET_ENTRIES)
         || bid == B_PROM_WITH_RESOLVERS
+        || bid == B_PROM_SPECIES
         || bid == B_FINALLY_VALUE
         || bid == B_FINALLY_THROW
         || bid == B_DATE_NOW

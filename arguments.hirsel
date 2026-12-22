@@ -104,6 +104,7 @@ fn arg_hint(
             || bid == B_STR_ENDS_WITH
             || bid == B_STR_SPLIT
             || bid == B_STR_LOCALE_CMP
+            || bid == B_SYM_FOR
             || bid == B_NUM_PARSE_FLOAT
             || bid == B_SYM_CTOR
             || bid == B_DATE_PARSE

@@ -2044,8 +2044,52 @@ fn invoke_builtin(
                 Error(take e) => return Err_range(mut vm, take e)
             }
             Ok(val.box_obj(val.KIND_SYMBOL, sid))
-            // ---- Math ----
         }
+    }
+    if bid == B_SYM_FOR {
+        return {
+            if val.is_kind(arg_or(args, 0), val.KIND_SYMBOL) {
+                return Err_type(mut vm, "Cannot convert a Symbol to a string")
+            }
+            let key = to_string_native(mut vm, arg_or(args, 0))?
+            if let Some(sid) = map.get(vm.h.sym_registry, key) {
+                return Ok(val.box_obj(val.KIND_SYMBOL, sid))
+            }
+            let sid = match heap.alloc_symbol(mut vm.h, Some(clone(key))) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e)
+            }
+            vm.h.symbols[int.widen(sid)].registered = true
+            map.insert(mut vm.h.sym_registry, take key, sid)
+            list.push(mut vm.h.reg_syms, sid)
+            Ok(val.box_obj(val.KIND_SYMBOL, sid))
+        }
+    }
+    if bid == B_SYM_KEY_FOR {
+        return {
+            let v = arg_or(args, 0)
+            if !val.is_kind(v, val.KIND_SYMBOL) {
+                return Err_type(mut vm, "Symbol.keyFor requires a symbol")
+            }
+            let desc_opt: Option[String] = {
+                let sym = view vm.h.symbols[int.widen(val.unbox_handle(v))]
+                if !sym.registered {
+                    None
+                } else {
+                    match view sym.desc {
+                        Some(d) => Some(clone(d)),
+                        None => None,
+                    }
+                }
+            }
+            match take desc_opt {
+                Some(take d) => alloc_str_val(mut vm, take d),
+                None => Ok(val.UNDEFINED),
+            }
+        }
+    }
+    if bid == B_PROM_SPECIES {
+        return Ok(recv)
     }
     if bid == B_MATH_ABS {
         return {
@@ -2337,7 +2381,7 @@ fn invoke_builtin(
             let res_id = match heap.alloc_native(
                 mut vm.h,
                 NPromiseResolve(pid, 0),
-                string.from("resolve"),
+                string.from(""),
                 val.UNDEFINED,
             ) {
                 Ok(x) => x,
@@ -2346,7 +2390,7 @@ fn invoke_builtin(
             let rej_id = match heap.alloc_native(
                 mut vm.h,
                 NPromiseReject(pid, 0),
-                string.from("reject"),
+                string.from(""),
                 val.UNDEFINED,
             ) {
                 Ok(x) => x,
@@ -3424,7 +3468,13 @@ const B_STR_SUBSTR: u32 = 340u32
 
 const B_STR_ITER: u32 = 341u32
 
-pkg const BUILTIN_END: u32 = 342u32
+const B_PROM_SPECIES: u32 = 342u32
+
+const B_SYM_FOR: u32 = 343u32
+
+const B_SYM_KEY_FOR: u32 = 344u32
+
+pkg const BUILTIN_END: u32 = 345u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

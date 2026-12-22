@@ -16,7 +16,7 @@ pkg type CallFrame: send {
 }
 
 pkg type Microtask: send =
-    MReact(u32, bool, u64, u64, u32) // (source, is_fulfill, value, handler, target)
+    MReact(u32, bool, u64, u64, u32, u32) // (source, is_fulfill, value, handler, target, cap_holder)
     | MThenable(u32, u64, u64) // (target, receiver, then)
     | MGenRequest(u32)
     | MResumeAsync(u32, u32, bool, u64) // (source, saved_idx, is_reject, value)
@@ -564,7 +564,7 @@ fn resolve_then(mut vm: Vm, pid: u32, value: u64, method: u64) {
         if rx.resume_frame != heap.NO_HANDLE {
             enqueue(mut vm, MResumeAsync(pid, rx.resume_frame, false, value))
         } else {
-            enqueue(mut vm, MReact(pid, true, value, rx.on_fulfill, rx.target_prom))
+            enqueue(mut vm, MReact(pid, true, value, rx.on_fulfill, rx.target_prom, rx.cap_holder))
         }
     }
 }
@@ -598,7 +598,7 @@ pkg fn reject_promise(mut vm: Vm, pid: u32, reason: u64) {
         if rx.resume_frame != heap.NO_HANDLE {
             enqueue(mut vm, MResumeAsync(pid, rx.resume_frame, true, reason))
         } else {
-            enqueue(mut vm, MReact(pid, false, reason, rx.on_reject, rx.target_prom))
+            enqueue(mut vm, MReact(pid, false, reason, rx.on_reject, rx.target_prom, rx.cap_holder))
         }
     }
 }
@@ -624,17 +624,49 @@ pkg fn attach_promise_then(
                 on_fulfill: on_fulfill,
                 on_reject: on_reject,
                 target_prom: target,
+                cap_holder: heap.NO_HANDLE,
                 resume_frame: heap.NO_HANDLE,
             ),
         )
     } else if st == heap.PROM_FULFILLED {
         let rv = vm.h.promises[idx].result
-        enqueue(mut vm, MReact(pid, true, rv, on_fulfill, target))
+        enqueue(mut vm, MReact(pid, true, rv, on_fulfill, target, heap.NO_HANDLE))
     } else {
         let rv = vm.h.promises[idx].result
-        enqueue(mut vm, MReact(pid, false, rv, on_reject, target))
+        enqueue(mut vm, MReact(pid, false, rv, on_reject, target, heap.NO_HANDLE))
     }
     Ok(target)
+}
+
+pkg fn attach_promise_cap(
+    mut vm: Vm,
+    pid: u32,
+    on_fulfill: u64,
+    on_reject: u64,
+    cap_holder: u32,
+) {
+    let idx: u64 = int.widen(pid)
+    vm.h.promises[idx].handled = true
+    let st = vm.h.promises[idx].state
+    if st == heap.PROM_PENDING {
+        heap.push_reaction(
+            mut vm.h,
+            pid,
+            heap.PromReaction(
+                on_fulfill: on_fulfill,
+                on_reject: on_reject,
+                target_prom: heap.NO_HANDLE,
+                cap_holder: cap_holder,
+                resume_frame: heap.NO_HANDLE,
+            ),
+        )
+    } else if st == heap.PROM_FULFILLED {
+        let rv = vm.h.promises[idx].result
+        enqueue(mut vm, MReact(pid, true, rv, on_fulfill, heap.NO_HANDLE, cap_holder))
+    } else {
+        let rv = vm.h.promises[idx].result
+        enqueue(mut vm, MReact(pid, false, rv, on_reject, heap.NO_HANDLE, cap_holder))
+    }
 }
 
 // ---- Property Get / Set (with IC fast path, accessors, and builtin methods) ----
@@ -2046,7 +2078,10 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
                 vm.regs[destination] = val.box_num(val.unbox_f64(vb) + val.unbox_f64(vc))
                 return Ok(None)
             }
-            if val.is_str(vb) || val.is_str(vc) {
+            if val.is_str(vb) || val.is_str(vc) || is_callable(vb) || is_callable(vc) {
+                if val.is_kind(vb, val.KIND_SYMBOL) || val.is_kind(vc, val.KIND_SYMBOL) {
+                    return Err_type(mut vm, string.from("Cannot convert a Symbol value to a string"))
+                }
                 let sb = to_str_val(mut vm, vb)?
                 let sc = to_str_val(mut vm, vc)?
                 let sid = str_concat(mut vm, val.unbox_str(sb), val.unbox_str(sc))?
@@ -2426,7 +2461,16 @@ fn exec_op(
             }
             let parent = parent_value(vm, owner)
             let key = if op == bc.OP_SUPER_INDEX {
-                to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+                let kv = vm.regs[base + bc.dec_b(ins)]
+                if converts_on_driver(vm, kv) {
+                    queue_callback_op(
+                        mut vm,
+                        Keyed(start_keyed(SuperGet, parent, kv, receiver, base + a)),
+                        base + a,
+                    )?
+                    return Ok(None)
+                }
+                to_prop_key(mut vm, kv)?
             } else {
                 val.unbox_str(load_const_val(mut vm, p_idx, bc.dec_bx(ins))?)
             }
@@ -3243,6 +3287,7 @@ fn exec_op(
                         on_fulfill: val.UNDEFINED,
                         on_reject: val.UNDEFINED,
                         target_prom: heap.NO_HANDLE,
+                        cap_holder: heap.NO_HANDLE,
                         resume_frame: sf_idx,
                     ),
                 )
@@ -3944,11 +3989,12 @@ fn shade_microtask(mut h: heap.JsHeap, task: Microtask) {
             heap.gc_shade(mut h, receiver)
             heap.gc_shade(mut h, method)
         },
-        MReact(source, _, value, handler, target) => {
+        MReact(source, _, value, handler, target, cap_holder) => {
             heap.gc_shade(mut h, heap.promise_value(source))
             heap.gc_shade(mut h, value)
             heap.gc_shade(mut h, handler)
             heap.gc_shade(mut h, heap.promise_value(target))
+            heap.gc_shade_obj(mut h, cap_holder)
         },
         MResumeAsync(source, _, _, value) => {
             heap.gc_shade(mut h, heap.promise_value(source))
@@ -4007,8 +4053,8 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     return Ok(())
                 }
             },
-            MReact(source, is_fulfill, value, handler, target_prom) => {
-                if resumable_handler(vm, handler) {
+            MReact(source, is_fulfill, value, handler, target_prom, cap_holder) => {
+                if cap_holder == heap.NO_HANDLE && resumable_handler(vm, handler) {
                     let mut args: List[u64] = list.new()
                     list.push(mut args, value)
                     if let Error(
@@ -4023,7 +4069,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         if take_deferral(mut vm) {
                             deque.push_front(
                                 mut vm.microtasks,
-                                MReact(source, is_fulfill, value, handler, target_prom),
+                                MReact(source, is_fulfill, value, handler, target_prom, cap_holder),
                             )
                             vm.h.heap_bytes += 32
                             return Ok(())
@@ -4044,7 +4090,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     let mut args: List[u64] = list.new()
                     list.push(mut args, value)
                     ensure_regs(mut vm, 2u64)?
-                    let work = settle_start(
+                    let mut work = settle_start(
                         handler,
                         val.UNDEFINED,
                         take args,
@@ -4052,6 +4098,36 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         true,
                         val.UNDEFINED,
                     )
+                    work.cap_holder = cap_holder
+                    queue_callback_op(mut vm, Settle(work), 1u64)?
+                    let _ = run_driver(mut vm)?
+                    if driver_busy(vm) {
+                        return Ok(())
+                    }
+                } else if cap_holder != heap.NO_HANDLE {
+                    if !is_fulfill {
+                        use_rejection(mut vm, source, value)
+                    }
+                    let holder = val.box_obj(val.KIND_OBJ, cap_holder)
+                    let method = get_prop_by_str(
+                        mut vm,
+                        holder,
+                        if is_fulfill {
+                            "resolve"
+                        } else {
+                            "reject"
+                        },
+                    )?
+                    ensure_regs(mut vm, 2u64)?
+                    let mut work = settle_start(
+                        method,
+                        val.UNDEFINED,
+                        [value],
+                        heap.NO_HANDLE,
+                        false,
+                        val.UNDEFINED,
+                    )
+                    work.settling_cap = true
                     queue_callback_op(mut vm, Settle(work), 1u64)?
                     let _ = run_driver(mut vm)?
                     if driver_busy(vm) {

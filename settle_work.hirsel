@@ -6,6 +6,8 @@ pkg type SettleWork: send {
     this_arg: u64,
     args: List[u64],
     target: u32,
+    cap_holder: u32,
+    settling_cap: bool,
     generation: u32,
     then_getter: bool,
     adopt: bool,
@@ -14,30 +16,88 @@ pkg type SettleWork: send {
     threw: bool
 }
 
-type ThenPhase: send = ReadThen | CallThen | ReturnThen | ReadConstructor
+type ThenPhase: send =
+    ReadThen
+    | CallThen
+    | ReturnThen
+    | ReadConstructor
+    | ReadSpecies
+    | GotSpecies
+    | CheckThenCap
 
 type ThenWork: send {
     receiver: u64,
     fulfilled: u64,
     rejected: u64,
+    ctor: u64,
+    holder: u64,
+    is_finally: bool,
+    on_finally: u64,
     phase: ThenPhase
 }
 
 fn start_then(mut vm: Vm, bid: u32, receiver: u64, handler: u64) -> Result[CallbackOp, u64] {
-    let mut ok = val.UNDEFINED
-    let mut err = handler
     if bid == B_PROM_FINALLY {
         if !iter_object(receiver) {
             return Err_type(mut vm, "finally requires an object")
         }
-        if is_callable(handler) {
-            ok = mk_bound_native(mut vm, B_FINALLY_OK, "", handler)?
-            err = mk_bound_native(mut vm, B_FINALLY_ERR, "", handler)?
-        } else {
-            ok = handler
-        }
+        return Ok(InvokeThen(ThenWork(
+            receiver: receiver,
+            fulfilled: val.UNDEFINED,
+            rejected: val.UNDEFINED,
+            ctor: val.UNDEFINED,
+            holder: val.UNDEFINED,
+            is_finally: true,
+            on_finally: handler,
+            phase: ReadConstructor,
+        )))
     }
-    Ok(InvokeThen(ThenWork(receiver: receiver, fulfilled: ok, rejected: err, phase: ReadThen)))
+    Ok(InvokeThen(ThenWork(
+        receiver: receiver,
+        fulfilled: val.UNDEFINED,
+        rejected: handler,
+        ctor: val.UNDEFINED,
+        holder: val.UNDEFINED,
+        is_finally: false,
+        on_finally: val.UNDEFINED,
+        phase: ReadThen,
+    )))
+}
+
+fn finish_then_ctor(mut vm: Vm, mut w: ThenWork) -> Result[CallbackNext, u64] {
+    if w.is_finally {
+        if is_callable(w.on_finally) {
+            let aid = match heap.alloc_arr(mut vm.h, [w.ctor, w.on_finally]) {
+                Ok(x) => x,
+                Error(take e) => return Err_range(mut vm, take e),
+            }
+            let pair = val.box_obj(val.KIND_ARR, aid)
+            w.fulfilled = mk_bound_native(mut vm, B_FINALLY_OK, "", pair)?
+            w.rejected = mk_bound_native(mut vm, B_FINALLY_ERR, "", pair)?
+        } else {
+            w.fulfilled = w.on_finally
+            w.rejected = w.on_finally
+        }
+        w.phase = ReadThen
+        return Ok(Continue)
+    }
+    if w.ctor == vm.promise_ctor {
+        let next = attach_promise_then(
+            mut vm,
+            val.unbox_handle(w.receiver),
+            w.fulfilled,
+            w.rejected,
+        )?
+        return Ok(Complete(val.box_obj(val.KIND_PROMISE, next)))
+    }
+    let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    w.holder = val.box_obj(val.KIND_OBJ, id)
+    let exec = mk_bound_native(mut vm, B_PROM_CAPABILITY, "", w.holder)?
+    w.phase = CheckThenCap
+    Ok(Construct(w.ctor, [exec]))
 }
 
 fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[CallbackNext, u64] {
@@ -52,16 +112,61 @@ fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[Callback
                     Value(v) => v,
                 }
             }
-            if ctor != val.UNDEFINED && !iter_object(ctor) {
+            if ctor == val.UNDEFINED {
+                w.ctor = vm.promise_ctor
+                return finish_then_ctor(mut vm, mut w)
+            }
+            if !iter_object(ctor) {
                 return Err_type(mut vm, "invalid promise constructor")
             }
-            let next = attach_promise_then(
+            w.ctor = ctor
+            w.phase = ReadSpecies
+            return Ok(Continue)
+        },
+        ReadSpecies => {
+            let key = heap.key_from_sym(heap.SYM_SPECIES)
+            let species = match read_prop(mut vm, w.ctor, key)? {
+                Getter(g) => {
+                    w.phase = GotSpecies
+                    return Ok(Invoke(g, w.ctor, list.new()))
+                },
+                Value(v) => v,
+            }
+            if species == val.UNDEFINED || species == val.NULL {
+                w.ctor = vm.promise_ctor
+            } else if !constructs(vm, species) {
+                return Err_type(mut vm, "Promise species is not a constructor")
+            } else {
+                w.ctor = species
+            }
+            return finish_then_ctor(mut vm, mut w)
+        },
+        GotSpecies => {
+            let species = option.unwrap(reply)
+            if species == val.UNDEFINED || species == val.NULL {
+                w.ctor = vm.promise_ctor
+            } else if !constructs(vm, species) {
+                return Err_type(mut vm, "Promise species is not a constructor")
+            } else {
+                w.ctor = species
+            }
+            return finish_then_ctor(mut vm, mut w)
+        },
+        CheckThenCap => {
+            let cap_prom = option.unwrap(reply)
+            let resolve = get_prop_by_str(mut vm, w.holder, "resolve")?
+            let reject = get_prop_by_str(mut vm, w.holder, "reject")?
+            if !is_callable(resolve) || !is_callable(reject) {
+                return Err_type(mut vm, "invalid promise capability")
+            }
+            attach_promise_cap(
                 mut vm,
                 val.unbox_handle(w.receiver),
                 w.fulfilled,
                 w.rejected,
-            )?
-            return Ok(Complete(val.box_obj(val.KIND_PROMISE, next)))
+                val.unbox_handle(w.holder),
+            )
+            return Ok(Complete(cap_prom))
         },
         ReadThen => {
             let key = intern_or_throw(mut vm, "then")?
@@ -82,11 +187,22 @@ fn then_step(mut vm: Vm, mut w: ThenWork, reply: Option[u64]) -> Result[Callback
 
 // The cleanup result is adopted first. Its rejection replaces the original
 // outcome, while a fulfillment runs a thunk carrying the old value or reason.
-type FinallyPhase: send = CallFinally | ResolveCleanup | ReturnCleanup
+type FinallyPhase: send =
+    CallFinally
+    | ResolveCleanup
+    | GotResolveCtor
+    | CheckCleanupCap
+    | InvokedCleanupResolve
+    | ReadCleanupThen
+    | GotCleanupThen
+    | ReturnCleanup
 
 pkg type FinallyWork: send {
+    ctor: u64,
     callback: u64,
     outcome: u64,
+    holder: u64,
+    cleanup_prom: u64,
     rejects: bool,
     phase: FinallyPhase
 }
@@ -162,6 +278,8 @@ pkg fn settle_start(
         this_arg: this_arg,
         args: args,
         target: target,
+        cap_holder: heap.NO_HANDLE,
+        settling_cap: false,
         generation: 0,
         then_getter: false,
         adopt: adopt,
@@ -181,7 +299,22 @@ pkg fn settle_step(
         let args = replace(mut work.args, list.new())
         return Ok(Invoke(work.callee, work.this_arg, take args))
     }
+    if work.settling_cap {
+        return Ok(Complete(work.result))
+    }
     let value = option.unwrap(reply)
+    if work.cap_holder != heap.NO_HANDLE {
+        let holder = val.box_obj(val.KIND_OBJ, work.cap_holder)
+        let field = if work.threw {
+            "reject"
+        } else {
+            "resolve"
+        }
+        let method = get_prop_by_str(mut vm, holder, field)?
+        work.settling_cap = true
+        work.threw = false
+        return Ok(Invoke(method, val.UNDEFINED, [value]))
+    }
     if work.threw {
         if work.adopt || claim_resolution(mut vm, work.target, work.generation) {
             reject_promise(mut vm, work.target, value)
@@ -192,6 +325,27 @@ pkg fn settle_step(
         resolve_promise(mut vm, work.target, value)
     }
     Ok(Complete(work.result))
+}
+
+fn finally_resolve_new(mut vm: Vm, mut work: FinallyWork) -> Result[CallbackNext, u64] {
+    if work.ctor == vm.promise_ctor {
+        let pid = match heap.alloc_promise(mut vm.h) {
+            Ok(x) => x,
+            Error(take e) => return Err_range(mut vm, take e),
+        }
+        resolve_promise(mut vm, pid, work.cleanup_prom)
+        work.cleanup_prom = val.box_obj(val.KIND_PROMISE, pid)
+        work.phase = ReadCleanupThen
+        return Ok(Continue)
+    }
+    let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e),
+    }
+    work.holder = val.box_obj(val.KIND_OBJ, id)
+    let exec = mk_bound_native(mut vm, B_PROM_CAPABILITY, "", work.holder)?
+    work.phase = CheckCleanupCap
+    Ok(Construct(work.ctor, [exec]))
 }
 
 pkg fn finally_step(
@@ -205,11 +359,56 @@ pkg fn finally_step(
             Ok(Invoke(work.callback, val.UNDEFINED, list.new()))
         },
         ResolveCleanup => {
-            // PromiseResolve uses the intrinsic even if guest code has
-            // reassigned the global Promise or its public resolve method.
             let value = option.unwrap(reply)
-            let promise = invoke_builtin(mut vm, B_PROM_RESOLVE, vm.promise_ctor, [value], false)?
-            let method = get_prop_by_str(mut vm, promise, "then")?
+            work.cleanup_prom = value
+            if val.is_kind(value, val.KIND_PROMISE) {
+                let key = intern_or_throw(mut vm, "constructor")?
+                let c = match read_prop(mut vm, value, key)? {
+                    Getter(g) => {
+                        work.phase = GotResolveCtor
+                        return Ok(Invoke(g, value, list.new()))
+                    },
+                    Value(v) => v,
+                }
+                if c == work.ctor {
+                    work.phase = ReadCleanupThen
+                    return Ok(Continue)
+                }
+            }
+            finally_resolve_new(mut vm, mut work)
+        },
+        GotResolveCtor => {
+            if option.unwrap(reply) == work.ctor {
+                work.phase = ReadCleanupThen
+                return Ok(Continue)
+            }
+            finally_resolve_new(mut vm, mut work)
+        },
+        CheckCleanupCap => {
+            let cap_prom = option.unwrap(reply)
+            let resolve = get_prop_by_str(mut vm, work.holder, "resolve")?
+            let reject = get_prop_by_str(mut vm, work.holder, "reject")?
+            if !is_callable(resolve) || !is_callable(reject) {
+                return Err_type(mut vm, "invalid promise capability")
+            }
+            let val_to_resolve = work.cleanup_prom
+            work.cleanup_prom = cap_prom
+            work.phase = InvokedCleanupResolve
+            Ok(Invoke(resolve, val.UNDEFINED, [val_to_resolve]))
+        },
+        InvokedCleanupResolve => {
+            work.phase = ReadCleanupThen
+            Ok(Continue)
+        },
+        ReadCleanupThen => {
+            let key = intern_or_throw(mut vm, "then")?
+            let method = match read_prop(mut vm, work.cleanup_prom, key)? {
+                Getter(g) => {
+                    work.phase = GotCleanupThen
+                    return Ok(Invoke(g, work.cleanup_prom, list.new()))
+                },
+                Value(v) => v,
+            }
             let bid = if work.rejects {
                 B_FINALLY_THROW
             } else {
@@ -217,7 +416,18 @@ pkg fn finally_step(
             }
             let thunk = mk_bound_native(mut vm, bid, "", work.outcome)?
             work.phase = ReturnCleanup
-            Ok(Invoke(method, promise, [thunk]))
+            Ok(Invoke(method, work.cleanup_prom, [thunk]))
+        },
+        GotCleanupThen => {
+            let method = option.unwrap(reply)
+            let bid = if work.rejects {
+                B_FINALLY_THROW
+            } else {
+                B_FINALLY_VALUE
+            }
+            let thunk = mk_bound_native(mut vm, bid, "", work.outcome)?
+            work.phase = ReturnCleanup
+            Ok(Invoke(method, work.cleanup_prom, [thunk]))
         },
         ReturnCleanup => Ok(Complete(option.unwrap(reply))),
     }
@@ -679,5 +889,6 @@ pkg fn settle_roots(work: SettleWork, mut roots: heap.RootWindow) {
     heap.root(mut roots, work.this_arg)
     heap.root(mut roots, work.result)
     heap.root(mut roots, heap.promise_value(work.target))
+    heap.root(mut roots, heap.handle_value(val.KIND_OBJ, work.cap_holder))
     heap.root_list(mut roots, work.args)
 }

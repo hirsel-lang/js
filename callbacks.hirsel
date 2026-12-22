@@ -785,6 +785,10 @@ fn prepare_callback_op(
             receiver: recv,
             fulfilled: arg_or(args, 0),
             rejected: arg_or(args, 1),
+            ctor: val.UNDEFINED,
+            holder: val.UNDEFINED,
+            is_finally: false,
+            on_finally: val.UNDEFINED,
             phase: ReadConstructor,
         )))
     }
@@ -792,9 +796,15 @@ fn prepare_callback_op(
         return start_then(mut vm, bid, recv, arg_or(args, 0))
     }
     if bid == B_FINALLY_OK || bid == B_FINALLY_ERR {
+        let pair_id: u64 = int.widen(val.unbox_handle(recv))
+        let ctor = vm.h.arrs[pair_id].elems[0]
+        let callback = vm.h.arrs[pair_id].elems[1]
         return Ok(Finally(FinallyWork(
-            callback: recv,
+            ctor: ctor,
+            callback: callback,
             outcome: arg_or(args, 0),
+            holder: val.UNDEFINED,
+            cleanup_prom: val.UNDEFINED,
             rejects: bid == B_FINALLY_ERR,
             phase: CallFinally,
         )))
@@ -1277,6 +1287,9 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.receiver)
             heap.root(mut roots, w.fulfilled)
             heap.root(mut roots, w.rejected)
+            heap.root(mut roots, w.ctor)
+            heap.root(mut roots, w.holder)
+            heap.root(mut roots, w.on_finally)
         },
         Entries(w) => entries_roots(w, mut roots),
         SetOperation(w) => set_operation_roots(w, mut roots),
@@ -1300,8 +1313,11 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.method)
         },
         Finally(w) => {
+            heap.root(mut roots, w.ctor)
             heap.root(mut roots, w.callback)
             heap.root(mut roots, w.outcome)
+            heap.root(mut roots, w.holder)
+            heap.root(mut roots, w.cleanup_prom)
         },
     }
 }

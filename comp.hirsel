@@ -2339,7 +2339,6 @@ fn emit_super_index(
     let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0u32, 0u32), sp)
     compile_expr_into(mut c, expr, key)?
     if let Some(dst) = read {
-        let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, key, key, 0u32), sp)
         let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_INDEX, dst, key, 0u32), sp)
     }
     Ok(())

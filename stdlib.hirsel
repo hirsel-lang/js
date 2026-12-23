@@ -564,6 +564,7 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("SyntaxError"), B_SYNTAX_ERR_CTOR)?
     def_global_native(mut vm, string.from("ReferenceError"), B_REF_ERR_CTOR)?
     def_global_native(mut vm, string.from("URIError"), B_URI_ERR_CTOR)?
+    def_global_native(mut vm, string.from("AggregateError"), B_AGGREGATE_ERR_CTOR)?
     let mut math = heap.object_members()
     for (
         name,
@@ -1327,6 +1328,9 @@ fn invoke_builtin(
         return iteration_method(mut vm, bid, recv)
     }
     if is_new && (bid == B_BOOL_CTOR || bid == B_NUM_CTOR || bid == B_STR_CTOR) {
+        if bid == B_STR_CTOR && val.is_kind(arg_or(args, 0), val.KIND_SYMBOL) {
+            return Err_type(mut vm, "Cannot convert a Symbol value to a string")
+        }
         let value = invoke_builtin(mut vm, bid, recv, take args, false)?
         return box_primitive(mut vm, value)
     }
@@ -2253,7 +2257,20 @@ fn invoke_builtin(
             if !std.float.is_finite(x) || float.eq(x, 0.0) {
                 return Ok(val.box_num(x))
             }
-            Ok(val.box_num(float.floor(x + 0.5)))
+            // Adding 0.5 first would round 0.49999999999999994 and large odd integers up.
+            let whole = float.floor(x)
+            let rounded = if x - whole >= 0.5 {
+                whole + 1.0
+            } else {
+                whole
+            }
+            Ok(val.box_num(
+                if x < 0.0 && float.eq(rounded, 0.0) {
+                    -0.0
+                } else {
+                    rounded
+                },
+            ))
         }
     }
     if bid == B_MATH_TRUNC {
@@ -2975,7 +2992,11 @@ fn invoke_builtin(
             } else {
                 None
             }
-            Ok(make_error_obj_opt(mut vm, take kind, take msg))
+            let made = make_error_obj_opt(mut vm, take kind, take msg)
+            if made != val.UNDEFINED {
+                install_cause(mut vm, made, arg_or(args, 1))?
+            }
+            Ok(made)
         }
     }
     if bid == B_CONSOLE_LOG
@@ -3684,7 +3705,9 @@ const B_NUM_TO_EXPONENTIAL: u32 = 348u32
 
 const B_NUM_TO_PRECISION: u32 = 349u32
 
-pkg const BUILTIN_END: u32 = 350u32
+const B_AGGREGATE_ERR_CTOR: u32 = 350u32
+
+pkg const BUILTIN_END: u32 = 351u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.
@@ -3708,6 +3731,7 @@ fn builtin_constructs(bid: u32) -> bool {
         || bid == B_SYM_CTOR
         || bid == B_BIGINT_CTOR
         || (bid >= B_ERR_CTOR && bid <= B_URI_ERR_CTOR)
+        || bid == B_AGGREGATE_ERR_CTOR
 }
 
 /// False when `callee` is a builtin, or bound to one, that is no constructor.

@@ -61,6 +61,7 @@ fn custom_array_factory(vm: Vm, value: u64) -> bool {
         || native_is(vm, value, B_REF_ERR_CTOR)
         || native_is(vm, value, B_SYNTAX_ERR_CTOR)
         || native_is(vm, value, B_URI_ERR_CTOR)
+        || native_is(vm, value, B_AGGREGATE_ERR_CTOR)
 }
 
 pkg fn start_from_work(

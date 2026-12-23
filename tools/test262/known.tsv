@@ -1,3 +1,5 @@
+test/built-ins/AggregateError/newtarget-proto-fallback.js	fail
+test/built-ins/AggregateError/prop-desc.js	fail
 test/built-ins/Array/S15.4.5.2_A1_T1.js	limit
 test/built-ins/Array/S15.4.5.2_A3_T3.js	limit
 test/built-ins/Array/S15.4_A1.1_T10.js	limit
@@ -109,8 +111,6 @@ test/built-ins/Date/prototype/toJSON/called-as-function.js	fail
 test/built-ins/Date/prototype/toJSON/to-object.js	fail
 test/built-ins/Date/value-to-primitive-get-meth-err.js	fail
 test/built-ins/Error/cause_abrupt.js	fail
-test/built-ins/Error/cause_property.js	fail
-test/built-ins/Error/constructor.js	fail
 test/built-ins/Error/prop-desc.js	fail
 test/built-ins/Error/prototype/S15.11.4_A2.js	fail
 test/built-ins/Error/prototype/no-error-data.js	fail
@@ -251,9 +251,7 @@ test/built-ins/Infinity/15.1.1.2-0.js	fail
 test/built-ins/Infinity/prop-desc.js	fail
 test/built-ins/JSON/prop-desc.js	fail
 test/built-ins/Map/map.js	fail
-test/built-ins/Map/undefined-newtarget.js	fail
 test/built-ins/Math/prop-desc.js	fail
-test/built-ins/Math/round/S15.8.2.15_A7.js	fail
 test/built-ins/Math/sqrt/results.js	limit
 test/built-ins/NaN/15.1.1.1-0.js	fail
 test/built-ins/NaN/prop-desc.js	fail
@@ -405,10 +403,6 @@ test/built-ins/Object/values/tamper-with-global-object.js	fail
 test/built-ins/Promise/all/ctx-non-ctor.js	fail
 test/built-ins/Promise/allSettled/ctx-non-ctor.js	fail
 test/built-ins/Promise/any/ctx-non-ctor.js	fail
-test/built-ins/Promise/any/reject-immed.js	fail
-test/built-ins/Promise/any/resolve-before-loop-exit-from-same.js	fail
-test/built-ins/Promise/any/resolve-before-loop-exit.js	fail
-test/built-ins/Promise/any/resolved-sequence-with-rejections.js	fail
 test/built-ins/Promise/promise.js	fail
 test/built-ins/Promise/prototype/finally/this-value-proxy.js	fail
 test/built-ins/Promise/race/ctx-non-ctor.js	fail
@@ -428,7 +422,6 @@ test/built-ins/RegExp/CharacterClassEscapes/character-class-whitespace-class-esc
 test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-negative-cases.js	fail
 test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-positive-cases.js	fail
 test/built-ins/RegExp/S15.10.4.1_A5_T3.js	fail
-test/built-ins/RegExp/S15.10.4.1_A5_T9.js	fail
 test/built-ins/RegExp/S15.10.4.1_A8_T11.js	fail
 test/built-ins/RegExp/named-groups/groups-object-subclass-sans.js	fail
 test/built-ins/RegExp/named-groups/groups-object-subclass.js	fail
@@ -883,7 +876,6 @@ test/built-ins/RegExp/prototype/source/value-slash.js	fail
 test/built-ins/RegExp/prototype/source/value-u.js	fail
 test/built-ins/RegExp/prototype/source/value.js	fail
 test/built-ins/RegExp/prototype/toString/called-as-function.js	fail
-test/built-ins/Set/set-undefined-newtarget.js	fail
 test/built-ins/Set/set.js	fail
 test/built-ins/String/S15.5.1.1_A1_T6.js	fail
 test/built-ins/String/S15.5.1.1_A1_T8.js	fail
@@ -913,7 +905,6 @@ test/built-ins/String/prototype/toLowerCase/S15.5.4.16_A1_T3.js	fail
 test/built-ins/String/prototype/toLowerCase/special_casing.js	limit
 test/built-ins/String/prototype/toUpperCase/S15.5.4.18_A1_T3.js	fail
 test/built-ins/String/prototype/toUpperCase/special_casing.js	limit
-test/built-ins/String/symbol-wrapping.js	fail
 test/built-ins/Symbol/prototype/description/this-val-non-symbol.js	fail
 test/built-ins/Symbol/symbol.js	fail
 test/built-ins/WeakMap/weakmap.js	fail
@@ -952,8 +943,6 @@ test/language/expressions/addition/S11.6.1_A1.js	fail
 test/language/expressions/addition/bigint-arithmetic.js	limit
 test/language/expressions/addition/bigint-toprimitive.js	limit
 test/language/expressions/arrow-function/arrow/capturing-closure-variables-1.js	fail
-test/language/expressions/assignment/target-super-computed-reference-null.js	fail
-test/language/expressions/assignment/target-super-identifier-reference-null.js	fail
 test/language/expressions/assignmenttargettype/simple-basic-identifierreference-await.js	fail
 test/language/expressions/async-arrow-function/prototype.js	fail
 test/language/expressions/async-function/named-returns-async-arrow-returns-newtarget.js	fail
@@ -1147,11 +1136,9 @@ test/language/expressions/object/11.1.5_6-3-1.js	fail
 test/language/expressions/object/11.1.5_6-3-2.js	fail
 test/language/expressions/object/11.1.5_7-3-1.js	fail
 test/language/expressions/object/11.1.5_7-3-2.js	fail
-test/language/expressions/object/literal-property-name-bigint.js	fail
 test/language/expressions/object/method-definition/async-returns-async-arrow-returns-newtarget.js	fail
 test/language/expressions/object/method-definition/async-returns-async-function-returns-newtarget.js	fail
 test/language/expressions/object/method-definition/generator-prototype-prop.js	fail
-test/language/expressions/object/setter-super-prop.js	limit
 test/language/expressions/optional-chaining/eval-optional-call.js	fail
 test/language/expressions/optional-chaining/member-expression.js	fail
 test/language/expressions/optional-chaining/new-target-optional-call.js	fail
@@ -1190,7 +1177,6 @@ test/language/expressions/tagged-template/cache-eval-inner-function.js	fail
 test/language/expressions/tagged-template/cache-identical-source-eval.js	fail
 test/language/expressions/tagged-template/cache-identical-source-new-function.js	fail
 test/language/expressions/template-literal/mongolian-vowel-separator-eval.js	fail
-test/language/expressions/template-literal/tv-line-continuation.js	fail
 test/language/expressions/this/11.1.1-1.js	fail
 test/language/expressions/this/S11.1.1_A3.2.js	fail
 test/language/expressions/this/S11.1.1_A4.1.js	fail
@@ -1212,7 +1198,6 @@ test/language/expressions/unsigned-right-shift/S11.7.3_A4_T4.js	limit
 test/language/expressions/unsigned-right-shift/S11.7.3_A5.2_T1.js	limit
 test/language/expressions/unsigned-right-shift/bigint-toprimitive.js	limit
 test/language/expressions/void/S11.4.2_A1.js	fail
-test/language/expressions/yield/rhs-template-middle.js	fail
 test/language/expressions/yield/star-in-rltn-expr.js	fail
 test/language/function-code/10.4.3-1-13-s.js	fail
 test/language/function-code/10.4.3-1-13gs.js	fail
@@ -1228,8 +1213,6 @@ test/language/function-code/10.4.3-1-64-s.js	fail
 test/language/function-code/10.4.3-1-64gs.js	fail
 test/language/function-code/10.4.3-1-65-s.js	fail
 test/language/function-code/10.4.3-1-65gs.js	fail
-test/language/function-code/S10.2.1_A4_T2.js	fail
-test/language/function-code/S10.2.1_A5.2_T1.js	fail
 test/language/identifier-resolution/S11.1.2_A1_T1.js	fail
 test/language/identifier-resolution/S11.1.2_A1_T2.js	fail
 test/language/identifier-resolution/assign-to-global-undefined.js	fail
@@ -1291,13 +1274,6 @@ test/language/line-terminators/S7.3_A7_T5.js	fail
 test/language/line-terminators/S7.3_A7_T6.js	fail
 test/language/line-terminators/S7.3_A7_T7.js	fail
 test/language/line-terminators/S7.3_A7_T8.js	fail
-test/language/line-terminators/comment-multi-lf.js	fail
-test/language/line-terminators/comment-multi-ls.js	fail
-test/language/line-terminators/comment-multi-ps.js	fail
-test/language/line-terminators/comment-single-cr.js	fail
-test/language/line-terminators/comment-single-lf.js	fail
-test/language/line-terminators/comment-single-ls.js	fail
-test/language/line-terminators/comment-single-ps.js	fail
 test/language/literals/numeric/7.8.3-3gs.js	fail
 test/language/literals/regexp/7.8.5-1.js	fail
 test/language/literals/regexp/S7.8.5_A1.1_T2.js	fail
@@ -1322,8 +1298,6 @@ test/language/literals/regexp/S7.8.5_A2.5_T5.js	fail
 test/language/literals/regexp/S7.8.5_A2.5_T6.js	fail
 test/language/literals/regexp/mongolian-vowel-separator-eval.js	fail
 test/language/literals/regexp/named-groups/invalid-lone-surrogate-groupname.js	fail
-test/language/literals/string/line-continuation-double.js	fail
-test/language/literals/string/line-continuation-single.js	fail
 test/language/literals/string/line-separator-eval.js	fail
 test/language/literals/string/mongolian-vowel-separator-eval.js	fail
 test/language/literals/string/paragraph-separator-eval.js	fail
@@ -1533,14 +1507,12 @@ test/language/statements/for-in/cptn-expr-abrupt-empty.js	fail
 test/language/statements/for-in/cptn-expr-itr.js	fail
 test/language/statements/for-in/cptn-expr-skip-itr.js	fail
 test/language/statements/for-in/cptn-expr-zero-itr.js	fail
-test/language/statements/for-in/head-var-bound-names-in-stmt.js	fail
 test/language/statements/for-of/cptn-decl-abrupt-empty.js	fail
 test/language/statements/for-of/cptn-decl-itr.js	fail
 test/language/statements/for-of/cptn-decl-no-itr.js	fail
 test/language/statements/for-of/cptn-expr-abrupt-empty.js	fail
 test/language/statements/for-of/cptn-expr-itr.js	fail
 test/language/statements/for-of/cptn-expr-no-itr.js	fail
-test/language/statements/for-of/head-var-bound-names-in-stmt.js	fail
 test/language/statements/for-of/iterator-next-result-type.js	fail
 test/language/statements/for/S12.6.3_A5.js	fail
 test/language/statements/for/cptn-decl-expr-iter.js	fail
@@ -1549,7 +1521,6 @@ test/language/statements/for/cptn-expr-expr-iter.js	fail
 test/language/statements/for/cptn-expr-expr-no-iter.js	fail
 test/language/statements/for/head-init-expr-check-empty-inc-empty-completion.js	fail
 test/language/statements/for/head-init-var-check-empty-inc-empty-completion.js	fail
-test/language/statements/for/scope-body-lex-open.js	fail
 test/language/statements/function/13.0-12-s.js	fail
 test/language/statements/function/13.0-8-s.js	fail
 test/language/statements/function/13.0_4-17gs.js	fail
@@ -1566,7 +1537,6 @@ test/language/statements/function/13.2-17-s.js	fail
 test/language/statements/function/13.2-18-s.js	fail
 test/language/statements/function/13.2-19-s.js	fail
 test/language/statements/function/S13.2.1_A1_T1.js	limit
-test/language/statements/function/S13.2.1_A6_T3.js	fail
 test/language/statements/function/S13.2.2_A8_T3.js	fail
 test/language/statements/function/cptn-decl.js	fail
 test/language/statements/function/name-unicode.js	fail

@@ -578,7 +578,7 @@ fn finish_element(mut vm: Vm, holder: u64, rejected: bool) -> Result[CallbackNex
     let values = get_prop_by_str(mut vm, holder, "values")?
     if rejected {
         let err = make_error_obj(mut vm, "AggregateError", "All promises were rejected")
-        def_data_prop(mut vm, val.unbox_handle(err), "errors", values)?
+        define_hidden(mut vm, err, "errors", values)?
         let reject = get_prop_by_str(mut vm, holder, "reject")?
         return Ok(Invoke(reject, val.UNDEFINED, [err]))
     }

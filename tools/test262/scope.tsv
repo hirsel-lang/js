@@ -39,7 +39,6 @@ path	test/built-ins/SetIteratorPrototype/	iterator-api
 path	test/built-ins/RegExpStringIteratorPrototype/	iterator-api
 path	test/built-ins/StringIteratorPrototype/	iterator-api
 path	test/built-ins/ArrayIteratorPrototype/	iterator-api
-path	test/built-ins/AggregateError/	error-api
 path	test/built-ins/NativeErrors/EvalError/	error-api
 flag	module	modules
 flag	noStrict	legacy
@@ -108,7 +107,6 @@ tag	Symbol.matchAll	symbol-hooks
 tag	Symbol.replace	symbol-hooks
 tag	Symbol.search	symbol-hooks
 tag	Symbol.unscopables	symbol-hooks
-tag	AggregateError	error-api
 tag	Error.isError	error-api
 tag	error-stack-accessor	error-api
 tag	upsert	extensions

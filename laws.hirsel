@@ -3164,6 +3164,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     )
     list.push(mut table, (348u32, string.from("(5e-324).toExponential(100)")))
     list.push(mut table, (349u32, string.from("(5e-324).toPrecision(100)")))
+    list.push(
+        mut table,
+        (
+            350u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); new AggregateError(a, 'x')",
+            ),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0
@@ -3437,6 +3446,14 @@ fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     }
     if accessor.kind != Serialization {
         fail("unsupported result escaped as a runtime error")
+    }
+    // A thrown object that is no Error still names itself.
+    let halted = js.evaluate("throw { name: 'Halt', message: 'no fuel' }", limits)
+    let Some(thrown) = view halted.error else {
+        return fail("a thrown object ended without an error")
+    }
+    if thrown.name != "Halt" || thrown.message != "no fuel" {
+        fail("a thrown object lost its name or message")
     }
     let null_value = js.evaluate(string.from("return null"), limits)
     if null_value.value_json != Some(clone(b"null")) {

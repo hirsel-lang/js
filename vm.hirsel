@@ -1177,7 +1177,7 @@ fn write_prop(
             && has_own_key(vm, vm.h.objs[int.widen(oid)].boxed, key) {
             return Err_type(mut vm, "Cannot assign to read-only string property")
         }
-        if write_inherited(mut vm, target, key, value, destination)? {
+        if write_inherited(mut vm, target, key, value, target, destination)? {
             return Ok(())
         }
         if oid == vm.h.proto_object && option.is_some(key_index(vm, key)) {
@@ -1201,7 +1201,7 @@ fn write_prop(
             key == vm.key_length
         }
         if !dense {
-            if write_inherited(mut vm, target, key, value, destination)? {
+            if write_inherited(mut vm, target, key, value, target, destination)? {
                 return Ok(())
             }
             if let Some(prop) = own_prop(vm, target, key) {
@@ -1232,6 +1232,7 @@ fn write_inherited(
     target: u64,
     key: u32,
     value: u64,
+    receiver: u64,
     destination: Option[u64],
 ) -> Result[bool, u64] {
     match find_property(mut vm, target, key)? {
@@ -1246,7 +1247,7 @@ fn write_inherited(
                 let Some(out) = destination else {
                     return Err_type(mut vm, "Cannot redefine an accessor property")
                 }
-                dispatch_call(mut vm, setter, target, [value], false, out)?
+                dispatch_call(mut vm, setter, receiver, [value], false, out)?
                 return Ok(true)
             }
             if !prop.writable || vm.h.objs[object].integrity >= heap.OBJ_FROZEN {
@@ -1263,6 +1264,37 @@ fn write_inherited(
         ) => Err_type(mut vm, "Cannot assign to read-only property"),
         Barred => Ok(true),
         _ => Ok(false),
+    }
+}
+
+// `super[key] = value` (ECMA-262 §10.1.9.2): the parent decides, the receiver stores.
+fn super_store(
+    mut vm: Vm,
+    parent: u64,
+    key: u32,
+    value: u64,
+    receiver: u64,
+    scratch: u64,
+) -> Result[(), u64] {
+    if nullish(parent) {
+        return Err_type(mut vm, "Cannot set properties of null")
+    }
+    if write_inherited(mut vm, parent, key, value, receiver, Some(scratch))? {
+        return Ok(())
+    }
+    if !val.is_kind(receiver, val.KIND_OBJ) {
+        return write_prop(mut vm, receiver, key, value, Some(scratch))
+    }
+    if let Some(own) = own_prop(vm, receiver, key) {
+        if own.kind == heap.PROP_ACCESSOR {
+            return Err_type(mut vm, "Cannot redefine an accessor property")
+        }
+        return write_prop(mut vm, receiver, key, value, Some(scratch))
+    }
+    match heap.create_data(mut vm.h, val.unbox_handle(receiver), key, value) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err_type(mut vm, "Cannot add property, object is not extensible"),
+        Error(take e) => Err_range(mut vm, take e),
     }
 }
 
@@ -1327,7 +1359,7 @@ fn write_member(
             Error(take e) => Err_range(mut vm, take e),
         }
     }
-    if write_inherited(mut vm, target, key, value, destination)? {
+    if write_inherited(mut vm, target, key, value, target, destination)? {
         return Ok(())
     }
     if !iter_object(target) {
@@ -2515,6 +2547,21 @@ fn exec_op(
             property_result(mut vm, receiver, read, base + a)?
             Ok(None)
         },
+        107u32 => {
+            let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
+            let receiver = vm.regs[base + a]
+            let owner = if home == val.UNDEFINED {
+                receiver
+            } else {
+                home
+            }
+            let parent = parent_value(vm, owner)
+            let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
+            let value = vm.regs[base + bc.dec_c(ins)]
+            let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
+            super_store(mut vm, parent, key, value, receiver, scratch)?
+            Ok(None)
+        },
         79u32 => {
             let binding = vm.frames[fidx].this_val
             let active = if this_binding(vm, binding) {
@@ -3601,6 +3648,18 @@ fn exec_op(
     }
 }
 
+/// A constructor that a plain call refuses.
+fn needs_new(bid: u32) -> bool {
+    bid == B_MAP_CTOR
+        || bid == B_SET_CTOR
+        || bid == B_WEAKMAP_CTOR
+        || bid == B_URL_CTOR
+        || bid == B_URLP_CTOR
+        || bid == B_U8_CTOR
+        || bid == B_TEXT_ENC_CTOR
+        || bid == B_TEXT_DEC_CTOR
+}
+
 fn dispatch_call(
     mut vm: Vm,
     fn_v: u64,
@@ -3661,8 +3720,9 @@ fn dispatch_call(
                 && (bid == B_SYM_CTOR || bid == B_BIGINT_CTOR || !native_constructs(vm, fn_v)) {
                 return Err_type(mut vm, "value is not a constructor")
             }
-            if bid == B_WEAKMAP_CTOR && !is_new && !val.is_kind(target, val.KIND_OBJ) {
-                return Err_type(mut vm, "Constructor WeakMap requires 'new'")
+            if !is_new && needs_new(bid) && !val.is_kind(target, val.KIND_OBJ) {
+                let name = clone(vm.h.natives[int.widen(val.unbox_handle(fn_v))].name)
+                return Err_type(mut vm, "Constructor \(name) requires 'new'")
             }
             if (bid >= B_MAP_GET && bid <= B_MAP_FOR_EACH && !val.is_kind(target, val.KIND_MAP))
                 || (bid >= B_SET_ADD && bid <= B_SET_DIFF && !val.is_kind(target, val.KIND_SET))
@@ -4343,11 +4403,17 @@ fn own_error_field(h: heap.JsHeap, object_id: u32, label: String, fallback: u64)
     fallback
 }
 
+/// An error, or an object of the program's own that carries a name or a message as errors do.
+fn describes_error(h: heap.JsHeap, oid: u32) -> bool {
+    h.objs[int.widen(oid)].sub_kind == heap.SUB_ERROR
+        || val.is_str(own_error_field(h, oid, "name", val.UNDEFINED))
+        || val.is_str(own_error_field(h, oid, "message", val.UNDEFINED))
+}
+
 fn runtime_error(mut vm: Vm, exc: u64) -> js.CellError {
     let limit = vm.cell_limits.diagnostic_bytes
     let mut error = js.cell_error(Runtime, "Error", "")
-    if val.is_kind(exc, val.KIND_OBJ)
-        && vm.h.objs[int.widen(val.unbox_handle(exc))].sub_kind == heap.SUB_ERROR {
+    if val.is_kind(exc, val.KIND_OBJ) && describes_error(vm.h, val.unbox_handle(exc)) {
         let oid = val.unbox_handle(exc)
         let name = own_error_field(vm.h, oid, "name", val.UNDEFINED)
         if val.is_str(name) {

@@ -662,7 +662,15 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
 
     // Each native error has its own prototype. Keep the constructor there so
     // exceptions retain their identity even after a guest replaces a global.
-    for name in ["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"] {
+    for name in [
+        "Error",
+        "TypeError",
+        "RangeError",
+        "SyntaxError",
+        "ReferenceError",
+        "URIError",
+        "AggregateError",
+    ] {
         let mut p = heap.object_members()
         let sid = heap.intern_str(mut vm.h, name)?
         named_member(mut vm, mut p, "name", val.box_str(sid))?
@@ -729,7 +737,8 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_URLP_APPEND
         || bid == B_U8_SLICE
         || bid == B_FN_APPLY
-        || bid == B_PROM_CAPABILITY {
+        || bid == B_PROM_CAPABILITY
+        || bid == B_AGGREGATE_ERR_CTOR {
         return 2
     }
     if bid == B_FN_PROTO

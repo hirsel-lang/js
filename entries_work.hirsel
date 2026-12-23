@@ -1,6 +1,6 @@
 // Builders that read entry pairs, call a key function, or put one item per step run on the
 // continuation driver: Object.fromEntries, the Map and Set constructors, Object.groupBy,
-// Map.groupBy, and Set union, intersection and difference.
+// Map.groupBy, the AggregateError constructor, and Set union, intersection and difference.
 pkg type EntryPhase: send =
     EntryKey
     | EntryAdded
@@ -39,6 +39,7 @@ pkg fn uses_entries_work(bid: u32) -> bool {
         || bid == B_MAP_GROUP_BY
         || bid == B_SET_CTOR
         || bid == B_WEAKMAP_CTOR
+        || bid == B_AGGREGATE_ERR_CTOR
 }
 
 fn groups(bid: u32) -> bool {
@@ -52,7 +53,7 @@ pkg fn start_entries_work(
     destination: u64,
 ) -> Result[EntriesWork, u64] {
     let source = arg_or(args, 0)
-    let callback = arg_or(args, 1)
+    let mut callback = arg_or(args, 1)
     if groups(bid) && !is_callable(callback) {
         return Err_type(mut vm, string.from("groupBy callback is not a function"))
     }
@@ -88,6 +89,24 @@ pkg fn start_entries_work(
             Ok(wid) => val.box_obj(val.KIND_WEAKMAP, wid),
             Error(take e) => return Err_range(mut vm, take e),
         }
+    } else if bid == B_AGGREGATE_ERR_CTOR {
+        let message = arg_or(args, 1)
+        if val.is_kind(message, val.KIND_SYMBOL) {
+            return Err_type(mut vm, "cannot convert a Symbol to a string")
+        }
+        let text = if message == val.UNDEFINED {
+            None
+        } else {
+            Some(to_string_native(mut vm, message)?)
+        }
+        let made = make_error_obj_opt(mut vm, "AggregateError", take text)
+        if made == val.UNDEFINED {
+            return Error(made)
+        }
+        install_cause(mut vm, made, arg_or(args, 2))?
+        callback = alloc_bucket(mut vm)?
+        define_hidden(mut vm, made, "errors", callback)?
+        made
     } else {
         let proto = if bid == B_OBJ_GROUP_BY {
             heap.NO_HANDLE
@@ -356,6 +375,16 @@ fn entries_step(
             return Ok(Invoke(work.callback, work.out, [item]))
         }
         coll_put(mut vm, false, int.widen(val.unbox_handle(work.out)), coll_key(item), val.TRUE)?
+        work.index += 1
+        return Ok(Continue)
+    }
+    if work.bid == B_AGGREGATE_ERR_CTOR {
+        if let Error(_) = heap.charge(mut vm.h, bytes[u64]) {
+            return Error(val.UNDEFINED)
+        }
+        let item = work.item
+        heap.gc_shade(mut vm.h, item)
+        list.push(mut vm.h.arrs[int.widen(val.unbox_handle(work.callback))].elems, item)
         work.index += 1
         return Ok(Continue)
     }

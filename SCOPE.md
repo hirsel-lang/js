@@ -80,8 +80,9 @@ the reflection it would need to be observed fully is outside the surface.
   difference. WeakMap get, set, has and delete with object and non-registered
   Symbol keys. Generator next, return and throw. Promise then, catch, finally,
   resolve, reject, all, allSettled, race, any and withResolvers.
-- Error, TypeError, RangeError, SyntaxError, ReferenceError and URIError. Also URI
-  encode/decode functions, URL and URLSearchParams, Uint8Array byte storage
+- Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError and
+  AggregateError, with the `cause` option. Also URI encode/decode functions,
+  URL and URLSearchParams, Uint8Array byte storage
   with from, length, byteLength, slice and subarray, TextEncoder, TextDecoder,
   atob, btoa, structuredClone and the bounded console.
 
@@ -133,7 +134,7 @@ limit never selects an exclusion.
 | binary | No general typed-array hierarchy, shared buffers, DataView, atomics or byte-array base64 extensions. |
 | resource | No explicit resource management stacks, using declarations or SuppressedError. |
 | iterator-api | Iteration is supported without the helper library or separately exposed iterator prototypes. |
-| error-api | No additional error constructors, stack API or Error.isError. |
+| error-api | No EvalError, stack API or Error.isError. |
 | syntax | Static blocks, new.target and decorators are excluded. |
 | regex | No Unicode sets, match indices, modifier groups, duplicate named groups or RegExp.escape. |
 | symbol-hooks | The well-known symbol protocols are limited to the four listed above. |

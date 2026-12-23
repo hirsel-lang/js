@@ -2430,7 +2430,14 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade(mut h, h.function_value)
     gc_shade(mut h, h.array_values)
     gc_shade(mut h, h.throw_type_error)
-    for name in ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError"] {
+    for name in [
+        "TypeError",
+        "RangeError",
+        "SyntaxError",
+        "ReferenceError",
+        "URIError",
+        "AggregateError",
+    ] {
         let proto: u32 = match map.get(h.error_prototypes, name) {
             Some(id) => id,
             None => NO_HANDLE

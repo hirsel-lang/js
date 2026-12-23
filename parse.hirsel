@@ -1544,6 +1544,16 @@ fn parse_prop_key(mut p: Parser) -> Result[ast.PropKey, val.Diagnostic] {
             let _ = advance(mut p);
             Ok(KNum(clone(s)))
         },
+        BigIntLit(s) => {
+            let value = match bigint_js.parse_short(s) {
+                Ok(take value) => value,
+                Error(
+                    take bad,
+                ) => return Error(err_here(p, string.from(bigint_js.bad_number_text(bad)))),
+            }
+            let _ = advance(mut p);
+            Ok(KStr(clone(string.as_bytes(bigint_js.to_string(value, 10)))))
+        },
         other => match as_prop_name(other) {
             Some(take s) => {
                 let _ = advance(mut p);
@@ -1774,6 +1784,13 @@ fn parse_assign_impl(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
     take res
 }
 
+fn closes_template_hole(kind: lex.TokKind) -> bool {
+    match kind {
+        TplMid(_) | TplTail(_) => true,
+        _ => false
+    }
+}
+
 fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
     let parenthesized = cur_kind(p) == LParen
@@ -1787,6 +1804,8 @@ fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
             || cur_kind(p) == RBracket
             || cur_kind(p) == Comma
             || cur_kind(p) == Colon
+            || cur_kind(p) == KwIn
+            || closes_template_hole(cur_kind(p))
             || cur_kind(p) == Eof {
             return Ok(add_expr(mut p, EYield(None, false), sp))
         }

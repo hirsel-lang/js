@@ -24,10 +24,10 @@ that needs more source, compile or execution budget than a cell has.
 
 | Outcome | Paths |
 | --- | --- |
-| pass | 29,615 |
-| fail | 1,320 |
-| limit | 366 |
-| outside | 23,125 |
+| pass | 29,673 |
+| fail | 1,291 |
+| limit | 365 |
+| outside | 23,097 |
 
 Each line of results.tsv has the outcome, the path and, for a failure, its
 message. The last lines give the totals and list every changed path.

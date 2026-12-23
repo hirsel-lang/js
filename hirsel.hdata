@@ -18,8 +18,8 @@ pkg_v1.Package(
         "vm"), ("js.hirsel", "js"), ("test262.hirsel", "test262")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: [])), ("regex", Published(
         package: "hirsel.ai/regex", major: 2,
-        root: "sha256:758a7009b3224f4a64c52cdb9711f5ce06b500a09ee201cd8c32faadb1fef255",
-        locator: Git(url: "https://github.com/hirsel-lang/regex", rev: "7a36ffef0f3adbb87c6488feebb5c548c7e7c1b3", reference: None, dir: None),
+        root: "sha256:8b4e36e7783228f904a8762183aa8bb3572c28e35cdfafeb5a191ffa867336e0",
+        locator: Git(url: "https://github.com/hirsel-lang/regex", rev: "7c9ca98a66da990011a1b6673cc010014ae8b5e2", reference: None, dir: None),
         authority: [])), ("ucd", Published(
         package: "hirsel.ai/unicode", major: 1,
         root: "sha256:d6633a243c2e4e1f909a27902e908cdf4dc73d8e8ab1a3ba8d0a6813e933c188",

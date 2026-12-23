@@ -626,6 +626,10 @@ fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), va
     let mut vars: List[String] = list.new()
     collect_hoisted_vars(c.tree, stmts, mut vars)
     for v in vars {
+        // A `var` that repeats a parameter keeps the parameter's value.
+        if local_in_scope(c.stack[cur_idx(c)], v) != None {
+            continue
+        }
         let reg = declare_local(mut c, clone(v), false, sp)?
         let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, reg, 0u32), sp)
     }
@@ -1153,6 +1157,10 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                 _ => true
             }
             for it in items {
+                // A `var` without an initializer keeps the value its name already has.
+                if !is_decl && it.init == None {
+                    continue
+                }
                 let base = c.stack[cur_idx(c)].next_reg
                 let val_r = alloc_reg(mut c, sp)?
                 if let Some(init_e) = it.init {
@@ -1631,6 +1639,9 @@ fn compile_for_labeled(
             let is_const = vk == VConst
             let is_decl = vk != VVar
             for it in items {
+                if !is_decl && it.init == None {
+                    continue
+                }
                 let r = alloc_reg(mut c, sp)?
                 if let Some(ie) = it.init {
                     compile_initializer(mut c, it.pat, ie, r)?
@@ -1643,6 +1654,17 @@ fn compile_for_labeled(
                 check_var_names(mut c, [body], sp)?
             }
         },
+    }
+    let idx = cur_idx(c)
+    let mut head_captured = false
+    for local in c.stack[idx].locals {
+        if local.depth == c.stack[idx].scope_depth && local.is_captured {
+            head_captured = true
+        }
+    }
+    if head_captured {
+        // A closure in the initializer keeps the bindings from before the first iteration.
+        let _ = emit(mut c, bc.enc_abc(bc.OP_CLOSE_UPVALS, init_base, 0u32, 0u32), sp)
     }
     let test_pc = cur_pc(c)
     push_loop(mut c, take labels, None, LoopTarget)
@@ -2267,6 +2289,7 @@ type AssignmentRef =
     | NamedRef(u32, String)
     | PrivateRef(u32, u32)
     | IndexedRef(u32, u32)
+    | SuperRef(u32, u32)
 
 fn assignment_ref(
     mut c: Compiler,
@@ -2290,6 +2313,8 @@ fn assignment_ref(
                     let cid = add_str_const_s(mut c, prop)
                     let _ = emit(mut c, bc.enc_abx(bc.OP_SUPER_GET, dst, cid), sp)
                 }
+                let key = compile_prop_key_reg(mut c, KIdent(take prop), sp)?
+                return Ok(SuperRef(or, key))
             } else {
                 compile_expr_into(mut c, obj_e, or)?
                 if let Some(dst) = read {
@@ -2312,7 +2337,7 @@ fn assignment_ref(
             let ir = alloc_reg(mut c, sp)?
             if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
                 emit_super_index(mut c, or, ir, idx_e, read, sp)?
-                return Ok(IndexedRef(or, ir))
+                return Ok(SuperRef(or, ir))
             }
             compile_expr_into(mut c, obj_e, or)?
             compile_expr_into(mut c, idx_e, ir)?
@@ -2411,6 +2436,10 @@ fn store_ref(
         },
         IndexedRef(obj, key) => {
             let _ = emit(mut c, bc.enc_abc(bc.OP_SET_ELEM, obj, key, src), sp)
+        },
+        SuperRef(receiver, key) => {
+            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, key, key, 0u32), sp)
+            let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_SET, receiver, key, src), sp)
         },
     }
     Ok(())

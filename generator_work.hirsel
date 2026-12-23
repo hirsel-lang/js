@@ -263,6 +263,7 @@ pkg fn iterable_slot(bid: u32) -> Option[u64] {
         || bid == B_MAP_CTOR
         || bid == B_SET_CTOR
         || bid == B_WEAKMAP_CTOR
+        || bid == B_AGGREGATE_ERR_CTOR
         || bid == B_U8_CTOR {
         return Some(0)
     }

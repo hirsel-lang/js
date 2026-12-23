@@ -284,6 +284,8 @@ pub fn main(argv: Args, root: Dir, scope: Dir, out: Stdout) -> Result[(), Exit] 
     let mut known_at = 0u64
     let mut harness = read(root, "harness/sta.js")
     string.push(mut harness, "\n")
+    // An uncaught error is reported by its name, which the harness leaves out.
+    string.push(mut harness, "Test262Error.prototype.name = 'Test262Error';\n")
     string.push(mut harness, read(root, "harness/assert.js"))
     string.push(mut harness, "\n")
     let mut cache: Map[String, Option[js.test262.Harness]] = map.new()

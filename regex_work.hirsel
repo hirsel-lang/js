@@ -1,3 +1,5 @@
+const SEEK_STEPS: u64 = 4096
+
 pkg type RegexPhase: send =
     RegexConvert
     | RegexFlags
@@ -15,6 +17,8 @@ pkg type RegexWork: send {
     convert: CoerceWork,
     phase: RegexPhase,
     text: String,
+    linear: bool,
+    seek: Option[re_js.Search],
     search: u64,
     indexed_bytes: u64,
     indexed_units: u64,
@@ -30,29 +34,63 @@ pkg type RegexWork: send {
     match_reservation: u64
 }
 
-// JS string indices count UTF-16 units. A Unicode search at the trailing
-// surrogate starts at the beginning of that code point.
-fn regex_offset(text: String, units: u64) -> u64 {
+/// The byte offset of a UTF-16 index, past the end of `raw` when the index is. The index between
+/// two halves means the whole character under `unicode`, and the place between them otherwise.
+fn regex_offset(raw: Bytes, units: u64, unicode: bool) -> u64 {
+    let size = list.len(raw)
     let mut at = 0u64
     let mut left = units
     while left != 0 {
-        let Some((_, next)) = string.next_scalar(text, at) else {
-            return string.byte_len(text) + 1
+        if at == size {
+            return size + 1
         }
-        if next - at == 4 {
+        let b = raw[at]
+        if b >= 0xf0 {
             if left == 1 {
-                break
+                return if unicode {
+                    at
+                } else {
+                    at + 2
+                }
             }
+            left -= 2
+            at += 4
+        } else {
             left -= 1
+            at += if b < 0x80 {
+                1
+            } else if b < 0xe0 {
+                2
+            } else {
+                3
+            }
         }
-        left -= 1
-        at = next
     }
     at
 }
 
-fn regex_index(text: String, end: u64) -> u32 {
-    str_js.measure_wtf8(list.slice(string.as_bytes(text), 0, end)).1
+fn regex_id(vm: Vm, value: u64) -> u64 {
+    int.widen(val.unbox_handle(value))
+}
+
+/// Decides which engine searches the string `sid`, and copies its text for the linear one.
+fn regex_text(
+    mut vm: Vm,
+    rid: u64,
+    sid: u32,
+    mut text: String,
+    mut reserved: u64,
+) -> Result[bool, u64] {
+    if !re_js.linear_fits(vm.h.regexes[rid].compiled, str_js.raw_bytes(vm.h.strs, sid)) {
+        return Ok(false)
+    }
+    let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
+    if let Error(_) = heap.charge(mut vm.h, size) {
+        return Error(val.UNDEFINED)
+    }
+    reserved += size
+    text = str_js.to_utf8_string(vm.h.strs, sid)
+    Ok(true)
 }
 
 fn uses_regex_work(bid: u32, args: List[u64]) -> bool {
@@ -89,6 +127,8 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
             RegexConvert
         },
         text: string.new(),
+        linear: false,
+        seek: None,
         search: 0,
         indexed_bytes: 0,
         indexed_units: 0,
@@ -113,62 +153,127 @@ fn split_limit(mut vm: Vm, args: List[u64]) -> Result[u64, u64] {
     Ok(int.widen(val.to_uint32(to_number(mut vm, value)?)))
 }
 
+fn regex_groups_size(vm: Vm, rid: u64) -> u64 {
+    re_js.capture_slots(vm.h.regexes[rid].compiled)
+        * (bytes[Option[re_js.MatchSpan]] + 2 * bytes[u64])
+}
+
 // The inner option is the match; the outer option signals admission this slice.
 fn regex_leaf(
     mut vm: Vm,
     rid: u64,
     text: String,
     at: u64,
+    sticky: bool,
     mut reserved: u64,
 ) -> Result[Option[Option[re_js.ExecResult]], u64] {
     let size = string.byte_len(text)
-    if at > size {
-        return Ok(Some(None))
-    }
-    let allowance = re_js.match_allowance(vm.h.regexes[rid].compiled, size, at)
+    let allowance = 1 + size - at + re_js.capture_slots(vm.h.regexes[rid].compiled)
     if !admit_native_leaf(mut vm, allowance)? {
         return Ok(None)
     }
-    let capture_bytes = re_js.capture_slots(vm.h.regexes[rid].compiled)
-        * (bytes[Option[re_js.MatchSpan]] + 2 * bytes[u64])
-    let scratch = re_js.match_scratch(vm.h.regexes[rid].compiled, allowance)
-    if let Error(_) = heap.charge(mut vm.h, capture_bytes + scratch) {
+    let capture_bytes = regex_groups_size(vm, rid)
+    if let Error(_) = heap.charge(mut vm.h, capture_bytes) {
         return Error(val.UNDEFINED)
     }
-    let mut fuel = allowance
-    let found = re_js.exec(mut vm.h.regexes[rid].compiled, text, at, mut fuel)
-    vm.h.heap_bytes -= scratch
-    match take found {
-        Ok(Some(take result)) => {
-            reserved = capture_bytes
-            Ok(Some(Some(take result)))
+    let found = re_js.exec(mut vm.h.regexes[rid].compiled, text, at, sticky)
+    if option.is_none(found) {
+        vm.h.heap_bytes -= capture_bytes
+    } else {
+        reserved = capture_bytes
+    }
+    Ok(Some(take found))
+}
+
+/// Runs a backtracking search of the string `sid` for the rest of this slice. The search keeps its
+/// place in `seek` until it ends, and `reserved` holds what it and then its match occupy.
+fn regex_seek(
+    mut vm: Vm,
+    rid: u64,
+    sid: u32,
+    at: u64,
+    sticky: bool,
+    mut seek: Option[re_js.Search],
+    mut reserved: u64,
+) -> Result[Option[Option[re_js.ExecResult]], u64] {
+    if option.is_none(seek) {
+        let size = regex_groups_size(vm, rid) + re_js.search_size(vm.h.regexes[rid].compiled)
+        if let Error(_) = heap.charge(mut vm.h, size) {
+            return Error(val.UNDEFINED)
+        }
+        reserved = size
+        seek = Some(re_js.start_search(vm.h.regexes[rid].compiled, at, sticky))
+    }
+    let Some(take search) = replace(mut seek, None) else {
+        fail("missing regex search")
+    }
+    let mut search = take search
+    let rest = if vm.slice_quantum == 0 {
+        SEEK_STEPS
+    } else {
+        order.min(SEEK_STEPS, int.saturating_sub(vm.slice_quantum, vm.slice_base - vm.fuel))
+    }
+    let mut spent = 0u64
+    let progress = re_js.resume(
+        vm.h.regexes[rid].compiled,
+        str_js.raw_bytes(vm.h.strs, sid),
+        mut search,
+        1 + rest,
+        mut spent,
+    )
+    take_work(mut vm, int.saturating_sub(spent, 1))?
+    match take progress {
+        Paused => {
+            seek = Some(take search)
+            Ok(None)
         },
-        Ok(None) => {
-            vm.h.heap_bytes -= capture_bytes
-            Ok(Some(None))
-        },
-        Error(take e) => {
-            vm.h.heap_bytes -= capture_bytes
-            if e == "RegExp exceeded step budget" {
-                vm.stop = Some(js.limit_error(Steps))
+        Cramped => {
+            let frames = re_js.wanted_room(vm.h.regexes[rid].compiled, search)
+            let size = frames * re_js.FRAME_BYTES
+            if let Error(_) = heap.charge(mut vm.h, size) {
                 return Error(val.UNDEFINED)
             }
-            Err_range(mut vm, take e)
+            reserved += size
+            re_js.add_room(mut search, frames)
+            seek = Some(take search)
+            Ok(None)
+        },
+        Matched(take found) => {
+            let kept = regex_groups_size(vm, rid)
+            vm.h.heap_bytes -= reserved - kept
+            reserved = kept
+            Ok(Some(Some(take found)))
+        },
+        Missed => {
+            vm.h.heap_bytes -= reserved
+            reserved = 0
+            Ok(Some(None))
         },
     }
 }
 
-fn regex_piece(mut vm: Vm, text: String, first: u64, end: u64) -> Result[u64, u64] {
-    let size = end - first
+fn regex_piece(mut vm: Vm, sid: u32, first: u64, end: u64) -> Result[u64, u64] {
+    let size = end - first + 2
     if let Error(_) = heap.charge(mut vm.h, size) {
         return Error(val.UNDEFINED)
     }
-    let raw: Bytes = clone(list.slice(string.as_bytes(text), first, end))
+    let mut raw: Bytes = list.with_capacity(size)
+    str_js.append_units(mut raw, str_js.raw_bytes(vm.h.strs, sid), first, end)
     vm.h.heap_bytes -= size
     match heap.alloc_str_bytes(mut vm.h, take raw) {
         Ok(sid) => Ok(val.box_str(sid)),
         Error(take e) => Err_range(mut vm, take e),
     }
+}
+
+/// Where the search after an empty match at `at` starts.
+fn regex_after(vm: Vm, rid: u64, sid: u32, at: u64) -> u64 {
+    let raw = str_js.raw_bytes(vm.h.strs, sid)
+    if at >= list.len(raw) {
+        return at + 1
+    }
+    let unicode = re_js.flags_of(vm.h.regexes[rid].compiled).unicode
+    re_js.read_next(raw, at, unicode).1
 }
 
 fn regex_out(mut vm: Vm, mut work: RegexWork, value: u64, capture: bool) -> Result[(), u64] {
@@ -196,14 +301,9 @@ fn regex_array(mut vm: Vm, mut work: RegexWork, take values: List[u64]) -> Resul
 
 fn regex_advance(mut vm: Vm, mut work: RegexWork, at: u64) {
     work.search = at
-    let count = string.byte_len(work.text)
     if let Some(match_data) = view work.current {
         if match_data.full.start == at {
-            work.search += 1
-            let raw = string.as_bytes(work.text)
-            while work.search < count && (raw[work.search] & 0xc0u8) == 0x80u8 {
-                work.search += 1
-            }
+            work.search = regex_after(vm, regex_id(vm, work.regex), val.unbox_str(work.input), at)
         }
     }
     work.current = None
@@ -245,9 +345,10 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
         (m.full.start, m.full.end, count, span)
     }
     let bid = work.bid
+    let sid = val.unbox_str(work.input)
     if bid == B_STR_SPLIT && work.group == 0 {
         let begin = work.split
-        let size = string.byte_len(work.text)
+        let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
         // An empty match at the previous boundary consumes no input. Advance
         // the search cursor without emitting a spurious leading or final item.
         if end == begin || first == size {
@@ -260,7 +361,7 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
         if !admit_native_leaf(mut vm, first - begin)? {
             return Ok(Continue)
         }
-        let value = regex_piece(mut vm, work.text, begin, first)?
+        let value = regex_piece(mut vm, sid, begin, first)?
         regex_out(mut vm, mut work, value, false)?
         work.split = end
         work.group = 1
@@ -276,7 +377,7 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
                 if !admit_native_leaf(mut vm, piece.end - piece.start)? {
                     return Ok(Continue)
                 }
-                regex_piece(mut vm, work.text, piece.start, piece.end)?
+                regex_piece(mut vm, sid, piece.start, piece.end)?
             },
             None => val.UNDEFINED,
         }
@@ -299,10 +400,7 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     if !admit_native_leaf(mut vm, width + re_js.names_size(vm.h.regexes[rid].compiled))? {
         return Ok(Continue)
     }
-    let units = {
-        let prefix = list.slice(string.as_bytes(work.text), work.indexed_bytes, first)
-        str_js.measure_wtf8(prefix).1
-    }
+    let units = str_js.units_between(str_js.raw_bytes(vm.h.strs, sid), work.indexed_bytes, first)
     work.indexed_units += int.widen(units)
     work.indexed_bytes = first
     let groups = capture_object(mut vm, rid, work.captures)?
@@ -346,11 +444,12 @@ fn regex_end(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
     }
     if bid == B_STR_SPLIT {
         let begin = work.split
-        let end = string.byte_len(work.text)
+        let sid = val.unbox_str(work.input)
+        let end = list.len(str_js.raw_bytes(vm.h.strs, sid))
         if !admit_native_leaf(mut vm, end - begin)? {
             return Ok(Continue)
         }
-        let tail = regex_piece(mut vm, work.text, begin, end)?
+        let tail = regex_piece(mut vm, sid, begin, end)?
         regex_out(mut vm, mut work, tail, false)?
     }
     let values = replace(mut work.out, list.new())
@@ -465,16 +564,12 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             if !admit_native_leaf(mut vm, size)? {
                 return Ok(Continue)
             }
-            if let Error(_) = heap.charge(mut vm.h, size) {
-                return Error(val.UNDEFINED)
-            }
-            work.reserved += size
-            work.text = str_js.to_utf8_string(vm.h.strs, sid)
-            let rid: u64 = int.widen(val.unbox_handle(work.regex))
+            let rid = regex_id(vm, work.regex)
+            work.linear = regex_text(mut vm, rid, sid, mut work.text, mut work.reserved)?
             let flags = re_js.flags_of(vm.h.regexes[rid].compiled)
             work.update_index = direct && (flags.global || flags.sticky)
             work.search = if work.update_index {
-                regex_offset(work.text, work.search)
+                regex_offset(str_js.raw_bytes(vm.h.strs, sid), work.search, flags.unicode)
             } else {
                 0
             }
@@ -485,26 +580,51 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             work.phase = RegexSearch
         },
         RegexSearch => {
-            let rid: u64 = int.widen(val.unbox_handle(work.regex))
-            match regex_leaf(mut vm, rid, work.text, work.search, mut work.match_reservation)? {
+            let rid = regex_id(vm, work.regex)
+            let sid = val.unbox_str(work.input)
+            let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
+            // String.prototype.split tries every position, whatever the flags of its separator.
+            let sticky = work.bid != B_STR_SPLIT
+                && re_js.flags_of(vm.h.regexes[rid].compiled).sticky
+            let found: Option[Option[re_js.ExecResult]] = if work.search > size {
+                Some(None)
+            } else if work.linear {
+                regex_leaf(mut vm, rid, work.text, work.search, sticky, mut work.match_reservation)?
+            } else {
+                regex_seek(
+                    mut vm,
+                    rid,
+                    sid,
+                    work.search,
+                    sticky,
+                    mut work.seek,
+                    mut work.match_reservation,
+                )?
+            }
+            match take found {
                 None => (),
                 Some(None) => {
                     work.phase = RegexEnd
                 },
                 Some(Some(take data)) => {
                     if work.update_index {
-                        set_regex_index(
-                            mut vm,
-                            work.regex,
-                            array_index(int.widen(regex_index(work.text, data.full.end))),
-                        )?
+                        let units = str_js.units_between(
+                            str_js.raw_bytes(vm.h.strs, sid),
+                            0,
+                            data.full.end,
+                        )
+                        set_regex_index(mut vm, work.regex, array_index(int.widen(units)))?
                     }
                     if work.bid == B_RE_TEST {
                         return Ok(Complete(val.TRUE))
                     }
                     if work.bid == B_STR_SEARCH {
                         return Ok(Complete(array_index(int
-                            .widen(regex_index(work.text, data.full.start)))))
+                            .widen(str_js.units_between(
+                            str_js.raw_bytes(vm.h.strs, sid),
+                            0,
+                            data.full.start,
+                        )))))
                     }
                     work.current = Some(take data)
                     work.group = 0

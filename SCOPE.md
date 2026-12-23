@@ -73,7 +73,8 @@ the reflection it would need to be observed fully is outside the surface.
   toJSON, toLocaleString and toLocaleDateString using logical time.
 - JSON parse and stringify, including revivers and toJSON. RegExp source,
   lastIndex, exec, test, flags g i m s y u, groups, lookarounds and
-  backreferences, subject to the regex budgets in README.md.
+  backreferences, subject to the regex budgets in README.md. A Unicode
+  property without data in the package, such as Emoji, is a SyntaxError.
 - Map and Set insertion order, size, lookup, modification, clear, keys,
   values, entries and forEach. Map.groupBy and Set union, intersection and
   difference. WeakMap get, set, has and delete with object and non-registered

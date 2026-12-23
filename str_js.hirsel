@@ -367,6 +367,77 @@ pkg fn concat(mut a: StrArena, x: u32, y: u32) -> u32 {
     alloc_bytes(mut a, take out)
 }
 
+/// The code point that starts at `at`.
+pkg fn code_point(raw: Bytes, at: u64) -> u32 {
+    let b: u32 = int.widen(raw[at])
+    if b < 0x80 {
+        return b
+    }
+    let b1: u32 = int.widen(raw[at + 1] & 63)
+    if b < 0xe0 {
+        return ((b & 31) << 6) | b1
+    }
+    let b2: u32 = int.widen(raw[at + 2] & 63)
+    if b < 0xf0 {
+        return ((b & 15) << 12) | (b1 << 6) | b2
+    }
+    ((b & 7) << 18) | (b1 << 12) | (b2 << 6) | int.widen(raw[at + 3] & 63)
+}
+
+// A regular expression without the u flag can stop between the halves of a four-byte character.
+// That place is written as the offset two bytes into the character.
+pkg fn inside_pair(raw: Bytes, at: u64) -> bool {
+    at < list.len(raw) && (raw[at] & 0xc0) == 0x80
+}
+
+/// UTF-16 units from `first` to `end`, either of which can be inside a pair.
+pkg fn units_between(raw: Bytes, first: u64, end: u64) -> u32 {
+    if first == end {
+        return 0
+    }
+    let mut from = first
+    let mut to = end
+    let mut count = 0u32
+    if inside_pair(raw, first) {
+        from += 2
+        count += 1
+    }
+    if inside_pair(raw, end) {
+        to -= 2
+        count += 1
+    }
+    count + measure_wtf8(list.slice(raw, from, to)).1
+}
+
+/// Appends the text from `first` to `end`, either of which can be inside a pair.
+pkg fn append_units(mut out: Bytes, raw: Bytes, first: u64, end: u64) {
+    if first == end {
+        return
+    }
+    let mut from = first
+    let mut to = end
+    if inside_pair(raw, first) {
+        from += 2
+        push_codepoint_wtf8(mut out, 0xdc00u32 + (code_point(raw, first - 2) & 0x3ff))
+    }
+    if inside_pair(raw, end) {
+        to -= 2
+    }
+    list.append(mut out, list.slice(raw, from, to))
+    if to != end {
+        push_codepoint_wtf8(mut out, 0xd800u32 + ((code_point(raw, to) - 0x10000) >> 10))
+    }
+}
+
+/// The end of a chunk of about `size` bytes from `first`, never inside a character unless `end` is.
+pkg fn chunk_end(raw: Bytes, first: u64, end: u64, size: u64) -> u64 {
+    let mut stop = order.min(end, first + size)
+    while stop < end && (raw[stop] & 0xc0) == 0x80 {
+        stop += 1
+    }
+    stop
+}
+
 /// Whether two three-byte surrogate halves at `at` make one code point.
 fn pair_at(raw: Bytes, at: u64) -> bool {
     at + 6 <= list.len(raw)

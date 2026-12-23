@@ -50,11 +50,19 @@ that admits the operation (with a minimum of one step):
 | Operation | Work debit |
 | --- | --- |
 | Guest `JSON.parse`, after input coercion | Input bytes |
-| Match with a fixed compiled `hirsel.ai/regex` pattern | Remaining UTF-8 input bytes + capture slots (including the whole match) + 1 |
-| JS backtracking match | `4 × (input bytes + 1) × (pattern AST nodes + 1)`; the matcher stops when that allowance is spent |
+| RegExp match by `hirsel.ai/regex` | Remaining UTF-8 input bytes + capture slots (including the whole match) + 1 |
 | Regex input conversion or one matched string copy | Bytes converted or copied |
 | Default sort's UTF-16 string comparison | Combined byte lengths |
 | Structured clone copy of a byte array or URL parameter pair | Bytes copied + 1 |
+
+A RegExp runs on `hirsel.ai/regex` when that engine gives the JavaScript
+answer for the pattern and the input. Lookaround, back references, loops
+over an empty match, and inputs with split surrogate pairs, among others, run on
+a backtracking matcher instead. It debits one step for each operation, each
+character compared, and each choice undone, and it stops and resumes between
+any two of them. Its stack is charged to the cell's memory, as are the program and
+scratch space of each pattern the linear engine holds. A pattern that takes
+exponential time therefore ends at the cell's own `Steps` limit.
 
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a

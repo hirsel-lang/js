@@ -6,7 +6,7 @@ pkg_v1.Package(
     topics: Some(["javascript", "typescript", "vm", "bytecode", "interpreter"]),
     charge: ChargeV1,
     sources: [("val.hirsel", "val"), ("cell_types.hirsel", "js"), ("bigint_js.hirsel", "bigint_js"),
-        ("str_js.hirsel", "str_js"), ("re_syntax.hirsel", "re_js"), ("re_js.hirsel", "re_js"), ("lex.hirsel", "lex"), (
+        ("str_js.hirsel", "str_js"), ("re_syntax.hirsel", "re_js"), ("re_sets.hirsel", "re_js"), ("re_tree.hirsel", "re_js"), ("re_js.hirsel", "re_js"), ("lex.hirsel", "lex"), (
         "ast.hirsel", "ast"), ("parse.hirsel", "parse"), ("bc.hirsel", "bc"), ("comp.hirsel",
         "comp"), ("heap.hirsel", "heap"), ("conv.hirsel", "vm"), ("cell_vm.hirsel", "vm"), (
         "cell_wire.hirsel", "vm"), ("repeat.hirsel", "vm"), ("string_raw.hirsel", "vm"), ("string_finish.hirsel", "vm"), ("callbacks.hirsel", "vm"), ("generator_work.hirsel", "vm"), ("settle_work.hirsel", "vm"), ("entries_work.hirsel", "vm"),

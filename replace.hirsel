@@ -16,6 +16,8 @@ pkg type ReplaceWork: send {
     pattern: u64,
     convert: CoerceWork,
     regex_text: String,
+    linear: bool,
+    seek: Option[re_js.Search],
     capture_spans: Option[re_js.ExecResult],
     capture_args: List[u64],
     match_reservation: u64,
@@ -73,6 +75,8 @@ pkg fn start_replace_work(
             true,
         ),
         regex_text: string.new(),
+        linear: false,
+        seek: None,
         capture_spans: None,
         capture_args: list.new(),
         match_reservation: 0,
@@ -100,20 +104,12 @@ pkg fn start_replace_work(
     ))
 }
 
-fn replace_size(vm: Vm, work: ReplaceWork) -> u64 {
-    if val.is_kind(work.pattern, val.KIND_REGEX) {
-        string.byte_len(work.regex_text)
-    } else {
-        list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)))
-    }
+fn replace_source(vm: Vm, work: ReplaceWork) -> View[Bytes] in vm {
+    str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv))
 }
 
-fn replace_byte(vm: Vm, work: ReplaceWork, at: u64) -> u8 {
-    if val.is_kind(work.pattern, val.KIND_REGEX) {
-        string.as_bytes(work.regex_text)[at]
-    } else {
-        str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv))[at]
-    }
+fn replace_size(vm: Vm, work: ReplaceWork) -> u64 {
+    list.len(replace_source(vm, work))
 }
 
 fn replace_reserve(mut vm: Vm, mut work: ReplaceWork, count: u64) -> Result[(), u64] {
@@ -154,7 +150,7 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
                     if !admit_native_leaf(mut vm, piece.end - piece.start)? {
                         return Ok(Continue)
                     }
-                    regex_piece(mut vm, work.regex_text, piece.start, piece.end)?
+                    regex_piece(mut vm, val.unbox_str(work.recv), piece.start, piece.end)?
                 },
                 None => val.UNDEFINED,
             }
@@ -168,16 +164,11 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
     }
     if work.offset_at < work.match_start {
         let begin = work.offset_at
-        let mut end = order.min(begin + 60, work.match_start)
-        while end < work.match_start && (replace_byte(vm, work, end) & 0xc0u8) == 0x80u8 {
-            end += 1
+        let (end, count) = {
+            let raw = replace_source(vm, work)
+            let end = str_js.chunk_end(raw, begin, work.match_start, 60)
+            (end, str_js.units_between(raw, begin, end))
         }
-        let raw = if regex {
-            string.as_bytes(work.regex_text)
-        } else {
-            str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv))
-        }
-        let (_, count) = str_js.measure_wtf8(list.slice(raw, begin, end))
         work.offset_at = end
         work.offset_units += int.widen(count)
         return Ok(Continue)
@@ -207,16 +198,7 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
 
 fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
     if let Some((at, end)) = work.expansion {
-        let stop = order.min(end, at + 64)
-        replace_reserve(mut vm, mut work, stop - at)?
-        if val.is_kind(work.pattern, val.KIND_REGEX) {
-            list.append(mut work.out, list.slice(string.as_bytes(work.regex_text), at, stop))
-        } else {
-            list.append(
-                mut work.out,
-                list.slice(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)), at, stop),
-            )
-        }
+        let stop = replace_copy(mut vm, mut work, at, end)?
         work.expansion = if stop == end {
             None
         } else {
@@ -331,8 +313,14 @@ fn finish_replacement(mut vm: Vm, mut work: ReplaceWork, size: u64) {
     work.search_at = work.end
     if work.end == work.match_start {
         work.search_at += 1
-        while work.search_at < size && (replace_byte(vm, work, work.search_at) & 0xc0u8) == 0x80u8 {
-            work.search_at += 1
+        if val.is_kind(work.pattern, val.KIND_REGEX) {
+            let rid = regex_id(vm, work.pattern)
+            work.search_at = regex_after(vm, rid, val.unbox_str(work.recv), work.end)
+        } else {
+            let raw = replace_source(vm, work)
+            while work.search_at < size && (raw[work.search_at] & 0xc0u8) == 0x80u8 {
+                work.search_at += 1
+            }
         }
     }
     work.matched = 0
@@ -408,8 +396,8 @@ pkg fn replace_step(
             if !admit_native_leaf(mut vm, width)? {
                 return Ok(Continue)
             }
-            replace_reserve(mut vm, mut work, width)?
-            work.regex_text = str_js.to_utf8_string(vm.h.strs, sid)
+            let rid = regex_id(vm, work.pattern)
+            work.linear = regex_text(mut vm, rid, sid, mut work.regex_text, mut work.reserved)?
             work.phase = Search
         },
         Captures => return replace_callback(mut vm, mut work),
@@ -418,13 +406,28 @@ pkg fn replace_step(
                 work.phase = Suffix
             } else if val.is_kind(work.pattern, val.KIND_REGEX) {
                 let rid: u64 = int.widen(val.unbox_handle(work.pattern))
-                match regex_leaf(
-                    mut vm,
-                    rid,
-                    work.regex_text,
-                    work.search_at,
-                    mut work.match_reservation,
-                )? {
+                let sticky = re_js.flags_of(vm.h.regexes[rid].compiled).sticky
+                let found = if work.linear {
+                    regex_leaf(
+                        mut vm,
+                        rid,
+                        work.regex_text,
+                        work.search_at,
+                        sticky,
+                        mut work.match_reservation,
+                    )?
+                } else {
+                    regex_seek(
+                        mut vm,
+                        rid,
+                        val.unbox_str(work.recv),
+                        work.search_at,
+                        sticky,
+                        mut work.seek,
+                        mut work.match_reservation,
+                    )?
+                }
+                match take found {
                     None => (),
                     Some(None) => {
                         work.phase = Suffix
@@ -455,7 +458,7 @@ pkg fn replace_step(
                     } else {
                         Prefix
                     }
-                } else if replace_byte(vm, work, work.search_at + work.matched)
+                } else if replace_source(vm, work)[work.search_at + work.matched]
                     == str_js.raw_bytes(vm.h.strs, pat)[work.matched] {
                     work.matched += 1
                 } else {
@@ -507,24 +510,21 @@ pkg fn replace_step(
 }
 
 fn replace_append_source(mut vm: Vm, mut work: ReplaceWork, end: u64) -> Result[(), u64] {
-    let count = order.min(64, end - work.from)
-    replace_reserve(mut vm, mut work, count)?
-    // Take the source from the arena or the retained regex input without cloning it.
-    if val.is_kind(work.pattern, val.KIND_REGEX) {
-        list.append(
-            mut work.out,
-            list.slice(string.as_bytes(work.regex_text), work.from, work.from + count),
-        )
-    } else {
-        list.append(
-            mut work.out,
-            list.slice(
-                str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)),
-                work.from,
-                work.from + count,
-            ),
-        )
-    }
-    work.from += count
+    let from = work.from
+    let stop = replace_copy(mut vm, mut work, from, end)?
+    work.from = stop
     Ok(())
+}
+
+/// Copies up to 64 bytes or so of the source from `first` and returns where the copy ends.
+fn replace_copy(mut vm: Vm, mut work: ReplaceWork, first: u64, end: u64) -> Result[u64, u64] {
+    let stop = str_js.chunk_end(replace_source(vm, work), first, end, 64)
+    replace_reserve(mut vm, mut work, stop - first + 2)?
+    let before = list.len(work.out)
+    let sid = val.unbox_str(work.recv)
+    str_js.append_units(mut work.out, str_js.raw_bytes(vm.h.strs, sid), first, stop)
+    let unused = stop - first + 2 - (list.len(work.out) - before)
+    work.reserved -= unused
+    vm.h.heap_bytes -= unused
+    Ok(stop)
 }

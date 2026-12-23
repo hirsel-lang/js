@@ -533,34 +533,113 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
     Ok(())
 }
 
-// ---- Engine Law: REGEX-DIFF (backtracker agrees with std.regex on linear patterns) ----
 @test
-fn law_regex_diff() -> Result[(), ()] {
-    let mut cases: List[(String, String)] = list.new()
-    list.push(mut cases, (string.from("(\\w+)-(\\d+)"), string.from("abc-123 xyz-456")))
-    list.push(mut cases, (string.from("foo|bar|baz"), string.from("zzzbarqqq")))
-    list.push(mut cases, (string.from("a+b*c?"), string.from("xaaabbc")))
-    list.push(mut cases, (string.from("^hello.*world$"), string.from("hello wide world")))
-    list.push(mut cases, (string.from("[a-z]{2,4}\\d+"), string.from("123 abcd99")))
-    for (pat, text) in cases {
-        let mut c_lin = result.unwrap(re_js.compile(clone(pat), string.new()))
-        let mut fuel1: u64 = 100000u64
-        let r_lin = result.unwrap(re_js.exec(mut c_lin, clone(text), 0u64, mut fuel1))
-        // Force backtracker by appending a trivial always-true lookahead (?=)
-        let mut bt_pat: String = clone(pat)
-        string.push(mut bt_pat, "(?=)")
-        let mut c_bt = result.unwrap(re_js.compile(take bt_pat, string.new()))
-        let mut fuel2: u64 = 100000u64
-        let r_bt = result.unwrap(re_js.exec(mut c_bt, clone(text), 0u64, mut fuel2))
-        match (r_lin, r_bt) {
-            (Some(a), Some(b)) => {
-                if a.full.start != b.full.start || a.full.end != b.full.end {
-                    fail("REGEX-DIFF span mismatch")
-                }
-            },
-            (None, None) => (),
-            _ => fail("REGEX-DIFF match/nomatch mismatch"),
+fn law_regexp_semantics() -> Result[(), ()] {
+    for (
+        source,
+        expected,
+    ) in [
+        (
+            "Array.from(/(z)((a+)?(b+)?(c))*/.exec('zaacbbbcac'),x=>x??null)",
+            "[\"zaacbbbcac\",\"z\",\"ac\",\"a\",null,\"c\"]",
+        ),
+        ("Array.from(/(?:(a)|b)*/.exec('ab'),x=>x??null)", "[\"ab\",null]"),
+        ("Array.from(/(a*)*/.exec('b'),x=>x??null)", "[\"\",null]"),
+        ("[.../(?:a*?)*?b/.exec('aab')]", "[\"aab\"]"),
+        ("[.../(?=(a+))a*b\\1/.exec('baaabac')]", "[\"aba\",\"a\"]"),
+        (
+            "Array.from(/(.*?)a(?!(a+)b\\2c)\\2(.*)/.exec('baaabaac'),x=>x??null)",
+            "[\"baaabaac\",\"ba\",null,\"abaac\"]",
+        ),
+        ("Array.from(/(\\2a)(b)?/.exec('aab'),x=>x??null)", "[\"a\",\"a\",null]"),
+        ("[.../(?<=(\\d+)(\\d+))$/.exec('1053')]", "[\"\",\"1\",\"053\"]"),
+        ("[.../(?<=\\1(\\w))d/i.exec('abaCcD')]", "[\"D\",\"c\"]"),
+        ("/(?<=([abc]+)).\\1/.exec('abcdbcab')", "null"),
+        ("Array.from(/(?<!(^|[ab]))\\w{3}/.exec('abcdefg'),x=>x??null)", "[\"def\",null]"),
+        ("/(?<=a(?=([^a]{2})d)\\w{3})\\w\\1/.exec('abcdbcxx')", "null"),
+        ("/^[^x]$/.test('\\u{1f600}')", "false"),
+        ("/^[^x]$/u.test('\\u{1f600}')", "true"),
+        ("/\\udf06/.exec('\\ud834\\udf06').index", "1"),
+        ("/\\udf06/u.test('\\ud834\\udf06')", "false"),
+        ("/^\\S$/u.test('\\ud83d')", "true"),
+        ("/[\\ud83d]/.exec('a\\u{1f600}').index", "1"),
+        ("/(?<=\\ud83d)\\ude00/.exec('\\u{1f600}').index", "1"),
+        ("/\\u{1f600}{2}/u.test('\\u{1f600}\\u{1f600}')", "true"),
+        (
+            "['\\u{1f600}'.replace(/(?:)/g,'-').length,'\\u{1f600}'.replace(/(?:)/gu,'-').length]",
+            "[5,4]",
+        ),
+        ("'\\u{1f600}x'.replace(/\\ude00/,'').length", "2"),
+        ("'\\u{1f600}'.split(/(?:)/).map(x=>x.charCodeAt(0))", "[55357,56832]"),
+        ("(r=>[r.lastIndex=1,r.test('\\u{1f600}'),r.lastIndex])(/\\ude00/y)", "[1,true,2]"),
+        ("'a\\u{1f600}b'.replace(/b/g,(m,i)=>i)", "\"a😀3\""),
+        (
+            "[/\\u212a/i.test('k'),/\\u212a/iu.test('k'),/[^\\W]/iu.test('\\u017f'),/\\w/i.test('\\u017f')]",
+            "[false,true,true,false]",
+        ),
+        (
+            "[/\\u00df/i.test('\\u1e9e'),/\\u00df/iu.test('\\u1e9e'),/\\u03c3/i.test('\\u03c2'),/[\\u{10400}]/iu.test('\\u{10428}')]",
+            "[false,true,true,true]",
+        ),
+        (
+            "[/\\s/.test('\\ufeff'),/\\s/.test('\\u0085'),/./.test('\\u2028'),/./s.test('\\u2028'),/^b/m.test('a\\rb')]",
+            "[true,false,false,true,true]",
+        ),
+        (
+            "[/\\1(a)/.exec('aa')[0],/\\2(a)/.exec('\\x02a')[0].length,/[\\b]/.test('\\b'),/\\c/.test('\\\\c'),/a{,2}/.test('a{,2}')]",
+            "[\"a\",2,true,true,true]",
+        ),
+        ("'a1b2'.split(/\\d/y)", "[\"a\",\"b\",\"\"]"),
+    ] {
+        assert_js(string.from(source), string.from(expected))
+    }
+    for source in [
+        "new RegExp('('.repeat(3000) + ')'.repeat(3000))",
+        "new RegExp(Array.from({ length: 2000 }, (_, i) => '[\\\\p{L}' + i + ']').join(''), 'iu')",
+        "new RegExp('[b-a]')",
+        "new RegExp('\\\\p{Nope}', 'u')",
+    ] {
+        assert_js_fails(string.from(source), string.from("SyntaxError"))
+    }
+    // An exponential search spends the cell's own steps, and its trail or the
+    // patterns it keeps the cell's own memory.
+    for (
+        source,
+        steps,
+    ) in [
+        ("return /^(?=(a+)+b)/.test('a'.repeat(40));", true),
+        ("return /(?=(?:a|b)*)c/.test('a'.repeat(200000));", false),
+        (
+            "const a=[];for(let i=0;i<20000;i++){const r=new RegExp('^[a-z]+'+i);r.test('abc');a.push(r)}",
+            false,
+        ),
+    ] {
+        let mut cell = start_cell(string.from(source), list.new(), cell_limits())
+        let stopped = check_slices(mut cell, 300000)
+        let Some(error) = view stopped.error else {
+            fail("a hostile pattern finished")
         }
+        let own_limit = if steps {
+            error.limit == Some(Steps)
+        } else {
+            error.limit == Some(ChargedBytes)
+        }
+        if !own_limit {
+            fail("a hostile pattern did not stop at the cell's own limit")
+        }
+    }
+    // Every op that can walk the subject stops and resumes: a loop over one character, a back
+    // reference, leaving either kind of assertion, and undoing a failed branch.
+    let mut sliced = start_cell(
+        string.from(
+            "const a='a'.repeat(300),r=(p,t)=>{const m=p.exec(t);return m&&[m.index,m[0].length,m[1]?.length??null]};return [r(/(a*)x\\1$/,a+'x'+a),r(/(?=((?:a|b)*))a/,a),r(/(?!(?:a|b)*$)a|c/,a+'c'),r(/(?<=^(a*))$/,a),(a+'b').replace(/(?=)b/g,'').length];",
+        ),
+        list.new(),
+        cell_limits(),
+    )
+    if check_slices(mut sliced, 1024).value_json
+        != Some(clone(b"[[0,601,300],[0,1,300],[0,1,null],[300,0,300],300]")) {
+        fail("a sliced backtracking search lost its place")
     }
     Ok(())
 }

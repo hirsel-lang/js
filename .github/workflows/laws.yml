@@ -36,12 +36,13 @@ jobs:
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
-        hirsel.ai/js@1/laws/law_regex_diff
+        hirsel.ai/js@1/laws/law_regexp_semantics
         hirsel.ai/js@1/laws/law_strings_utf16_templates
         hirsel.ai/js@1/laws/law_test262_padding_abrupt_resume_and_promise_brand
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
-      floors: '{".":16}'
+        hirsel.ai/js@1/laws/law_weakmap
+      floors: '{".":18}'
       corpus: |-
         .
       corpus-required: |-
@@ -57,12 +58,13 @@ jobs:
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
-        hirsel.ai/js@1/laws/law_regex_diff
+        hirsel.ai/js@1/laws/law_regexp_semantics
         hirsel.ai/js@1/laws/law_strings_utf16_templates
         hirsel.ai/js@1/laws/law_test262_padding_abrupt_resume_and_promise_brand
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
-      corpus-floors: '{".":16}'
+        hirsel.ai/js@1/laws/law_weakmap
+      corpus-floors: '{".":18}'
       package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04

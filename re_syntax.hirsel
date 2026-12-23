@@ -231,117 +231,20 @@ fn identity_escape(c: u8, inside: bool) -> bool {
     }
 }
 
-fn escaped_char(
-    raw: Bytes,
-    mut at: u64,
-    c: u8,
-    inside: bool,
-    unicode: bool,
-) -> Result[Option[u32], String] {
-    if class_escape(c) {
-        return Ok(None)
-    }
-    if unicode && (c == b'p' || c == b'P') {
-        if !property_escape(raw, mut at) {
-            return Error(string.from("invalid Unicode property escape"))
-        }
-        return Ok(None)
-    }
-    if c == b'u' || c == b'x' {
-        let mut next = at
-        if let Some(cp) = regex_hex(
-            raw,
-            mut next,
-            if c == b'u' {
-                4
-            } else {
-                2
-            },
-            unicode,
-        ) {
-            at = next
-            return Ok(Some(cp))
-        }
-    }
-    if c == b'c' && at < list.len(raw) && int.is_ascii_alpha(raw[at]) {
-        let cp: u32 = int.widen(raw[at] % 32u8)
-        at += 1
-        return Ok(Some(cp))
-    }
-    let cp: u32 = match c {
-        b't' => 9,
-        b'b' => 8,
-        b'n' => 10,
-        b'v' => 11,
-        b'f' => 12,
-        b'r' => 13,
-        b'0' if at == list.len(raw) || !int.is_ascii_digit(raw[at]) => 0,
-        _ => {
-            if unicode && !identity_escape(c, inside) {
-                return Error(string.from("invalid Unicode regex escape"))
-            }
-            int.widen(c)
-        },
-    }
-    Ok(Some(cp))
-}
-
-fn class_atom(pat: String, mut at: u64, unicode: bool) -> Result[Option[u32], String] {
-    let raw = string.as_bytes(pat)
-    if raw[at] == b'\\' {
-        if at + 1 == list.len(raw) {
-            return Error(string.from("incomplete class escape"))
-        }
-        let c = raw[at + 1]
-        at += 2
-        return escaped_char(raw, mut at, c, true, unicode)
-    }
-    let Some((c, next)) = string.next_scalar(pat, at) else {
-        return Error(string.from("invalid class character"))
-    }
-    at = next
-    Ok(Some(char.to_u32(c)))
-}
-
-fn validate_class(pat: String, mut at: u64, unicode: bool) -> Result[(), String] {
-    let raw = string.as_bytes(pat)
-    let n = list.len(raw)
-    if at < n && raw[at] == b'^' {
-        at += 1
-    }
-    while at < n && raw[at] != b']' {
-        let lo = class_atom(pat, mut at, unicode)?
-        if at + 1 < n && raw[at] == b'-' && raw[at + 1] != b']' {
-            at += 1
-            let hi = class_atom(pat, mut at, unicode)?
-            match (lo, hi) {
-                (Some(a), Some(b)) => if a > b {
-                    return Error(string.from("reversed class range"))
-                },
-                _ => if unicode {
-                    return Error(string.from("class escape in Unicode range"))
-                },
-            }
-        }
-    }
-    if at == n {
-        return Error(string.from("unterminated character class"))
-    }
-    at += 1
-    Ok(())
-}
-
 // The stack records whether a closed group can be quantified. Forward
 // references are resolved once, after all capture declarations are known.
 pkg fn validate(pat: String, flags: String) -> Result[Flags, String] {
-    let (f, _, _) = parse_pattern(pat, flags)?
-    Ok(f)
+    Ok(parse_pattern(pat, flags)?.flags)
 }
 
-fn parse_pattern(
-    pat: String,
-    flags: String,
-) -> Result[(Flags, PatternInfo, Map[u64, (u32, u64)]), String] {
+type Parsed {
+    flags: Flags,
+    info: PatternInfo,
+    links: Map[u64, (u32, u64)],
+    groups: u32
+}
+
+fn parse_pattern(pat: String, flags: String) -> Result[Parsed, String] {
     let f = parse_flags(flags)?
     let raw = string.as_bytes(pat)
     let n = list.len(raw)
@@ -400,20 +303,22 @@ fn parse_pattern(
             }
             atom = repeatable
         } else if c == b'[' {
-            validate_class(pat, mut at, f.unicode)?
+            let mut members: List[Member] = list.new()
+            let _ = read_class(pat, mut at, f.unicode, mut members)?
             atom = true
         } else if c == b'\\' {
             if at == n {
                 return Error(string.from("trailing escape"))
             }
             let esc = raw[at]
-            at += 1
             let boundary = f.unicode && (esc == b'A' || esc == b'z' || esc == b'Z')
             atom = esc != b'b' && esc != b'B' && !boundary
             if !atom {
+                at += 1
                 continue
             }
             if esc == b'k' {
+                at += 1
                 list.push(mut refs, at)
                 if at < n && raw[at] == b'<' {
                     let mut next = at
@@ -422,7 +327,7 @@ fn parse_pattern(
                     }
                 }
             } else if f.unicode && esc >= b'1' && esc <= b'9' {
-                let mut index: u64 = int.widen(esc - b'0')
+                let mut index = 0u64
                 while at < n && int.is_ascii_digit(raw[at]) {
                     if index <= n {
                         index = index * 10 + int.widen(raw[at] - b'0')
@@ -431,7 +336,7 @@ fn parse_pattern(
                 }
                 highest = order.max(highest, index)
             } else {
-                let _ = escaped_char(raw, mut at, esc, false, f.unicode)?
+                let _ = read_escape(pat, mut at, false, f.unicode)?
             }
         } else if c == b'*' || c == b'+' || c == b'?' || c == b'{' {
             if c == b'{' {
@@ -475,5 +380,8 @@ fn parse_pattern(
             map.insert(mut links, pos, (int.narrow(slot), next))
         }
     }
-    Ok((f, take info, take links))
+    if count > 65535 {
+        return Error(string.from("too many capture groups"))
+    }
+    Ok(Parsed(flags: f, info: take info, links: take links, groups: int.narrow(count)))
 }

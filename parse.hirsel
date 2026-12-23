@@ -568,10 +568,11 @@ fn parse_body(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
     }
     let mut first: Option[val.Span] = None
     for (_, span) in p.pattern_only {
-        if match first {
+        let earlier = match first {
             Some(found) => span.start < found.start,
-            None => true
-        } {
+            None => true,
+        }
+        if earlier {
             first = Some(span)
         }
     }

@@ -1555,7 +1555,7 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
                 false,
                 destination,
             )
-            await_call(mut vm, take called, take attempt)?
+            await_call(mut vm, called, take attempt)?
         },
         Construct(callee, take call_args) => {
             let destination = work.destination
@@ -1570,7 +1570,7 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
                 true,
                 destination,
             )
-            await_call(mut vm, take called, take attempt)?
+            await_call(mut vm, called, take attempt)?
         },
         Resume(gid, send, is_throw) => {
             let destination = work.destination
@@ -1594,7 +1594,7 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
                 resumed?
                 return Ok(())
             }
-            await_call(mut vm, take resumed, Resume(gid, send, is_throw))?
+            await_call(mut vm, resumed, Resume(gid, send, is_throw))?
         },
         Answered => release_callback_work(mut vm, work),
         Complete(value) => {

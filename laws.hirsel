@@ -280,15 +280,12 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
     let cls_src = string.from(
         "class Animal { #secret: number = 100; static kind: string = 'mammal'; constructor(public readonly name: string) {} speak(): string { return `${this.name}:${this.#secret}`; } get upper(): string { return this.name.toUpperCase(); } } class Dog extends Animal { constructor(name: string, public breed: string) { super(name); } speak(): string { return super.speak() + '!' + this.breed; } } const d = new Dog('Rex', 'Lab'); return [d.speak(), d.upper, Dog.kind, Animal.kind, d instanceof Dog, d instanceof Animal];",
     )
-    assert_js(
-        take cls_src,
-        string.from("[\"Rex:100!Lab\",\"REX\",\"mammal\",\"mammal\",true,true]"),
-    )
+    assert_js(cls_src, string.from("[\"Rex:100!Lab\",\"REX\",\"mammal\",\"mammal\",true,true]"))
     // TypeScript: interface, type, generics, enum, as, satisfies, non-null assertion
     let ts_src = string.from(
         "interface Item<T> { id: number; value: T; } type Pair = [string, number]; enum Status { Pending, Active = 10, Done } enum Mode { Fast = 'fast', Safe = 'safe' } function identity<T>(x: T): T { return x; } const item: Item<string> = { id: 1, value: 'ok' } satisfies Item<string>; const v = identity<string>(item.value!) as string; return [Status.Pending, Status.Active, Status.Done, Mode.Fast, v];",
     )
-    assert_js(take ts_src, string.from("[0,10,11,\"fast\",\"ok\"]"))
+    assert_js(ts_src, string.from("[0,10,11,\"fast\",\"ok\"]"))
     // `new C<T>()` erases its type arguments (tsc emits `new Map()`).
     assert_js(
         string.from(
@@ -3553,7 +3550,7 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         }
         let mut source: String = clone(snippet)
         string.push(mut source, "; return 0")
-        let mut cell = start_cell(take source, list.new(), cell_limits())
+        let mut cell = start_cell(source, list.new(), cell_limits())
         check_bound_or_steps(mut cell, 1, clone(snippet))
     }
     Ok(())

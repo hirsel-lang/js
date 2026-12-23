@@ -131,7 +131,7 @@ fn charge_strs(mut vm: Vm, before: u64) -> Result[(), u64] {
 
 pkg fn str_from_utf16(mut vm: Vm, take units: List[u16]) -> Result[u64, u64] {
     let before = vm.h.strs.bytes_used
-    let made = str_js.from_utf16(mut vm.h.strs, take units)
+    let made = str_js.from_utf16(mut vm.h.strs, units)
     charge_strs(mut vm, before)?
     Ok(val.box_str(made))
 }
@@ -192,23 +192,23 @@ fn make_tool_error(mut vm: Vm, child: js.ChildError, status: String) -> Result[u
 }
 
 pkg fn Err_type[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
-    Error(make_error_obj(mut vm, string.from("TypeError"), take msg))
+    Error(make_error_obj(mut vm, string.from("TypeError"), msg))
 }
 
 pkg fn Err_range[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
-    Error(make_error_obj(mut vm, string.from("RangeError"), take msg))
+    Error(make_error_obj(mut vm, string.from("RangeError"), msg))
 }
 
 pkg fn Err_ref[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
-    Error(make_error_obj(mut vm, string.from("ReferenceError"), take msg))
+    Error(make_error_obj(mut vm, string.from("ReferenceError"), msg))
 }
 
 pkg fn Err_syntax[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
-    Error(make_error_obj(mut vm, string.from("SyntaxError"), take msg))
+    Error(make_error_obj(mut vm, string.from("SyntaxError"), msg))
 }
 
 pkg fn Err_uri[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
-    Error(make_error_obj(mut vm, string.from("URIError"), take msg))
+    Error(make_error_obj(mut vm, string.from("URIError"), msg))
 }
 
 pkg fn is_callable(v: u64) -> bool {
@@ -1445,7 +1445,7 @@ fn write_resize(mut vm: Vm, take work: ResizeWork, destination: Option[u64]) -> 
     let mut resize = take work
     if resize.unfilled != 0 {
         if let Some(out) = destination {
-            return queue_resize(mut vm, take resize, out)
+            return queue_resize(mut vm, resize, out)
         }
     }
     loop {

@@ -2738,7 +2738,7 @@ fn invoke_builtin(
                 size += string.byte_len(base)
             }
             admit_bulk(mut vm, size / 8)?
-            make_url_obj(mut vm, take u_s, take base_opt)
+            make_url_obj(mut vm, u_s, base_opt)
         }
     }
     if bid == B_URLP_CTOR {
@@ -3026,7 +3026,7 @@ fn invoke_builtin(
             } else {
                 None
             }
-            let made = make_error_obj_opt(mut vm, take kind, take msg)
+            let made = make_error_obj_opt(mut vm, kind, msg)
             if made != val.UNDEFINED {
                 install_cause(mut vm, made, arg_or(args, 1))?
             }

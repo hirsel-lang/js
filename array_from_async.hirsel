@@ -108,7 +108,7 @@ fn fa_suspend(
 ) -> Result[CallbackNext, u64] {
     let id = match heap.alloc_obj(mut vm.h, heap.NO_HANDLE) {
         Ok(x) => x,
-        Error(take e) => return fa_reject_range(mut vm, w, take e),
+        Error(take e) => return fa_reject_range(mut vm, w, e),
     }
     let holder = val.box_obj(val.KIND_OBJ, id)
     vm.h.objs[int.widen(id)].aux_i64 = fa_phase_code(resume_phase) * 4i64 + w.mode
@@ -160,7 +160,7 @@ fn fa_suspend(
     } else {
         let p = match heap.alloc_promise(mut vm.h) {
             Ok(x) => x,
-            Error(take e) => return fa_reject_range(mut vm, w, take e),
+            Error(take e) => return fa_reject_range(mut vm, w, e),
         }
         resolve_promise(mut vm, p, awaited)
         p
@@ -418,7 +418,7 @@ pkg fn from_async_step(
                     w.phase = FAIterStep
                     Ok(Continue)
                 },
-                Error(take e) => fa_reject_range(mut vm, w, take e),
+                Error(take e) => fa_reject_range(mut vm, w, e),
             }
         },
         FALengthReply => {
@@ -459,7 +459,7 @@ pkg fn from_async_step(
                     w.phase = FAArrayRead
                     Ok(Continue)
                 },
-                Error(take e) => fa_reject_range(mut vm, w, take e),
+                Error(take e) => fa_reject_range(mut vm, w, e),
             }
         },
         FAConstructReply => {

@@ -112,7 +112,7 @@ pkg fn start_entries_work(
         } else {
             Some(to_string_native(mut vm, message)?)
         }
-        let made = make_error_obj_opt(mut vm, "AggregateError", take text)
+        let made = make_error_obj_opt(mut vm, "AggregateError", text)
         if made == val.UNDEFINED {
             return Error(made)
         }

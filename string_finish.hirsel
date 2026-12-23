@@ -2,6 +2,8 @@
 pkg type StringFinishWork: send {
     raw: Bytes,
     at: u64,
+    // Where the next byte goes: behind `at` once a pair of surrogate halves was joined.
+    kept: u64,
     ascii: bool,
     units: u32,
     hash: std.check.Xxh3
@@ -13,10 +15,15 @@ fn finish_native_string(take raw: Bytes, mut reserved: u64) -> CallbackNext {
 }
 
 fn string_finish_start(take raw: Bytes) -> StringFinishWork {
-    StringFinishWork(raw: take raw, at: 0, ascii: true, units: 0, hash: std.check.start())
+    StringFinishWork(raw: take raw, at: 0, kept: 0, ascii: true, units: 0, hash: std.check.start())
 }
 
 fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[CallbackNext, u64] {
+    if work.at == list.len(work.raw) && work.kept < work.at {
+        vm.h.heap_bytes -= work.at - work.kept
+        work.at = work.kept
+        list.truncate(mut work.raw, work.kept)
+    }
     let size = list.len(work.raw)
     if size <= 48 {
         let raw = str_js.join_halves(work.raw)
@@ -46,23 +53,16 @@ fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[Callback
     while end < size && end < first + 63 && (work.raw[end] & 0xc0u8) == 0x80u8 {
         end += 1
     }
-    if str_js.split_pair(work.raw, first, end) {
-        admit_bulk(mut vm, size)?
-        let raw = str_js.join_halves(work.raw)
-        vm.h.heap_bytes -= size - list.len(raw)
-        work = StringFinishWork(
-            raw: take raw,
-            at: 0,
-            ascii: true,
-            units: 0,
-            hash: std.check.start(),
-        )
-        return Ok(Continue)
+    let kept = work.kept
+    if kept < first || str_js.split_pair(work.raw, first, end) {
+        work.at = str_js.join_within(mut work.raw, first, end, mut work.kept)
+    } else {
+        work.at = end
+        work.kept = end
     }
-    let (ascii, units) = str_js.measure_wtf8(list.slice(work.raw, first, end))
+    let (ascii, units) = str_js.measure_wtf8(list.slice(work.raw, kept, work.kept))
     work.ascii = work.ascii && ascii
     work.units += units
-    std.check.add(mut work.hash, work.raw, first, end)
-    work.at = end
+    std.check.add(mut work.hash, work.raw, kept, work.kept)
     Ok(Continue)
 }

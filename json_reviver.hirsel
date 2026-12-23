@@ -12,6 +12,7 @@ pkg type ReviveWork: send {
     convert: Option[CoerceWork],
     input: u64,
     parsed: bool,
+    parse: Option[Box[JsonParse]],
     stack: List[ReviveFrame],
     reading: Option[(u64, u64)],
     reserved: u64
@@ -58,6 +59,7 @@ pkg fn start_revive_work(args: List[u64]) -> ReviveWork {
         convert: Some(coerce_start(arg_or(args, 0), true)),
         input: val.UNDEFINED,
         parsed: false,
+        parse: Some(box.new(json_parse_start(false))),
         stack: list.new(),
         reading: None,
         reserved: 0,
@@ -65,20 +67,16 @@ pkg fn start_revive_work(args: List[u64]) -> ReviveWork {
 }
 
 fn parse_step(mut vm: Vm, mut work: ReviveWork) -> Result[CallbackNext, u64] {
-    let size = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(work.input)))
-    if !admit_native_leaf(mut vm, size)? {
-        return Ok(Continue)
+    let value = match work.parse {
+        Some(mut parse) => {
+            if !json_parse_run(mut vm, val.unbox_str(work.input), mut parse)? {
+                return Ok(Continue)
+            }
+            parse.result
+        },
+        None => fail("missing JSON parse"),
     }
-    if let Error(_) = heap.charge(mut vm.h, 2 * size) {
-        return Error(val.UNDEFINED)
-    }
-    let text = str_js.to_utf8_string(vm.h.strs, val.unbox_str(work.input))
-    let parsed = json_parse_bytes(mut vm, string.into_bytes(take text), false)
-    vm.h.heap_bytes -= 2 * size
-    let value = match take parsed {
-        Ok(value) => value,
-        Error(take e) => return Err_syntax(mut vm, take e),
-    }
+    work.parse = None
     if !is_callable(work.callback) {
         return Ok(Complete(value))
     }

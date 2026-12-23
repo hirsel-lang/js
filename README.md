@@ -46,14 +46,23 @@ stringification publish their output without an unmetered whole-string scan.
 Upper and lower casing of text over 64 bytes debits 16 steps for each 64 bytes and
 can stop between them.
 
+Work over a long value goes in small pieces and can stop after any of them, so
+its length never has to fit one poll. `JSON.parse` debits one step for each value,
+key, and 64 bytes of a string or number. Comparing two strings in the default
+sort, copying a byte array or a URL parameter pair in `structuredClone`, building
+a `Uint8Array` from a length or another byte array, and `String.raw` debit one step
+for each 64 bytes. So do trimming, padding, splitting on a string, and URI encoding
+and decoding once the text is over 64 bytes.
+
 Some native operations run atomically. The work debit includes the step
 that admits the operation (with a minimum of one step):
 
 | Operation | Work debit |
 | --- | --- |
-| Guest `JSON.parse`, after input coercion | Input bytes |
-| Default sort's UTF-16 string comparison | Combined byte lengths |
-| Structured clone copy of a byte array or URL parameter pair | Bytes copied + 1 |
+| A call, `apply` or spread, `Math.max` and `String.fromCharCode` | Arguments |
+| Object spread and rest, and the keys of `for`-`in` | Properties |
+| A `Map`, `Set` or `Uint8Array` made from an array | Elements |
+| `parseInt` and `parseFloat` | Input bytes |
 
 A regular expression runs on text of any length: every part of the work can stop
 and go on in the next poll. A search by `hirsel.ai/regex` debits one step for each
@@ -77,8 +86,8 @@ exponential time therefore ends at the cell's own `Steps` limit.
 
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
-`Steps` limit. The metering law checks fresh-poll admission for JSON,
-callback resumption, and sort snapshot exhaustion.
+`Steps` limit. The laws compare each long operation at several poll sizes, and
+check callback resumption and sort snapshot exhaustion.
 
 Every call into guest code, including generator resumption, Promise
 executors and reactions, `groupBy` key functions, entry and spread getters,

@@ -35,6 +35,7 @@ jobs:
         hirsel.ai/js@1/laws/law_collections_json_regex_web_apis
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
+        hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
@@ -45,7 +46,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      floors: '{".":19}'
+      floors: '{".":20}'
       corpus: |-
         .
       corpus-required: |-
@@ -58,6 +59,7 @@ jobs:
         hirsel.ai/js@1/laws/law_collections_json_regex_web_apis
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
+        hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
@@ -68,7 +70,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      corpus-floors: '{".":19}'
+      corpus-floors: '{".":20}'
       package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04

@@ -399,7 +399,7 @@ pkg const SLICE_OVERRUN: u64 = 64
 
 /// Fixed work of one native call beyond its instruction: builtin dispatch, argument checks and
 /// receiver handling, measured with its method lookup (README).
-pkg const NATIVE_CALL_STEPS: u64 = 12
+const NATIVE_CALL_STEPS: u64 = 12
 
 fn slice_ended(vm: Vm) -> bool {
     vm.slice_deferred || vm.slice_base - vm.fuel >= vm.slice_quantum
@@ -3843,6 +3843,8 @@ fn dispatch_call(
                 (bid, target),
             ) if uses_callback_work(bid, target, args)
                 || ((bid == B_STR_TO_LOWER || bid == B_STR_TO_UPPER) && is_long_text(vm, target))
+                || uses_text_work(vm, bid, target, args)
+                || uses_byte_work(vm, bid, args)
                 || (
                     bid == B_ARR_OF
                         && (val.is_kind(target, val.KIND_BOUND) || custom_array_factory(vm, target))

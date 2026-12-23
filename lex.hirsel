@@ -402,7 +402,7 @@ fn line_break(src: Bytes, i: u64) -> bool {
         )
 }
 
-fn space_width(src: Bytes, i: u64) -> u64 {
+pkg fn space_width(src: Bytes, i: u64) -> u64 {
     let b = src[i]
     if b == b' ' || (b >= 9u8 && b <= 13u8) {
         return 1
@@ -448,16 +448,26 @@ pkg fn trim_bounds(src: Bytes, left: bool, right: bool) -> (u64, u64) {
         start += width
     }
     while right && end > start {
-        let mut i = end - 1
-        while i > start && (src[i] & 0xc0u8) == 0x80u8 {
-            i -= 1
-        }
-        if space_width(src, i) != end - i {
+        let before = space_before(src, start, end)
+        if before == end {
             break
         }
-        end = i
+        end = before
     }
     (start, end)
+}
+
+/// Where the space character that ends at `end` starts, or `end` when there is none.
+pkg fn space_before(src: Bytes, start: u64, end: u64) -> u64 {
+    let mut i = end - 1
+    while i > start && (src[i] & 0xc0u8) == 0x80u8 {
+        i -= 1
+    }
+    if space_width(src, i) == end - i {
+        i
+    } else {
+        end
+    }
 }
 
 fn skip_ws_comments(mut lx: Lexer) -> Result[(), val.Diagnostic] {

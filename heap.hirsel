@@ -968,12 +968,6 @@ pkg fn alloc_bytes(mut h: JsHeap, take data: Bytes) -> Result[u32, String] {
     Ok(push_bytes(mut h, take data))
 }
 
-pkg fn copy_bytes(mut h: JsHeap, source: u64) -> Result[u32, String] {
-    charge(mut h, TYPED_BYTES + list.len(h.bytes_list[source].data))?
-    let copied: Bytes = clone(h.bytes_list[source].data)
-    Ok(push_bytes(mut h, take copied))
-}
-
 pkg fn alloc_gen(
     mut h: JsHeap,
     is_async: bool,

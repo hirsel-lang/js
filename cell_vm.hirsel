@@ -423,7 +423,7 @@ pkg fn deliver(
                         if !valid {
                             return Error(InvalidReply)
                         }
-                        match json_parse_bytes(mut vm, take data, true) {
+                        match json_parse_bytes(mut vm, data) {
                             Ok(v) => resolve_promise(mut vm, pid, v),
                             Error(_) => {
                                 if !engine_stopped(vm) {

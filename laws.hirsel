@@ -731,6 +731,102 @@ fn law_regexp_across_polls() -> Result[(), ()] {
     Ok(())
 }
 
+// Work on values longer than a poll: the same answer whatever the quantum, and no poll past its
+// bound. `h` and `l` are the halves of the pair `e`.
+@test
+fn law_long_values_across_polls() -> Result[(), ()] {
+    let setup =
+        "const n=2100,a='a'.repeat(n),h='\\ud83d',l='\\ude00',e=h+l,J=JSON.parse;const t=f=>{try{return f()}catch(x){return x.name}};"
+    for (
+        source,
+        expected,
+    ) in [
+        (
+            "[J(' '.repeat(n)+'42'),J('\"'+a+'\"').length,J('['+'1,'.repeat(n)+'2]').length]",
+            "[42,2100,2101]",
+        ),
+        (
+            "(o=>[Object.keys(o).length,o.k9,o.k299])(J('{'+Array.from({length:300},(_,i)=>'\"k'+i+'\":'+i).join()+'}'))",
+            "[300,9,299]",
+        ),
+        // Both halves of a pair can be escaped, or one of them, on any side of a chunk's end.
+        (
+            "[J('\"'+(h+'\\\\ude00').repeat(300)+'\"')===e.repeat(300),J('\"'+'b'.repeat(61)+'\\\\ud83d\\\\ude00'+a+'\"').length,J('\"\\\\ud83d'+a+'\"').charCodeAt(0)]",
+            "[true,2163,55357]",
+        ),
+        // 2^53 + 1 lies halfway between two doubles, so one digit far behind it decides.
+        (
+            "['9007199254740993'+'0'.repeat(n),'9007199254740993'+'0'.repeat(n-1)+'1','0.'+'0'.repeat(n)+'5'].map((x,i)=>J(x+'e'+(i<2?-n:n))+'')",
+            "[\"9007199254740992\",\"9007199254740994\",\"0.5\"]",
+        ),
+        ("[J('1e'+'9'.repeat(n))===Infinity,Object.is(J('-0.'+'0'.repeat(n)),-0)]", "[true,true]"),
+        (
+            "['0'+'1'.repeat(n),'1'.repeat(n)+'.','1'.repeat(n)+'e+','\"'+a,'['+'1,'.repeat(n)+']',a,' '.repeat(n)].map(x=>t(()=>J(x))).join()",
+            "\"SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError\"",
+        ),
+        // A container can stand inside 95 others.
+        ("[96,97].map(d=>t(()=>J('['.repeat(d)+']'.repeat(d)).length))", "[1,\"SyntaxError\"]"),
+        // The text of a failed parse is given back: 2,000 of them would fill the cell's memory.
+        ("(()=>{for(let i=0;i<2000;i++)t(()=>J('[{\"k\":\"'+a));return 1})()", "1"),
+        ("J('['+'1,'.repeat(n)+'2]',(k,v)=>typeof v=='number'?v+1:v)[2100]", "3"),
+        (
+            "[[a+h,l+a].join('')===a+e+a,JSON.parse(JSON.stringify([(l+h).repeat(n)]))[0]===l+e.repeat(n-1)+h,(l+h).repeat(n).length]",
+            "[true,true,4200]",
+        ),
+        // By UTF-16 units a pair sorts before U+E000, and its half alone before the pair.
+        (
+            "[a+'\\ue000',a+e,a+h,a+h+'\\ue000',a,a+'b'].sort().map(x=>[...x.slice(n)].map(c=>c.codePointAt(0)))",
+            "[[],[98],[55357],[128512],[55357,57344],[57344]]",
+        ),
+        (
+            "(u=>{u[0]=u[4999]=7;const w=new Uint8Array(u),c=structuredClone({u,w:u});w[0]=5;return[u[0],w[4999],c.u[4999],c.u===c.w,c.u===u]})(new Uint8Array(5000))",
+            "[7,7,7,true,false]",
+        ),
+        ("[String.raw`x${a}y${a}`.length,String.raw({raw:[a+h,l+a]},'')===a+e+a]", "[4202,true]"),
+        (
+            "(s=>[(s+a+s).trim()===a,(s+a+s).trimStart().length,(s+a+s).trimEnd().length,s.trim().length])(' \\u3000'.repeat(n))",
+            "[true,6300,6300,0]",
+        ),
+        (
+            "[h.padEnd(n,l+h)===e.repeat(1050),l.padStart(n,e)===e.repeat(1049)+h+l,'b'.padStart(n,a+'c')===a.slice(1)+'b']",
+            "[true,true,true]",
+        ),
+        (
+            "[(a+','+a).split(',').map(x=>x.length),a.split('').length,a.split('aa').length,(a+'ab').split('aab').map(x=>x.length),(a+e).split('').slice(-2).map(x=>x.charCodeAt(0)),a.split(a+'a').length]",
+            "[[2100,2100],2100,1051,[2099,0],[55357,56832],1]",
+        ),
+        (
+            "[encodeURIComponent((e+'/').repeat(n))==='%F0%9F%98%80%2F'.repeat(n),decodeURI('%F0%9F%98%80%2F'.repeat(n))===(e+'%2F').repeat(n),t(()=>encodeURI(a+h)),t(()=>decodeURIComponent(a+'%F0%9F'))]",
+            "[true,true,\"URIError\",\"URIError\"]",
+        ),
+    ] {
+        for quantum in [1u32, 7u32, 32u32, 2048u32, 4294967295u32] {
+            let mut cell = start_cell("\(setup)return \(source);", list.new(), cell_limits())
+            let outcome = check_slices(mut cell, quantum)
+            if outcome.value_json != Some(clone(string.as_bytes(expected))) {
+                fail("\(source) differs at quantum \(quantum)")
+            }
+        }
+    }
+    let mut limits = cell_limits()
+    limits.charged_bytes = 2097152
+    for quantum in [1u32, 2048u32, 4294967295u32] {
+        let mut cell = start_cell(
+            "const s='['+'1,'.repeat(200000)+'2]';return JSON.parse(s).length",
+            list.new(),
+            limits,
+        )
+        let stopped = check_slices(mut cell, quantum)
+        let Some(error) = view stopped.error else {
+            fail("a parsed array went past the memory limit")
+        }
+        if error.limit != Some(ChargedBytes) {
+            fail("a parsed array past the memory limit reported another limit")
+        }
+    }
+    Ok(())
+}
+
 @test
 fn law_tool_delivery_and_replay() -> Result[(), ()] {
     let mut bindings: List[String] = list.new()
@@ -1124,28 +1220,6 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     // Flattening two 64-element arrays produces 128 ones with 127 commas.
     if check_slices(mut bulk, 32).value_json != Some(clone(b"[1023,7,2,1021,255]")) {
         fail("bulk array work did not resume with its complete value")
-    }
-    // A 32-byte input fills a fresh poll. A poll may end inside one native call's fixed charge, so
-    // the slack is that charge less its first step.
-    let mut atomic = start_cell(
-        string.from("return JSON.parse(' '.repeat(30) + '42');"),
-        list.new(),
-        cell_limits(),
-    )
-    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(clone(b"42")) {
-        fail("atomic JSON leaf did not wait for a fresh poll")
-    }
-    let mut oversized = start_cell(
-        string.from("return JSON.parse(' '.repeat(31) + '42')"),
-        list.new(),
-        cell_limits(),
-    )
-    let stopped_parse = check_slices(mut oversized, 32)
-    let Some(parse_error) = view stopped_parse.error else {
-        fail("oversized atomic JSON parse did not stop")
-    }
-    if parse_error.limit != Some(Steps) {
-        fail("oversized atomic JSON parse did not report a typed work limit")
     }
     // With the same compiled program, turning on sort needs another 2,048 words for
     // the input snapshot alone. The 4 KiB allowance covers base VM bookkeeping,

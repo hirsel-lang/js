@@ -17,6 +17,7 @@ pkg type SortWork: send {
     convert: Option[CoerceWork],
     left_text: Option[u32],
     right_text: Option[u32],
+    compared: u64,
     reserved: u64
 }
 
@@ -58,6 +59,7 @@ fn sort_width(mut vm: Vm, bid: u32, recv: u64, callback: u64, size: u64) -> Resu
         convert: None,
         left_text: None,
         right_text: None,
+        compared: 0,
         reserved: reserved,
     ))
 }
@@ -140,17 +142,20 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
     }
     if let Some(right) = work.right_text {
         let left = option.unwrap(work.left_text)
-        let width = list.len(str_js.raw_bytes(vm.h.strs, left))
-            + list.len(str_js.raw_bytes(vm.h.strs, right))
-        if !admit_native_leaf(mut vm, width)? {
-            return Ok(Continue)
+        let mut room = steps_left(vm)
+        let first = loop {
+            if let Some(
+                order,
+            ) = str_js.cmp_run(vm.h.strs, left, right, mut work.compared, TEXT_STEP) {
+                break order <= 0
+            }
+            if room == 0 {
+                return Ok(Continue)
+            }
+            room -= 1
+            take_work(mut vm, 1)?
         }
-        let scratch = 2 * width
-        if let Error(_) = heap.charge(mut vm.h, scratch) {
-            return Error(val.UNDEFINED)
-        }
-        let first = str_js.cmp(vm.h.strs, left, right) <= 0
-        vm.h.heap_bytes -= scratch
+        work.compared = 0
         work.left_text = None
         work.right_text = None
         sort_emit(mut work, first)

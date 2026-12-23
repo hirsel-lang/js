@@ -80,6 +80,8 @@ pkg type CallbackOp: send =
     | Flat(FlatWork)
     | Repeat(RepeatWork)
     | Case(CaseWork)
+    | Text(TextWork)
+    | ByteBlock(ByteWork)
     | StringRaw(StringRawWork)
     | StringFinish(StringFinishWork)
     | Clone(CloneWork)
@@ -842,6 +844,12 @@ fn prepare_callback_op(
     if bid == B_STR_TO_LOWER || bid == B_STR_TO_UPPER {
         return Ok(Case(start_case_work(vm, bid, recv)))
     }
+    if uses_text_work(vm, bid, recv, args) {
+        return Ok(Text(start_text_work(mut vm, bid, recv, args)?))
+    }
+    if uses_byte_work(vm, bid, args) {
+        return Ok(ByteBlock(start_byte_work(mut vm, bid, args)?))
+    }
     if bid == B_STR_RAW {
         return Ok(StringRaw(start_string_raw(mut vm, args)?))
     }
@@ -960,6 +968,8 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Flat(mut work) => flat_step(mut vm, mut work, reply),
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
         Case(mut work) => case_step(mut vm, mut work),
+        Text(mut work) => text_step(mut vm, mut work),
+        ByteBlock(mut work) => byte_step(mut vm, mut work),
         StringRaw(mut work) => string_raw_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
@@ -990,7 +1000,13 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Collection(_) => 0,
         Replace(w) => w.reserved + w.match_reservation + piece_reservation(w.piece),
         JsonWrite(w) => w.reserved,
-        Revive(w) => w.reserved,
+        Revive(w) => w.reserved
+            + (
+                match w.parse {
+                    Some(parse) => json_parse_reservation(parse),
+                    None => 0,
+                }
+            ),
         From(w) => w.reserved,
         BulkArray(w) => w.reserved,
         Object(w) => w.reserved,
@@ -1014,6 +1030,8 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Flat(w) => w.reserved,
         Repeat(w) => w.reserved,
         Case(w) => w.reserved,
+        Text(w) => text_reservation(w),
+        ByteBlock(w) => w.size,
         StringRaw(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
@@ -1292,7 +1310,14 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
         },
+        Text(w) => {
+            heap.root(mut roots, w.source)
+            heap.root(mut roots, w.other)
+            heap.root_list(mut roots, w.items)
+        },
+        ByteBlock(w) => heap.root(mut roots, option.unwrap_or(w.source, val.UNDEFINED)),
         StringRaw(w) => {
+            heap.root(mut roots, w.piece)
             heap.root(mut roots, w.template)
             heap.root(mut roots, w.raw)
             for s in w.subs {

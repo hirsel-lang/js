@@ -880,20 +880,21 @@ pkg fn pattern_of(h: JsHeap, id: u64) -> u64 {
     int.widen(h.regexes[id].pattern)
 }
 
-/// Searches with the linear engine and the scratch space of the pattern.
-pkg fn regex_exec(
+/// Goes on with a search of the string `sid` by a pattern.
+pkg fn resume_search(
     mut h: JsHeap,
     pattern: u64,
-    text: String,
-    start: u64,
-    sticky: bool,
-) -> Option[re_js.ExecResult] {
+    sid: u32,
+    mut search: re_js.Search,
+    budget: u64,
+    mut spent: u64,
+) -> re_js.Progress {
     match h.patterns[pattern] {
         JsPattern(
             uses: _,
             compiled: c,
             scratch: mut s,
-        ) => re_js.exec(c, mut s, text, start, sticky),
+        ) => re_js.resume(c, mut s, str_js.raw_bytes(h.strs, sid), mut search, budget, mut spent),
     }
 }
 

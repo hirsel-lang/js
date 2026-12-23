@@ -988,7 +988,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Array(w) => w.reserved,
         Sort(w) => w.reserved,
         Collection(_) => 0,
-        Replace(w) => w.reserved + w.match_reservation,
+        Replace(w) => w.reserved + w.match_reservation + piece_reservation(w.piece),
         JsonWrite(w) => w.reserved,
         Revive(w) => w.reserved,
         From(w) => w.reserved,
@@ -1006,7 +1006,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Bind(w) => list.len(w.args) * bytes[u64],
         Resize(w) => w.unfilled,
         ArrayEdit(w) => w.reserved,
-        Regex(w) => w.reserved + w.match_reservation,
+        Regex(w) => w.reserved + w.match_reservation + piece_reservation(w.piece),
         Args(w) => w.reserved,
         Keyed(_) => 0,
         OpCoercion(_) => 0,
@@ -1101,6 +1101,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.convert.value)
             heap.root(mut roots, w.convert.method)
             heap.root_list(mut roots, w.capture_args)
+            heap.root(mut roots, w.named.object)
         },
         JsonWrite(w) => {
             heap.root(mut roots, w.value)
@@ -1200,6 +1201,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, w.convert.method)
             heap.root_list(mut roots, w.captures)
             heap.root_list(mut roots, w.out)
+            heap.root(mut roots, w.named.object)
         },
         Args(w) => args_roots(w, mut roots),
         Keyed(w) => keyed_roots(w, mut roots),

@@ -201,6 +201,10 @@ pkg fn utf16_len(a: StrArena, id: u32) -> u32 {
     a.entries[int.widen(id)].utf16_len
 }
 
+pkg fn is_ascii(a: StrArena, id: u32) -> bool {
+    a.entries[int.widen(id)].ascii
+}
+
 pkg fn raw_bytes(a: StrArena, id: u32) -> View[Bytes] in a {
     view a.entries[int.widen(id)].raw
 }

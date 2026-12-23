@@ -134,8 +134,7 @@ type Frame: send =
     | Give(u32, u64, u64) // op after the loop, position, lowest position
     | Undo(u32, u64)
 
-/// A suspended backtracking search.
-pkg opaque type Search: send {
+type Backtrack: send {
     sticky: bool,
     regs: List[u64],
     trail: List[Frame],
@@ -150,6 +149,22 @@ pkg opaque type Search: send {
     count: u64,
     low: u64,
     at: u64
+}
+
+type LinearSearch: send {
+    sticky: bool,
+    start: u64,
+    walk: regex.CaptureSearch,
+    groups: regex.Groups
+}
+
+/// A suspended search.
+pkg type Search: send = Linear(LinearSearch) | Stepped(Backtrack)
+
+/// How much of a subject has been read to choose the engine that searches it.
+pkg type Subject: send {
+    at: u64,
+    linear: Option[bool]
 }
 
 pkg type Progress: send = Matched(ExecResult) | Missed | Paused | Cramped
@@ -400,12 +415,31 @@ fn emit_loop(mut p: Program, t: Tree, data: Loop, back: bool) {
     p.loops[index].exit = next_op(p)
 }
 
-/// What `raw` holds of the traits a pattern can ask to avoid.
-fn subject_traits(raw: Bytes) -> u8 {
+/// Reads up to `room` bytes of `raw` for the traits `c` has to avoid and adds them to `count`.
+/// Once `subject.linear` is set, it says whether the linear engine gives JavaScript's answer for
+/// every search of `raw`.
+pkg fn read_subject(
+    c: Compiled,
+    raw: Bytes,
+    ascii: bool,
+    mut subject: Subject,
+    room: u64,
+    mut count: u64,
+) {
+    let avoid = if ascii {
+        c.avoid & BREAKS
+    } else {
+        c.avoid
+    }
+    if option.is_none(c.linear) || avoid == 0 {
+        subject.linear = Some(option.is_some(c.linear))
+        return
+    }
+    let first = subject.at
+    let end = order.min(list.len(raw), first + room)
+    let mut i = first
     let mut traits = 0u8
-    let n = list.len(raw)
-    let mut i = 0u64
-    while i < n {
+    while i < end && (traits & avoid) == 0 {
         let b = raw[i]
         if b >= 128 {
             traits |= WIDE
@@ -421,72 +455,46 @@ fn subject_traits(raw: Bytes) -> u8 {
         }
         i += 1
     }
-    traits
-}
-
-/// Whether the linear engine gives JavaScript's answer for every search of `raw`.
-pkg fn linear_fits(c: Compiled, raw: Bytes) -> bool {
-    match c.linear {
-        Some(_) => (subject_traits(raw) & c.avoid) == 0,
-        None => false,
-    }
-}
-
-/// Searches with the linear engine, for a subject `linear_fits` accepted.
-pkg fn exec(
-    c: Compiled,
-    mut scratch: Option[regex.Cache],
-    text: String,
-    start: u64,
-    sticky: bool,
-) -> Option[ExecResult] {
-    let mut at = start
-    if str_js.inside_pair(string.as_bytes(text), at) {
-        // Such a pattern matches no lone half, so nothing starts here.
-        if sticky {
-            return None
-        }
-        at += 2
-    }
-    let Some(re) = view c.linear else {
-        fail("missing linear engine")
-    }
-    match scratch {
-        Some(mut cache) => {
-            let mut found = regex.groups(re)
-            if !regex.captures(re, mut cache, text, at, mut found) {
-                return None
-            }
-            let full = regex.group(found, 0)?
-            if sticky && full.start != at {
-                return None
-            }
-            let size = regex.group_len(re)
-            let mut groups: List[Option[MatchSpan]] = list.with_capacity(size)
-            for i in 1 .. size {
-                list.push(
-                    mut groups,
-                    match regex.group(found, i) {
-                        Some(m) => Some(MatchSpan(start: m.start, end: m.end)),
-                        None => None,
-                    },
-                )
-            }
-            Some(ExecResult(full: MatchSpan(start: full.start, end: full.end), groups: take groups))
-        },
-        None => fail("missing linear engine"),
+    count += i - first
+    subject.at = i
+    if (traits & avoid) != 0 {
+        subject.linear = Some(false)
+    } else if i == list.len(raw) {
+        subject.linear = Some(true)
     }
 }
 
 /// Bytes `start_search` allocates.
-pkg fn search_size(c: Compiled) -> u64 {
-    int.widen(c.prog.regs) * bytes[u64]
+pkg fn search_size(c: Compiled, linear: bool) -> u64 {
+    if linear {
+        0
+    } else {
+        int.widen(c.prog.regs) * bytes[u64]
+    }
 }
 
-pkg fn start_search(c: Compiled, at: u64, sticky: bool) -> Search {
+/// `linear` is what `read_subject` found for `raw`.
+pkg fn start_search(c: Compiled, raw: Bytes, at: u64, sticky: bool, linear: bool) -> Search {
+    if linear {
+        let Some(re) = view c.linear else {
+            fail("missing linear engine")
+        }
+        // Such a pattern matches no lone half, so nothing starts inside a pair.
+        let start = if str_js.inside_pair(raw, at) {
+            at + 2
+        } else {
+            at
+        }
+        return Linear(LinearSearch(
+            sticky: sticky,
+            start: at,
+            walk: regex.capture_search(start),
+            groups: regex.groups(re),
+        ))
+    }
     let mut regs: List[u64] = list.with_capacity(int.widen(c.prog.regs))
     list.fill(mut regs, int.widen(c.prog.regs), UNSET)
-    Search(
+    Stepped(Backtrack(
         sticky: sticky,
         regs: take regs,
         trail: list.new(),
@@ -500,16 +508,21 @@ pkg fn start_search(c: Compiled, at: u64, sticky: bool) -> Search {
         count: 0,
         low: 0,
         at: 0,
-    )
+    ))
 }
 
 /// Frames to add when a search is `Cramped`. The caller pays for them first.
 pkg fn wanted_room(c: Compiled, s: Search) -> u64 {
-    order.max(s.room, widest_step(c.prog) + 60)
+    match s {
+        Stepped(b) => order.max(b.room, widest_step(c.prog) + 60),
+        Linear(_) => 0,
+    }
 }
 
 pkg fn add_room(mut s: Search, frames: u64) {
-    s.room += frames
+    if let Stepped(mut b) = s {
+        b.room += frames
+    }
 }
 
 /// The most frames one op pushes.
@@ -651,7 +664,7 @@ fn at_word_edge(raw: Bytes, at: u64, wide: bool) -> bool {
 fn match_again(
     c: Compiled,
     raw: Bytes,
-    mut s: Search,
+    mut s: Backtrack,
     group: u32,
     back: bool,
     budget: u64,
@@ -709,7 +722,7 @@ fn match_again(
     Some(true)
 }
 
-fn set_reg(mut s: Search, reg: u32, value: u64) {
+fn set_reg(mut s: Backtrack, reg: u32, value: u64) {
     let i: u64 = int.widen(reg)
     if s.regs[i] != value {
         list.push(mut s.trail, Undo(reg, s.regs[i]))
@@ -717,14 +730,14 @@ fn set_reg(mut s: Search, reg: u32, value: u64) {
     }
 }
 
-fn go_on(mut s: Search, pc: u32, pos: u64) {
+fn go_on(mut s: Backtrack, pc: u32, pos: u64) {
     s.pc = int.widen(pc)
     s.pos = pos
 }
 
 /// Returns to the last untried choice, undoing the registers set since. False means none is left;
 /// `failing` stays set when the budget runs out first.
-fn back_off(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u64) -> bool {
+fn back_off(c: Compiled, raw: Bytes, mut s: Backtrack, budget: u64, mut spent: u64) -> bool {
     while spent < budget {
         let Some(frame) = list.pop(mut s.trail) else {
             s.failing = false
@@ -763,7 +776,7 @@ fn back_off(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u64)
 }
 
 /// Moves to the next start the first op does not rule out. False means there is none.
-fn find_start(c: Compiled, raw: Bytes, mut s: Search, mut spent: u64, budget: u64) -> bool {
+fn find_start(c: Compiled, raw: Bytes, mut s: Backtrack, mut spent: u64, budget: u64) -> bool {
     let n = list.len(raw)
     let filter = match c.prog.ops[0] {
         One(_, _) | In(_, _) => true,
@@ -783,7 +796,7 @@ fn find_start(c: Compiled, raw: Bytes, mut s: Search, mut spent: u64, budget: u6
     s.start <= n
 }
 
-fn next_start(c: Compiled, raw: Bytes, mut s: Search) -> bool {
+fn next_start(c: Compiled, raw: Bytes, mut s: Backtrack) -> bool {
     s.live = false
     if s.sticky || s.start >= list.len(raw) {
         s.start = list.len(raw) + 1
@@ -793,8 +806,74 @@ fn next_start(c: Compiled, raw: Bytes, mut s: Search) -> bool {
     true
 }
 
-/// Runs a search for about `budget` steps and adds the steps it took to `spent`.
-pkg fn resume(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u64) -> Progress {
+/// Runs a search for about `budget` steps and adds the steps it took to `spent`. A step of the
+/// linear engine is a byte read or a thread moved.
+pkg fn resume(
+    c: Compiled,
+    mut scratch: Option[regex.Cache],
+    raw: Bytes,
+    mut s: Search,
+    budget: u64,
+    mut spent: u64,
+) -> Progress {
+    match s {
+        Linear(mut line) => resume_linear(c, mut scratch, raw, mut line, budget, mut spent),
+        Stepped(mut back) => resume_backtrack(c, raw, mut back, budget, mut spent),
+    }
+}
+
+fn resume_linear(
+    c: Compiled,
+    mut scratch: Option[regex.Cache],
+    raw: Bytes,
+    mut s: LinearSearch,
+    budget: u64,
+    mut spent: u64,
+) -> Progress {
+    if s.sticky && str_js.inside_pair(raw, s.start) {
+        return Missed
+    }
+    let Some(re) = view c.linear else {
+        fail("missing linear engine")
+    }
+    let progress = match scratch {
+        Some(
+            mut cache,
+        ) => regex.resume_captures(re, mut cache, raw, mut s.walk, mut s.groups, budget, mut spent),
+        None => fail("missing linear engine"),
+    }
+    match progress {
+        regex.Paused => return Paused,
+        regex.NotFound => return Missed,
+        regex.Found => (),
+    }
+    let Some(full) = regex.group(s.groups, 0) else {
+        fail("a match without a span")
+    }
+    if s.sticky && full.start != s.start {
+        return Missed
+    }
+    let size = regex.group_len(re)
+    let mut groups: List[Option[MatchSpan]] = list.with_capacity(size)
+    for i in 1 .. size {
+        list.push(
+            mut groups,
+            match regex.group(s.groups, i) {
+                Some(m) => Some(MatchSpan(start: m.start, end: m.end)),
+                None => None,
+            },
+        )
+    }
+    Matched(ExecResult(full: MatchSpan(start: full.start, end: full.end), groups: take groups))
+}
+
+fn resume_backtrack(
+    c: Compiled,
+    raw: Bytes,
+    mut s: Backtrack,
+    budget: u64,
+    mut spent: u64,
+) -> Progress {
     let margin = widest_step(c.prog)
     let wide = c.flags.unicode && c.flags.ignore_case
     loop {
@@ -816,7 +895,10 @@ pkg fn resume(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u6
         if list.len(s.trail) + margin > s.room {
             return Cramped
         }
-        spent += 1
+        // An op that ran out of budget was paid for when it began.
+        if !s.busy {
+            spent += 1
+        }
         let mut fits = true
         match c.prog.ops[s.pc] {
             One(_, _) | In(_, _) => match take_one(c, raw, s.pc, s.pos) {
@@ -974,6 +1056,7 @@ pkg fn resume(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u6
             Refuse(reg) => {
                 // Undo the body, then the choice `Shun` left: the assertion fails as a whole.
                 let height = s.regs[int.widen(reg)]
+                s.busy = true
                 while list.len(s.trail) > height {
                     if spent >= budget {
                         return Paused
@@ -983,6 +1066,7 @@ pkg fn resume(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u6
                         s.regs[int.widen(slot)] = old
                     }
                 }
+                s.busy = false
                 fits = false
             },
             Done => return Matched(take_match(c, s)),
@@ -991,7 +1075,7 @@ pkg fn resume(c: Compiled, raw: Bytes, mut s: Search, budget: u64, mut spent: u6
     }
 }
 
-fn take_match(c: Compiled, s: Search) -> ExecResult {
+fn take_match(c: Compiled, s: Backtrack) -> ExecResult {
     let mut groups: List[Option[MatchSpan]] = list.with_capacity(int.widen(c.prog.groups))
     for i in 0u64 .. int.widen(c.prog.groups) {
         let start = s.regs[2 * i]

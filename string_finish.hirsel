@@ -9,14 +9,11 @@ pkg type StringFinishWork: send {
 
 fn finish_native_string(take raw: Bytes, mut reserved: u64) -> CallbackNext {
     reserved -= list.len(raw)
-    PublishString(box
-        .new(StringFinishWork(
-        raw: take raw,
-        at: 0,
-        ascii: true,
-        units: 0,
-        hash: std.check.start(),
-    )))
+    PublishString(box.new(string_finish_start(take raw)))
+}
+
+fn string_finish_start(take raw: Bytes) -> StringFinishWork {
+    StringFinishWork(raw: take raw, at: 0, ascii: true, units: 0, hash: std.check.start())
 }
 
 fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[CallbackNext, u64] {

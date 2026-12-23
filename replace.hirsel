@@ -15,11 +15,12 @@ pkg type ReplaceWork: send {
     callback: u64,
     pattern: u64,
     convert: CoerceWork,
-    regex_text: String,
-    linear: bool,
+    subject: re_js.Subject,
     seek: Option[re_js.Search],
     capture_spans: Option[re_js.ExecResult],
     capture_args: List[u64],
+    piece: Option[Box[PieceWork]],
+    named: NamedGroups,
     match_reservation: u64,
     expansion: Option[(u64, u64)],
     offset_at: u64,
@@ -74,11 +75,12 @@ pkg fn start_replace_work(
             },
             true,
         ),
-        regex_text: string.new(),
-        linear: false,
+        subject: re_js.Subject(at: 0, linear: None),
         seek: None,
         capture_spans: None,
         capture_args: list.new(),
+        piece: None,
+        named: no_groups(),
         match_reservation: 0,
         expansion: None,
         offset_at: 0,
@@ -146,11 +148,17 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
         }
         if at < count {
             let value = match span {
-                Some(piece) => {
-                    if !admit_native_leaf(mut vm, piece.end - piece.start)? {
-                        return Ok(Continue)
-                    }
-                    regex_piece(mut vm, val.unbox_str(work.recv), piece.start, piece.end)?
+                Some(
+                    part,
+                ) => match piece_step(
+                    mut vm,
+                    val.unbox_str(work.recv),
+                    part.start,
+                    part.end,
+                    mut work.piece,
+                )? {
+                    Some(value) => value,
+                    None => return Ok(Continue),
                 },
                 None => val.UNDEFINED,
             }
@@ -162,25 +170,18 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
         replace_call_arg(mut vm, mut work, value)?
         return Ok(Continue)
     }
-    if work.offset_at < work.match_start {
-        let begin = work.offset_at
-        let (end, count) = {
-            let raw = replace_source(vm, work)
-            let end = str_js.chunk_end(raw, begin, work.match_start, 60)
-            (end, str_js.units_between(raw, begin, end))
-        }
-        work.offset_at = end
-        work.offset_units += int.widen(count)
+    let sid = val.unbox_str(work.recv)
+    let first = work.match_start
+    if !count_units(mut vm, sid, mut work.offset_at, mut work.offset_units, first)? {
         return Ok(Continue)
     }
-    let groups = if regex {
+    if regex {
         let pid = pattern_id(vm, work.pattern)
-        let names = re_js.names_size(vm.h.patterns[pid].compiled)
-        admit_bulk(mut vm, names)?
-        capture_object(mut vm, pid, work.capture_args)?
-    } else {
-        val.UNDEFINED
+        if !named_groups_step(mut vm, pid, work.capture_args, mut work.named)? {
+            return Ok(Continue)
+        }
     }
+    let groups = replace(mut work.named, no_groups()).object
     let offset = array_index(work.offset_units)
     let receiver = work.recv
     replace_call_arg(mut vm, mut work, offset)?
@@ -241,7 +242,7 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
                 return Ok(false)
             }
             if end < count {
-                admit_bulk(mut vm, cost)?
+                admit_bulk(mut vm, cost / TEXT_STEP)?
                 let raw = str_js.raw_bytes(vm.h.strs, sid)
                 let name = list.slice(raw, at + 2, end)
                 for (key, slot) in re_js.named_slots(vm.h.patterns[pid].compiled) {
@@ -393,12 +394,10 @@ pkg fn replace_step(
         ConvertReply => return replace_conversion(mut vm, mut work, reply),
         ReplaceRegexText => {
             let sid = val.unbox_str(work.recv)
-            let width = list.len(str_js.raw_bytes(vm.h.strs, sid))
-            if !admit_native_leaf(mut vm, width)? {
+            let pid = pattern_id(vm, work.pattern)
+            if !subject_step(mut vm, pid, sid, mut work.subject)? {
                 return Ok(Continue)
             }
-            let pid = pattern_id(vm, work.pattern)
-            work.linear = regex_text(mut vm, pid, sid, mut work.regex_text, mut work.reserved)?
             work.phase = Search
         },
         Captures => return replace_callback(mut vm, mut work),
@@ -408,26 +407,16 @@ pkg fn replace_step(
             } else if val.is_kind(work.pattern, val.KIND_REGEX) {
                 let pid = pattern_id(vm, work.pattern)
                 let sticky = re_js.flags_of(vm.h.patterns[pid].compiled).sticky
-                let found = if work.linear {
-                    regex_leaf(
-                        mut vm,
-                        pid,
-                        work.regex_text,
-                        work.search_at,
-                        sticky,
-                        mut work.match_reservation,
-                    )?
-                } else {
-                    regex_seek(
-                        mut vm,
-                        pid,
-                        val.unbox_str(work.recv),
-                        work.search_at,
-                        sticky,
-                        mut work.seek,
-                        mut work.match_reservation,
-                    )?
-                }
+                let found = regex_seek(
+                    mut vm,
+                    pid,
+                    val.unbox_str(work.recv),
+                    work.search_at,
+                    sticky,
+                    is_linear(work.subject),
+                    mut work.seek,
+                    mut work.match_reservation,
+                )?
                 match take found {
                     None => (),
                     Some(None) => {

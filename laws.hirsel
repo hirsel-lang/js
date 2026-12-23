@@ -644,6 +644,7 @@ fn law_regexp_semantics() -> Result[(), ()] {
     ) in [
         ("return /^(?=(a+)+b)/.test('a'.repeat(40));", true),
         ("return /(?=(?:a|b)*)c/.test('a'.repeat(200000));", false),
+        ("const a='a'.repeat(200000);for(;;)/b/.test(a);", true),
         (
             "const a=[];for(let i=0;i<20000;i++){const r=new RegExp('^[a-z]+'+i);r.test('abc');a.push(r)}",
             false,
@@ -675,6 +676,57 @@ fn law_regexp_semantics() -> Result[(), ()] {
     if check_slices(mut sliced, 1024).value_json
         != Some(clone(b"[[0,601,300],[0,1,300],[0,1,null],[300,0,300],300]")) {
         fail("a sliced backtracking search lost its place")
+    }
+    Ok(())
+}
+
+// Text longer than a poll: the same answer whatever the quantum, and no poll past its bound. An
+// empty lookahead in front of a pattern keeps it off the linear engine.
+@test
+fn law_regexp_across_polls() -> Result[(), ()] {
+    let setup = "const a='a'.repeat(2100),w='é'.repeat(1100)+'😀b';"
+    for (
+        source,
+        expected,
+    ) in [
+        ("[r('^[a-z]+$').test(a),r('b').test(a),r('^a').test(a)]", "[true,false,true]"),
+        (
+            "(m=>[m.index,m[0].length,m[1].length,m[2]===undefined])(r('(a+)(b)?').exec(a))",
+            "[0,2100,2100,true]",
+        ),
+        ("[a.replace(r('a+'),'x$&$&').length,a.replace(r('a','g'),'').length]", "[4201,0]"),
+        ("(a+','+w+','+a).split(r(',')).map(x=>x.length)", "[2100,1103,2100]"),
+        ("(a+','+a).match(r('a+','g')).map(x=>x.length)", "[2100,2100]"),
+        ("[w.search(r('😀','u')),w.match(r('b')).index]", "[1100,1102]"),
+        // Index 1101 is between the halves of the emoji.
+        ("(g=>[g.lastIndex=1101,g.test(w),g.lastIndex])(r('b','g'))", "[1101,true,1103]"),
+        ("(g=>[g.lastIndex=1104,g.test(w),g.lastIndex])(r('b','g'))", "[1104,false,0]"),
+        ("(g=>[g.lastIndex=1101,g.exec(w)[0].length])(r('.','gu'))", "[1101,2]"),
+        ("w.replace(r('(?<t>😀)','u'),(m,t,at,s,g)=>at+':'+g.t.length).slice(1099)", "\"é1100:2b\""),
+        (
+            "[...(a+w).matchAll(r('(?<k>a+|b)','g'))].map(m=>[m.index,m.groups.k.length])",
+            "[[0,2100],[3202,1]]",
+        ),
+        ("(a+'\\ud83d').match(r('a+(.)')).map(x=>x.length)", "[2101,1]"),
+        (
+            "(g=>[Object.keys(g).length,g.n39])(r(Array.from({length:40},(_,i)=>`(?<n${i}>a)`).join('')).exec(a).groups)",
+            "[40,\"a\"]",
+        ),
+        ("'abc'.match('b').index", "1"),
+    ] {
+        for ahead in ["", "(?=)"] {
+            for quantum in [1u32, 7u32, 32u32, 2048u32, 4294967295u32] {
+                let mut cell = start_cell(
+                    "\(setup)const r=(p,f)=>new RegExp('\(ahead)'+p,f);return \(source);",
+                    list.new(),
+                    cell_limits(),
+                )
+                let got = check_slices(mut cell, quantum).value_json
+                if got != Some(clone(string.as_bytes(expected))) {
+                    fail("\(source) after '\(ahead)' differs at quantum \(quantum)")
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1073,17 +1125,15 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if check_slices(mut bulk, 32).value_json != Some(clone(b"[1023,7,2,1021,255]")) {
         fail("bulk array work did not resume with its complete value")
     }
-    // A 32-byte input fills a fresh poll. The regex likewise takes 30 bytes
-    // plus one capture slot (the full match) and one fixed step. A poll may end inside one native
-    // call's fixed charge, so the slack is that charge less its first step.
+    // A 32-byte input fills a fresh poll. A poll may end inside one native call's fixed charge, so
+    // the slack is that charge less its first step.
     let mut atomic = start_cell(
-        string.from("return [JSON.parse(' '.repeat(30) + '42'), /z/.test('a'.repeat(29) + 'z')];"),
+        string.from("return JSON.parse(' '.repeat(30) + '42');"),
         list.new(),
         cell_limits(),
     )
-    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json
-        != Some(clone(b"[42,true]")) {
-        fail("atomic JSON or regex leaf did not wait for a fresh poll")
+    if check_poll_bound(mut atomic, 32, vm.NATIVE_CALL_STEPS - 1).value_json != Some(clone(b"42")) {
+        fail("atomic JSON leaf did not wait for a fresh poll")
     }
     let mut oversized = start_cell(
         string.from("return JSON.parse(' '.repeat(31) + '42')"),

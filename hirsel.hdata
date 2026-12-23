@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/js",
     version: "1.0.3",
-    min_hirsel: "0.5.1",
+    min_hirsel: "0.6.0",
     description: Some("JavaScript and TypeScript bytecode VM written in Hirsel."),
     topics: Some(["javascript", "typescript", "vm", "bytecode", "interpreter"]),
     charge: ChargeV1,
@@ -18,8 +18,8 @@ pkg_v1.Package(
         "vm"), ("js.hirsel", "js"), ("test262.hirsel", "test262")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: [])), ("regex", Published(
         package: "hirsel.ai/regex", major: 2,
-        root: "sha256:d5927bb818342b1adf3632f4c7d9380960fa4f8fb16109bbe376b65d7057f07a",
-        locator: Git(url: "https://github.com/hirsel-lang/regex", rev: "99f9b12c961a0beebbea131ad7879a6f0e495695", reference: None, dir: None),
+        root: "sha256:758a7009b3224f4a64c52cdb9711f5ce06b500a09ee201cd8c32faadb1fef255",
+        locator: Git(url: "https://github.com/hirsel-lang/regex", rev: "7a36ffef0f3adbb87c6488feebb5c548c7e7c1b3", reference: None, dir: None),
         authority: [])), ("ucd", Published(
         package: "hirsel.ai/unicode", major: 1,
         root: "sha256:d6633a243c2e4e1f909a27902e908cdf4dc73d8e8ab1a3ba8d0a6813e933c188",

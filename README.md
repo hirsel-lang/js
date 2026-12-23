@@ -52,10 +52,16 @@ that admits the operation (with a minimum of one step):
 | Operation | Work debit |
 | --- | --- |
 | Guest `JSON.parse`, after input coercion | Input bytes |
-| RegExp match by `hirsel.ai/regex` | Remaining UTF-8 input bytes + capture slots (including the whole match) + 1 |
-| Regex input conversion or one matched string copy | Bytes converted or copied |
 | Default sort's UTF-16 string comparison | Combined byte lengths |
 | Structured clone copy of a byte array or URL parameter pair | Bytes copied + 1 |
+
+A regular expression runs on text of any length: every part of the work can stop
+and go on in the next poll. A search by `hirsel.ai/regex` debits one step for each
+byte its passes read and each thread they move, so `/^a/` reads little of a long
+text and a match with captures can read its own text three times. Reading the
+input to choose the engine, counting UTF-16 indexes and copying matches, captures
+and split pieces debit one step for each 64 bytes. An ASCII input needs no
+counting, and is read first only for a pattern that treats `\r` specially.
 
 A RegExp runs on `hirsel.ai/regex` when that engine gives the JavaScript
 answer for the pattern and the input. Lookaround, back references, loops
@@ -71,8 +77,8 @@ exponential time therefore ends at the cell's own `Steps` limit.
 
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
-`Steps` limit. The metering law checks fresh-poll admission for JSON and a
-`hirsel.ai/regex` match, callback resumption, and sort snapshot exhaustion.
+`Steps` limit. The metering law checks fresh-poll admission for JSON,
+callback resumption, and sort snapshot exhaustion.
 
 Every call into guest code, including generator resumption, Promise
 executors and reactions, `groupBy` key functions, entry and spread getters,

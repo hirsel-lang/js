@@ -10,9 +10,9 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
-                version: "2.0.4",
-                root: "sha256:d5927bb818342b1adf3632f4c7d9380960fa4f8fb16109bbe376b65d7057f07a",
-                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "99f9b12c961a0beebbea131ad7879a6f0e495695"),
+                version: "2.4.0",
+                root: "sha256:758a7009b3224f4a64c52cdb9711f5ce06b500a09ee201cd8c32faadb1fef255",
+                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "7a36ffef0f3adbb87c6488feebb5c548c7e7c1b3"),
             ),
             edges: ["hirsel.ai/unicode@1", "std@1"],
         )),

@@ -102,7 +102,8 @@ pkg type CallbackOp: send =
     | ToKey(CoerceWork)
 
 pkg type CallbackWork: send {
-    op: CallbackOp,
+    // Out of line: the driver moves a continuation at every step, and the operation is large.
+    op: Box[CallbackOp],
     awaiting: bool,
     // A call the continuation issued whose admission was deferred to the next poll.
     retry: Option[CallbackNext],
@@ -118,11 +119,15 @@ pkg type CallbackNext: send =
     | Construct(u64, List[u64])
     | Resume(u32, u64, bool)
     | Complete(u64)
-    | PublishString(StringFinishWork)
-    | SearchArray(BulkArrayWork)
-    | SortCopy(SortWork)
-    | JoinLike(JoinWork)
-    | FlatLike(FlatWork)
+    | PublishString(Box[StringFinishWork])
+    | SearchArray(Box[BulkArrayWork])
+    | SortCopy(Box[SortWork])
+    | JoinLike(Box[JoinWork])
+    | FlatLike(Box[FlatWork])
+
+// What the heap is charged for one pending continuation. A fixed figure above its real size, so a
+// change of layout cannot move a collection, and with it a cell's step count.
+const CONTINUATION_BYTES: u64 = 1091
 
 pkg fn is_array_callback(bid: u32) -> bool {
     bid == B_ARR_MAP
@@ -220,16 +225,20 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
     }
     if work.bid == B_ARR_JOIN || work.bid == B_ARR_TO_LOCALE {
         let locale = work.bid == B_ARR_TO_LOCALE
-        return Ok(JoinLike(start_join_width(mut vm, work.recv, work.callback, work.size, locale)?))
+        return Ok(JoinLike(box.new(
+            start_join_width(mut vm, work.recv, work.callback, work.size, locale)?,
+        )))
     }
     if work.bid == B_ARR_SORT {
         if work.size < 2 {
             return Ok(Complete(work.recv))
         }
-        return Ok(SortCopy(sort_width(mut vm, work.bid, work.recv, work.callback, work.size)?))
+        return Ok(SortCopy(box.new(
+            sort_width(mut vm, work.bid, work.recv, work.callback, work.size)?,
+        )))
     }
     if work.bid == B_ARR_FLAT {
-        return Ok(FlatLike(start_flat_work(work.recv, work.callback, work.size)))
+        return Ok(FlatLike(box.new(start_flat_work(work.recv, work.callback, work.size))))
     }
     if work.bid == B_ARR_REVERSE {
         work.phase = ReverseRead
@@ -631,7 +640,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
 }
 
 fn queue_resize(mut vm: Vm, work: ResizeWork, destination: u64) -> Result[(), u64] {
-    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+    if let Error(_) = heap.charge(mut vm.h, CONTINUATION_BYTES) {
         vm.h.heap_bytes -= work.unfilled
         return Error(val.UNDEFINED)
     }
@@ -640,7 +649,7 @@ fn queue_resize(mut vm: Vm, work: ResizeWork, destination: u64) -> Result[(), u6
 }
 
 fn queue_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) -> Result[(), u64] {
-    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+    if let Error(_) = heap.charge(mut vm.h, CONTINUATION_BYTES) {
         return Error(val.UNDEFINED)
     }
     push_callback_op(mut vm, take op, destination)
@@ -651,7 +660,7 @@ fn push_callback_op(mut vm: Vm, take op: CallbackOp, destination: u64) {
     list.push(
         mut vm.callback_work,
         CallbackWork(
-            op: take op,
+            op: box.new(take op),
             awaiting: false,
             retry: None,
             held: None,
@@ -668,14 +677,14 @@ pkg fn start_callback_work(
     args: List[u64],
     destination: u64,
 ) -> Result[CallbackWork, u64] {
-    if let Error(_) = heap.charge(mut vm.h, bytes[CallbackWork]) {
+    if let Error(_) = heap.charge(mut vm.h, CONTINUATION_BYTES) {
         return Error(val.UNDEFINED)
     }
     match prepare_callback_op(mut vm, bid, recv, args, destination) {
         Ok(
             take op,
         ) => Ok(CallbackWork(
-            op: take op,
+            op: box.new(take op),
             awaiting: false,
             retry: None,
             held: None,
@@ -683,7 +692,7 @@ pkg fn start_callback_work(
             depth: list.len(vm.frames),
         )),
         Error(exc) => {
-            vm.h.heap_bytes -= bytes[CallbackWork]
+            vm.h.heap_bytes -= CONTINUATION_BYTES
             Error(exc)
         },
     }
@@ -1027,7 +1036,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
 }
 
 fn release_callback_work(mut vm: Vm, work: CallbackWork) {
-    vm.h.heap_bytes -= bytes[CallbackWork] + callback_reservation(work.op)
+    vm.h.heap_bytes -= CONTINUATION_BYTES + callback_reservation(work.op)
 }
 
 /// Reports every value a continuation holds, in a fixed order, to a window; the collector reads
@@ -1339,12 +1348,14 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
     }
 }
 
-/// Advances the innermost native continuation whose callback has returned.
-pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
+/// Whether the innermost native continuation runs next: its callback, if any, has returned.
+pkg fn callback_work_ready(vm: Vm) -> bool {
     let pending = list.len(vm.callback_work)
-    if pending == 0 || vm.callback_work[pending - 1].depth != list.len(vm.frames) {
-        return Ok(false)
-    }
+    pending != 0 && vm.callback_work[pending - 1].depth == list.len(vm.frames)
+}
+
+/// Advances the innermost native continuation, which must be ready.
+pkg fn advance_callback_work(mut vm: Vm) -> Result[(), u64] {
     let mut work = option.unwrap(list.pop(mut vm.callback_work))
     if let Some(take call) = replace(mut work.retry, None) {
         begin_unit(mut vm)
@@ -1368,7 +1379,7 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
             if take_deferral(mut vm) {
                 work.held = reply
                 list.push(mut vm.callback_work, take work)
-                return Ok(true)
+                return Ok(())
             }
             release_callback_work(mut vm, work)
             return Error(exc)
@@ -1379,14 +1390,11 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
     launch_call(mut vm, take work, take next)
 }
 
-fn launch_call(
-    mut vm: Vm,
-    take issuing: CallbackWork,
-    take next: CallbackNext,
-) -> Result[bool, u64] {
+fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) -> Result[(), u64] {
     let mut work = take issuing
     match take next {
-        SearchArray(take search) => {
+        SearchArray(take found) => {
+            let search = box.unbox(take found)
             vm.h.heap_bytes -= callback_reservation(work.op)
             let aid: u64 = int.widen(val.unbox_handle(search.recv))
             if array_special(vm, aid) {
@@ -1396,7 +1404,8 @@ fn launch_call(
                     int.narrow(order.max(search.cursor, 0))
                 }
                 work
-                    .op = Array(ArrayWork(
+                    .op = box
+                    .new(Array(ArrayWork(
                     insert: list.new(),
                     skip: 0,
                     cursor: 0,
@@ -1416,30 +1425,30 @@ fn launch_call(
                     reserved: 0,
                     size: search.size,
                     flatten: None,
-                ))
+                )))
             } else {
-                work.op = BulkArray(take search)
+                work.op = box.new(BulkArray(take search))
             }
             list.push(mut vm.callback_work, take work)
         },
         FlatLike(take flat) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
-            work.op = Flat(take flat)
+            work.op = box.new(Flat(box.unbox(take flat)))
             list.push(mut vm.callback_work, take work)
         },
         JoinLike(take join) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
-            work.op = Join(take join)
+            work.op = box.new(Join(box.unbox(take join)))
             list.push(mut vm.callback_work, take work)
         },
         SortCopy(take sort) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
-            work.op = Sort(take sort)
+            work.op = box.new(Sort(box.unbox(take sort)))
             list.push(mut vm.callback_work, take work)
         },
         PublishString(take text) => {
             vm.h.heap_bytes -= callback_reservation(work.op)
-            work.op = StringFinish(take text)
+            work.op = box.new(StringFinish(box.unbox(take text)))
             list.push(mut vm.callback_work, take work)
         },
         Continue => list.push(mut vm.callback_work, take work),
@@ -1493,7 +1502,7 @@ fn launch_call(
             // A throw that escaped the resumed frame already released this work.
             if list.len(vm.callback_work) < depth {
                 resumed?
-                return Ok(true)
+                return Ok(())
             }
             await_call(mut vm, take resumed, Resume(gid, send, is_throw))?
         },
@@ -1502,7 +1511,7 @@ fn launch_call(
             vm.regs[work.destination] = value
         },
     }
-    Ok(true)
+    Ok(())
 }
 
 // A call that failed before its frame ran releases the continuation awaiting it. A deferred call

@@ -453,7 +453,7 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
         }
         let result = val.box_obj(val.KIND_ARR, aid)
         if w.bid == B_ARR_TO_SORTED {
-            return Ok(SortCopy(start_sort_work(mut vm, B_ARR_SORT, result, [w.callback])?))
+            return Ok(SortCopy(box.new(start_sort_work(mut vm, B_ARR_SORT, result, [w.callback])?)))
         }
         return Ok(Complete(result))
     }

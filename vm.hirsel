@@ -1381,7 +1381,6 @@ fn push_closure_frame(
     let pr_idx = vm.h.closures[int.widen(cid)].proto_idx
     let pcount: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
     admit_bulk(mut vm, pcount + list.len(vm.h.closures[int.widen(cid)].upvals))?
-    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
     let new_base = if base_depth == 0u64 {
         2u64
     } else {
@@ -1400,7 +1399,7 @@ fn push_closure_frame(
         i += 1u64
     }
     let eff_this = if vm.prog.protos[int.widen(pr_idx)].is_arrow {
-        cl.bound_this
+        vm.h.closures[int.widen(cid)].bound_this
     } else {
         this_val
     }
@@ -1553,16 +1552,19 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
             break
         }
         let fidx = list.len(vm.frames) - 1u64
-        let f: CallFrame = clone(vm.frames[fidx])
-        let cur_pc: u32 = if f.pc > 0u64 {
-            int.narrow(f.pc - 1u64)
+        let frame_pc = vm.frames[fidx].pc
+        let proto: u64 = int.widen(vm.frames[fidx].proto_idx)
+        let base = vm.frames[fidx].base
+        let gen_handle = vm.frames[fidx].gen_handle
+        let async_prom = vm.frames[fidx].async_prom
+        let cur_pc: u32 = if frame_pc > 0u64 {
+            int.narrow(frame_pc - 1u64)
         } else {
             0u32
         }
         // Search innermost matching TryHandler
-        let handlers: List[bc.TryHandler] = clone(vm.prog.protos[int.widen(f.proto_idx)].handlers)
         let mut found: Option[bc.TryHandler] = None
-        for h in handlers {
+        for h in vm.prog.protos[proto].handlers {
             if cur_pc >= h.try_start && cur_pc < h.try_end {
                 found = Some(h)
                 break
@@ -1579,16 +1581,16 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
                 return Ok(())
             }
         }
-        close_upvals_from(mut vm, f.base)
+        close_upvals_from(mut vm, base)
         let _ = list.pop(mut vm.frames)
-        if f.gen_handle != heap.NO_HANDLE {
-            vm.h.gens[int.widen(f.gen_handle)].state = heap.GEN_COMPLETED
-            schedule_request(mut vm, f.gen_handle)
+        if gen_handle != heap.NO_HANDLE {
+            vm.h.gens[int.widen(gen_handle)].state = heap.GEN_COMPLETED
+            schedule_request(mut vm, gen_handle)
         }
         drop_unwound_callback_work(mut vm)
         // An async frame settles its own promise; its caller already holds that promise.
-        if f.async_prom != heap.NO_HANDLE {
-            reject_promise(mut vm, f.async_prom, exc)
+        if async_prom != heap.NO_HANDLE {
+            reject_promise(mut vm, async_prom, exc)
             return Ok(())
         }
     }
@@ -1937,17 +1939,15 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
         if slice_ended(vm) {
             return Ok(val.UNDEFINED)
         }
-        match advance_callback_work(mut vm) {
-            Ok(true) => continue,
-            Ok(false) => (),
-            Error(exc) => {
+        if callback_work_ready(vm) {
+            if let Error(exc) = advance_callback_work(mut vm) {
                 if engine_stopped(vm) {
                     return Error(exc)
                 }
                 drop_unwound_callback_work(mut vm)
                 unwind_exception(mut vm, exc, target_depth)?
-                continue
-            },
+            }
+            continue
         }
         if list.len(vm.frames) <= target_depth {
             return Ok(val.UNDEFINED)
@@ -2026,6 +2026,11 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
 }
 
 fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
+    match vm.prog.protos[p_idx].consts[cid] {
+        CF64(f) => return Ok(val.box_num(f)),
+        CI32(n) => return Ok(val.box_i32(n)),
+        _ => (),
+    }
     let k: bc.Const = clone(vm.prog.protos[p_idx].consts[cid])
     match take k {
         CF64(f) => Ok(val.box_num(f)),
@@ -3596,18 +3601,20 @@ fn dispatch_call(
             mut vm,
             list.len(vm.h.bounds[int.widen(val.unbox_handle(fn_v))].bound_args) + list.len(args),
         )?
-        let b: heap.JsBound = clone(vm.h.bounds[int.widen(val.unbox_handle(fn_v))])
-        let mut merged: List[u64] = clone(b.bound_args)
+        let bound: u64 = int.widen(val.unbox_handle(fn_v))
+        let target = vm.h.bounds[bound].target
+        let bound_this = vm.h.bounds[bound].bound_this
+        let mut merged: List[u64] = clone(vm.h.bounds[bound].bound_args)
         for a in args {
             list.push(mut merged, a)
         }
         return dispatch_call(
             mut vm,
-            b.target,
+            target,
             if is_new {
                 this_v
             } else {
-                b.bound_this
+                bound_this
             },
             take merged,
             is_new,
@@ -3852,7 +3859,6 @@ fn dispatch_call(
     }
     let params: u64 = int.widen(vm.prog.protos[int.widen(pr_idx)].param_count)
     admit_bulk(mut vm, params + list.len(vm.h.closures[int.widen(cid)].upvals))?
-    let cl: heap.JsClosure = clone(vm.h.closures[int.widen(cid)])
     let depth = list.len(vm.frames)
     if depth >= int.widen(vm.cell_limits.depth) {
         vm.stop = Some(js.limit_error(Depth))
@@ -3880,7 +3886,7 @@ fn dispatch_call(
         i += 1u64
     }
     let mut eff_this = if vm.prog.protos[int.widen(pr_idx)].is_arrow {
-        cl.bound_this
+        vm.h.closures[int.widen(cid)].bound_this
     } else {
         this_v
     }

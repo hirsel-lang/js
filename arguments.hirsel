@@ -437,7 +437,9 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
         },
         None => {
             if let Some(size) = work.search_size {
-                return Ok(SearchArray(start_bulk_array(mut vm, bid, receiver, work.args, size)?))
+                return Ok(SearchArray(box.new(
+                    start_bulk_array(mut vm, bid, receiver, work.args, size)?,
+                )))
             }
             work.called = true
             let args = replace(mut work.args, list.new())

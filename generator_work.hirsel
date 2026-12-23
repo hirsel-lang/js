@@ -564,7 +564,7 @@ fn guest_iter_step(mut vm: Vm, mut w: IterWork, reply: Option[u64]) -> Result[Ca
                     if let GenObject(false) = step.reply {
                         let mut forward = clone(step)
                         forward.forwarded = true
-                        vm.callback_work[at].op = GenStep(forward)
+                        vm.callback_work[at].op = box.new(GenStep(forward))
                         return Ok(Complete(receiver))
                     }
                 }

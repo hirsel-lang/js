@@ -2132,15 +2132,15 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
 
 /// Evaluates a regular expression literal: a new object each time, on a pattern compiled once.
 fn load_regex(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
-    let compiled = match vm.prog.protos[p_idx].consts[cid] {
+    let literal = match vm.prog.protos[p_idx].consts[cid] {
         CPattern(_) => None,
-        CRegex(pat, fl) => Some(re_js.compile(pat, fl)),
+        CRegex(pat, fl) => Some((clone(pat), clone(fl))),
         _ => fail("a literal without a pattern"),
     }
-    match take compiled {
+    match take literal {
         None => (),
-        Some(Error(take e)) => return Err_syntax(mut vm, take e),
-        Some(Ok(take comp)) => {
+        Some((take pat, take fl)) => {
+            let comp = compile_pattern(mut vm, pat, fl)?
             let pattern = match heap.alloc_pattern(mut vm.h, take comp) {
                 Ok(id) => id,
                 Error(take e) => return Err_range(mut vm, take e),

@@ -2603,10 +2603,7 @@ fn invoke_builtin(
                 string.new()
             }
             admit_bulk(mut vm, string.byte_len(p) * PATTERN_STEPS)?
-            let comp = match re_js.compile(p, fl) {
-                Ok(take c) => take c,
-                Error(take e) => return Err_syntax(mut vm, take e)
-            }
+            let comp = compile_pattern(mut vm, p, fl)?
             let rid = match heap.alloc_regex(mut vm.h, take comp) {
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e)

@@ -630,7 +630,7 @@ fn law_regexp_semantics() -> Result[(), ()] {
     }
     for source in [
         "new RegExp('('.repeat(3000) + ')'.repeat(3000))",
-        "new RegExp(Array.from({ length: 2000 }, (_, i) => '[\\\\p{L}' + i + ']').join(''), 'iu')",
+        "new RegExp(Array.from({ length: 1300 }, (_, i) => '[\\\\p{L}' + i + ']').join(''), 'iu')",
         "new RegExp('[b-a]')",
         "new RegExp('\\\\p{Nope}', 'u')",
     ] {
@@ -857,6 +857,8 @@ fn law_long_values_across_polls() -> Result[(), ()] {
     limits.charged_bytes = 2097152
     for source in [
         "const s='['+'1,'.repeat(200000)+'2]';return JSON.parse(s).length",
+        "return new RegExp('a'.repeat(100000)).source.length",
+        "return 'a'.match('a|'.repeat(50000)).length",
         "const u=new URLSearchParams();for(let i=0;i<20;i++)u.append('k'+i,'x'.repeat(200000));return u.size",
     ] {
         for quantum in [1u32, 2048u32, 4294967295u32] {

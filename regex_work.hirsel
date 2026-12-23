@@ -68,8 +68,26 @@ fn text_left(vm: Vm) -> u64 {
     (1 + steps_left(vm)) * TEXT_STEP
 }
 
-/// The steps to compile one byte of a pattern.
+/// The steps to compile one byte of a pattern, and the memory a long pattern needs for each byte
+/// while it is compiled.
 pkg const PATTERN_STEPS: u64 = 16
+
+const PATTERN_MEMORY: u64 = 256
+
+const SHORT_PATTERN: u64 = 1024
+
+pkg fn compile_pattern(mut vm: Vm, pattern: String, flags: String) -> Result[re_js.Compiled, u64] {
+    let reserved = int.saturating_sub(string.byte_len(pattern), SHORT_PATTERN) * PATTERN_MEMORY
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    let compiled = re_js.compile(pattern, flags)
+    vm.h.heap_bytes -= reserved
+    match take compiled {
+        Ok(take done) => Ok(take done),
+        Error(take e) => Err_syntax(mut vm, take e),
+    }
+}
 
 fn take_text(mut vm: Vm, count: u64) -> Result[(), u64] {
     take_work(mut vm, int.saturating_sub(count, 1) / TEXT_STEP)
@@ -748,10 +766,7 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             } else {
                 string.new()
             }
-            let comp = match re_js.compile(text, flags) {
-                Ok(take c) => take c,
-                Error(take e) => return Err_syntax(mut vm, take e),
-            }
+            let comp = compile_pattern(mut vm, text, flags)?
             work.regex = match heap.alloc_regex(mut vm.h, take comp) {
                 Ok(rid) => val.box_obj(val.KIND_REGEX, rid),
                 Error(take e) => return Err_range(mut vm, take e),

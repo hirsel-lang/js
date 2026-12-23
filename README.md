@@ -76,7 +76,8 @@ that admits the operation (with a minimum of one step). Text is free up to 64 by
 | One more property on an object with 64 or more, or one less | 2 for each property |
 
 A `BigInt` holds at most 2^18 bits; a larger result, literal or text is a
-`RangeError`.
+`RangeError`. While a RegExp pattern longer than 1,024 bytes is compiled, it takes
+256 bytes of the memory limit for each byte past that.
 
 A regular expression runs on text of any length: every part of the work can stop
 and go on in the next poll. A search by `hirsel.ai/regex` debits one step for each
@@ -101,7 +102,8 @@ exponential time therefore ends at the cell's own `Steps` limit.
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, the cell pays for it first,
 over as many polls as that takes, and the operation then runs in one. It stops
-with a `Steps` limit only when the cell cannot pay. The laws compare each long operation at several poll sizes, and
+with a `Steps` limit only when the cell cannot pay. The laws compare each long
+operation at several poll sizes, and
 check callback resumption and sort snapshot exhaustion.
 
 Every call into guest code, including generator resumption, Promise

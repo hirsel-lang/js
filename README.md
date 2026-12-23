@@ -55,10 +55,12 @@ for each 64 bytes. So do trimming, padding, splitting on a string, and URI encod
 and decoding once the text is over 64 bytes, and joining, comparing, slicing and
 searching strings, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `slice` of a byte
 array, a long string used as a key, and finding an index in text that is not ASCII.
-Once `s` holds 2,048 bytes, `s += x` adds to the text in place: a loop that appends pays
-for what it adds, not for `s` each time. It copies `s` where another string already
-continues the same text and where `x` starts with the second half of a surrogate pair,
-which can join a half that ends `s`. `s = x + s` always copies.
+Once `s` holds 2,048 bytes, `s += x` and `s = x + s` add to the text in place: a loop
+that adds at either end pays for what it adds, not for `s` each time. Adding copies `s`
+where another string already continues the same text at that end, and where the right
+part starts with the second half of a surrogate pair, which can join a half that ends the
+left part. Using a string that was added to in front as a key first debits one step for
+each 64 bytes.
 
 Some native operations run atomically. The work debit includes the step
 that admits the operation (with a minimum of one step). Text is free up to 64 bytes:
@@ -77,7 +79,8 @@ that admits the operation (with a minimum of one step). Text is free up to 64 by
 | `BigInt` to decimal text | Limbs squared / 4 |
 | Other `BigInt` operations | Limbs / 32 |
 | A new property on an object with 64 to 128, or on a larger one whose keys were just listed | 2 for each property |
-| Deleting or redefining a property of an object with 64 or more | 2 for each property |
+| The first deletion or redefinition on an object with 64 or more whose shape is shared or was just listed | 2 for each property |
+| Listing the keys of an object with 64 or more after a deletion | 4 for each property |
 
 A `BigInt` holds at most 2^18 bits; a larger result, literal or text is a
 `RangeError`. While a RegExp pattern longer than 1,024 bytes is compiled, it takes

@@ -913,6 +913,20 @@ fn law_text_across_polls() -> Result[(), ()] {
             "(()=>{let s='q'.repeat(5000);const keep=[];for(let i=0;i<6000;i++){s+=i%10;if(i%1000===0)keep.push(s);}let h=0;for(const k of keep){for(let i=0;i<k.length;i+=997)h=(h*31+k.charCodeAt(i))|0;}return [h,s.length,keep.map(k=>k.length),s.slice(-12)]})()",
             "[-997187022,11000,[5001,6001,7001,8001,9001,10001],\"890123456789\"]",
         ),
+        // Text added in front: branches, itself, both ends, split pairs, and a string whose hash
+        // is worked out only when it becomes a key.
+        (
+            "(()=>{const s='ab'.repeat(3000),x='X'+s,y='Y'+s,z='Z'+x,w='W'+x,q=x+'Q',r='('+q+')';return [x.slice(0,2),y.slice(0,3),z.slice(0,3),w.slice(0,3),s.slice(0,2),q.slice(-2),r.slice(0,3)+r.slice(-3),r.length,x==='X'+s,x===y,z<w,(x+x).length,(x+x).slice(6000,6003)]})()",
+            "[\"Xa\",\"Yab\",\"ZXa\",\"WXa\",\"ab\",\"bQ\",\"(XabQ)\",6004,true,false,false,12002,\"bXa\"]",
+        ),
+        (
+            "(()=>{let s='é'.repeat(3000);const n=[];for(let i=0;i<4;i++){s='\\ude00'+s;n.push(s.length,s.codePointAt(0));s='\\ud83d'+s;n.push(s.length,s.codePointAt(0));}return [n,encodeURIComponent(s.slice(0,4)),s.indexOf('é')]})()",
+            "[[3001,56832,3002,128512,3003,56832,3004,128512,3005,56832,3006,128512,3007,56832,3008,128512],\"%F0%9F%98%80%F0%9F%98%80\",8]",
+        ),
+        (
+            "(()=>{let s='q'.repeat(3000),t=s;for(let i=0;i<9;i++){s=i+s;t=i+t+i}const m=new Map([[s,1],[t,2]]),k='876543210'+'q'.repeat(3000),o={[t]:3,[s]:4};return [m.get(k),m.get(k+'012345678'),m.has('7'+k),o[k],o[k+'012345678'],Object.keys(o).map(x=>x.length),new Set([s,k,t,s+'']).size]})()",
+            "[1,2,false,4,3,[3018,3009],2]",
+        ),
         (
             "(s=>[s.slice(n+1,n+3)===l+'é',s.slice(1,-1).length,s.charCodeAt(n+1),s.codePointAt(n),s.codePointAt(n+1),s.substring(n+2)===w,s[1200]])(w+e+w)",
             "[true,4200,56832,128512,56832,true,\"é\"]",
@@ -1289,6 +1303,14 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         ("const o={}", "o[n-i]=i"),
         ("const o={};for(let i=0;i<300;i++)o['s'+i]=i", "o[i]=i"),
         ("const o=()=>0,g={get(){return 1}}", "Object.defineProperty(o,'k'+i,g)"),
+        ("let s='é'.repeat(4*n)", "s='x'+s"),
+        ("let s='y'.repeat(4*n)", "s=i%2?'('+s:s+')'"),
+        ("const o={};for(let i=0;i<n;i++)o['k'+i]=i", "delete o['k'+i]"),
+        ("const o={};for(let i=0;i<n/2;i++)o[i]=i", "{o[n/2+i]=i;delete o[i]}"),
+        (
+            "const o={},g={get(){return 1}};for(let i=0;i<n;i++)o['k'+i]=i",
+            "Object.defineProperty(o,'k'+i,i%2?g:{enumerable:false})",
+        ),
     ] {
         let mut steps: List[u64] = list.new()
         for n in [2000, 4000, 8000] {
@@ -3495,6 +3517,17 @@ fn law_own_key_reflection() -> Result[(), ()] {
     assert_js(
         "const o={};for(let i=0;i<400;i++)Object.defineProperty(o,(i*13)%401,{value:i,enumerable:i%3!==0,configurable:true,writable:i%2===0});for(let i=0;i<300;i++)Object.defineProperty(o,'p'+i,{get(){return i},configurable:true,enumerable:true});Object.defineProperty(o,'p5',{value:9});delete o.p6;o.p6=1;delete o[13];o[13]=2;o[0]=3;Object.freeze(o);try{o.q=1}catch(e){}return [Object.keys(o).length,Object.keys(o).slice(0,5),Object.keys(o).slice(-2),o.p5,o.p6,o[13],o[26],'q' in o,Object.isFrozen(o),Object.getOwnPropertyNames(o).length]",
         "[566,[\"2\",\"3\",\"4\",\"5\",\"8\"],[\"p299\",\"p6\"],9,1,2,2,false,true,700]",
+    )
+    // Deleted and redefined properties of a large object leave gaps that nothing may see: a cached
+    // read, a prototype, a walk that has begun, a copy, or the same key added again.
+    assert_js(
+        "const o={};for(let i=0;i<200;i++)o['k'+i]=i;const f=x=>x.k5,g=x=>x.k199,p=Object.create(o),r=[f(o),f(o),g(p)];delete o.k5;r.push(f(o)??'-',f(p)??'-','k5' in o);o.k5='new';r.push(f(o),Object.keys(o).at(-1));for(let i=10;i<190;i++)delete o['k'+i];r.push(f(o),g(o),Object.keys(o).length);Object.defineProperty(o,'k199',{get(){return 'got'},enumerable:true,configurable:true});r.push(g(o),g(p),Object.values(o).slice(-2));Object.defineProperty(o,'k199',{value:'v'});r.push(g(o),JSON.stringify(Object.getOwnPropertyDescriptor(o,'k199')));o[3]=1;return [r,Object.keys({...o}).join()]",
+        "[[5,5,199,\"-\",\"-\",false,\"new\",\"k5\",\"new\",199,20,\"got\",\"got\",[\"got\",\"new\"],\"v\",\"{\\\"value\\\":\\\"v\\\",\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":true}\"],\"3,k0,k1,k2,k3,k4,k6,k7,k8,k9,k190,k191,k192,k193,k194,k195,k196,k197,k198,k199,k5\"]",
+    )
+    // The keys and values of an object that changes all the time stay alive through collections.
+    assert_js(
+        "const o={};let bad=0;for(let i=0;i<1500;i++)o['a'+i]={v:i};for(let i=0;i<12000;i++){o['a'+(i+1500)]={v:i+1500};if(o['a'+i].v!==i)bad++;delete o['a'+i];if(i%50===0){Object.defineProperty(o,'a'+(i+700),{enumerable:i%100===0});'g'.repeat(400)+i}}const k=Object.keys(o);let sum=0;for(const x of k)sum+=o[x].v-(+x.slice(1));return [bad,sum,k.length,k[0],k.at(-1)]",
+        "[0,0,1493,\"a12000\",\"a13499\"]",
     )
     assert_js(
         "const o=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');const p=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');o[1]=0;o.c=4;p.c=5;p[0]=1;const r=[];for(const x of [o,p,o,p]){r.push(x.b,x.c,x[1]??-1,x[0]??-1,Object.keys(x).join())}delete o.b;o.b=9;r.push(Object.keys(o).join(),JSON.stringify(p));return r",

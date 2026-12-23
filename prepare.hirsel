@@ -19,6 +19,7 @@ pkg type AskKind: key + send =
     | AskConst
     | AskPaid
     | AskText
+    | AskHash
 
 pkg type Ask: send {
     kind: AskKind,
@@ -182,7 +183,9 @@ fn prepare_step(mut vm: Vm, mut work: PrepareWork) -> Result[CallbackNext, u64] 
     }
     loop {
         if let Some(value) = prepare_run(mut vm, mut work)? {
-            add_answer(mut vm, work.ask, value)
+            if work.ask.kind != AskHash {
+                add_answer(mut vm, work.ask, value)
+            }
             return Ok(Answered)
         }
         if left == 0 {
@@ -311,6 +314,18 @@ fn prepare_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
             list.append(mut work.text.raw, list.slice(named_bytes(vm, ask), work.at, end))
             work.at = end
             Ok(None)
+        },
+        AskHash => {
+            let size = text_bytes(vm, ask.x)
+            let end = order.min(work.at + TEXT_STEP, size)
+            std.check.add(mut work.text.hash, string_of(vm, ask.x), work.at, end)
+            work.at = end
+            if end < size {
+                return Ok(None)
+            }
+            let hash = std.check.finish(work.text.hash)
+            str_js.set_hash(mut vm.h.strs, val.unbox_str(ask.x), hash)
+            Ok(Some(val.TRUE))
         },
         AskPaid => fail("a payment is taken, not worked out"),
         AskText => fail("a converted text is remembered, not worked out"),
@@ -461,16 +476,23 @@ fn str_join(mut vm: Vm, left: u32, between: u32, right: u32) -> Result[u32, u64]
     }
     let spare = vm.h.heap_limit - vm.h.heap_bytes
     if middle == 0 {
-        if let Some((room, read)) = str_js.append_cost(vm.h.strs, left, right, spare) {
-            admit_bulk(mut vm, 1 + (more + read) / TEXT_STEP)?
-            if let Error(_) = heap.charge(mut vm.h, room + str_js.ENTRY_BYTES) {
-                return Error(val.UNDEFINED)
+        // Text added in front gives a string without a hash, so appending is tried first unless it
+        // copies much more.
+        let front = more / 4 > size
+        for before in [front, !front] {
+            let cost = if before {
+                str_js.prepend_cost(vm.h.strs, left, right, spare)
+            } else {
+                str_js.append_cost(vm.h.strs, left, right, spare)
             }
-            vm.h.heap_bytes -= room + str_js.ENTRY_BYTES
-            let before = vm.h.strs.bytes_used
-            let joined = str_js.append(mut vm.h.strs, left, right, spare)
-            charge_strs(mut vm, before)?
-            return Ok(joined)
+            if let Some((room, read)) = cost {
+                let added = if before {
+                    size
+                } else {
+                    more
+                }
+                return grow_text(mut vm, left, right, before, spare, room, added + read)
+            }
         }
     }
     let ask = Ask(
@@ -481,6 +503,32 @@ fn str_join(mut vm: Vm, left: u32, between: u32, right: u32) -> Result[u32, u64]
         b: 0,
     )
     Ok(val.unbox_str(await_answer(mut vm, ask)?))
+}
+
+/// Joins two strings in the buffer of the left one, or of the right one if `front`, after charging
+/// the `room` bytes it takes and the `read` bytes it copies.
+fn grow_text(
+    mut vm: Vm,
+    left: u32,
+    right: u32,
+    front: bool,
+    spare: u64,
+    room: u64,
+    read: u64,
+) -> Result[u32, u64] {
+    admit_bulk(mut vm, 1 + read / TEXT_STEP)?
+    if let Error(_) = heap.charge(mut vm.h, room + str_js.ENTRY_BYTES) {
+        return Error(val.UNDEFINED)
+    }
+    vm.h.heap_bytes -= room + str_js.ENTRY_BYTES
+    let before = vm.h.strs.bytes_used
+    let joined = if front {
+        str_js.prepend(mut vm.h.strs, left, right, spare)
+    } else {
+        str_js.append(mut vm.h.strs, left, right, spare)
+    }
+    charge_strs(mut vm, before)?
+    Ok(joined)
 }
 
 /// The byte offset of the UTF-16 index `unit`, at most the length; inside a pair it is the offset
@@ -606,6 +654,10 @@ fn intern_text(mut vm: Vm, sid: u32) -> Result[u32, u64] {
         let raw: Bytes = clone(str_js.raw_bytes(vm.h.strs, sid))
         let id = (heap.intern_bytes(mut vm.h, take raw)) ?=> |_| val.UNDEFINED
         return Ok(id)
+    }
+    if !str_js.is_hashed(vm.h.strs, sid) {
+        let ask = Ask(kind: AskHash, x: val.box_str(sid), y: val.UNDEFINED, a: 0, b: 0)
+        let _ = await_answer(mut vm, ask)?
     }
     let hash = vm.h.strs.entries[at].hash
     let mut n = 0u64

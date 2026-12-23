@@ -42,10 +42,14 @@ pkg const PROP_DATA: u8 = 0u8
 
 pkg const PROP_ACCESSOR: u8 = 1u8
 
+/// A deleted property that still has its place in `Shape.props`: not in `index`, not enumerable,
+/// writable or configurable. Only a `ragged` shape has any.
+const PROP_GONE: u8 = 2u8
+
 pkg type ShapeProp: send {
     key: u32,
     slot: u32,
-    kind: u8, // PROP_DATA or PROP_ACCESSOR (accessor occupies 2 slots: getter, setter)
+    kind: u8, // PROP_DATA, PROP_GONE or PROP_ACCESSOR (accessor occupies 2 slots: getter, setter)
     enumerable: bool,
     writable: bool,
     configurable: bool
@@ -65,8 +69,12 @@ pkg type Shape: send {
     edge: u64,
     // Only one object has this shape and nothing reads it across units, so it grows in place.
     own: bool,
-    // `props` holds integer keys or strings behind keys that enumerate later; see `ordered_shape`.
-    ragged: bool
+    // `props` holds deleted properties, or integer keys or strings behind keys that enumerate
+    // later; see `ordered_shape`.
+    ragged: bool,
+    // Slots of the object that no property uses.
+    dead: u32,
+    read: bool // equal to the heap's `gc_bit` once a cycle has read every key
 }
 
 // ---- Side-table Inline Cache ----
@@ -480,6 +488,8 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
             edge: 0,
             own: false,
             ragged: false,
+            dead: 0,
+            read: false,
         ),
     )
     let mut symbols: List[JsSymbol] = list.with_capacity(8u64)
@@ -1145,6 +1155,8 @@ fn new_shape(
         edge: edge,
         own: parent == NO_HANDLE,
         ragged: false,
+        dead: 0,
+        read: gc_new_mark(h),
     )
     let id = place(mut h.shapes, mut h.free_shapes, take shape)
     gc_born(mut h, KIND_SHAPE, id)
@@ -1228,6 +1240,7 @@ fn shape_add_data(
         ),
     )
     let next_id = new_shape(mut h, take props, take index, slot + 1u32, shape_id, edge)
+    h.shapes[int.widen(next_id)].dead = h.shapes[int.widen(shape_id)].dead
     map.insert(mut h.shapes[int.widen(shape_id)].transitions, edge, next_id)
     Ok(next_id)
 }
@@ -1254,6 +1267,7 @@ fn grow_own(mut h: JsHeap, shape_id: u32, prop: ShapeProp, width: u32) -> Result
         let index = clone(h.shapes[int.widen(id)].index)
         let slots = h.shapes[int.widen(id)].slot_count
         id = new_shape(mut h, take props, take index, slots, NO_HANDLE, 0)
+        h.shapes[int.widen(id)].dead = h.shapes[int.widen(shape_id)].dead
     }
     gc_shade_key(mut h, prop.key)
     let at: u64 = int.widen(id)
@@ -1292,16 +1306,107 @@ pkg fn ordered_shape(mut h: JsHeap, id: u32) -> u32 {
     if h.shapes[at].ragged {
         let mut props = replace(mut h.shapes[at].props, list.new())
         let mut index = replace(mut h.shapes[at].index, map.new())
+        let held = list.len(props)
         order_props(mut h, mut props, mut index)
         // The collector may have read part of the list in the old order.
         for prop in props {
             gc_shade_key(mut h, prop.key)
         }
+        h.heap_bytes -= shape_storage(held) - shape_storage(list.len(props))
         h.shapes[at].props = take props
         h.shapes[at].index = take index
         h.shapes[at].ragged = false
     }
     shape
+}
+
+/// Moves the properties of object `id` to a shape that is its own and has a new id, so that a
+/// cached load or store through the old id finds nothing. Returns the new id.
+fn renew_shape(mut h: JsHeap, id: u32) -> Result[u32, String] {
+    let from: u64 = int.widen(h.objs[int.widen(id)].shape)
+    let held = list.len(h.shapes[from].props)
+    let own = h.shapes[from].own
+    charge(
+        mut h,
+        shape_storage(
+            if own {
+                0
+            } else {
+                held
+            },
+        ),
+    )?
+    let slots = h.shapes[from].slot_count
+    let ragged = h.shapes[from].ragged
+    let dead = h.shapes[from].dead
+    let (take props, take index) = if own {
+        h.shapes[from].slot_count = 0
+        h.shapes[from].ragged = false
+        h.shapes[from].dead = 0
+        (
+            replace(mut h.shapes[from].props, list.new()),
+            replace(mut h.shapes[from].index, map.new()),
+        )
+    } else {
+        owe_copy(mut h, held)
+        (clone(h.shapes[from].props), clone(h.shapes[from].index))
+    }
+    let next = new_shape(mut h, take props, take index, slots, NO_HANDLE, 0)
+    h.shapes[int.widen(next)].ragged = ragged
+    h.shapes[int.widen(next)].dead = dead
+    if own {
+        gc_hand_over(mut h, from, next)
+    }
+    set_shape(mut h, id, next)
+    Ok(next)
+}
+
+/// Lets the marking of the keys that moved from shape `from` to the new shape `to` go on where it
+/// was, so that many changes to a large object during one cycle do not each read them all again.
+fn gc_hand_over(mut h: JsHeap, from: u64, to: u32) {
+    if h.gc_phase != GC_MARK || h.gc_hold || h.shapes[from].mark != h.gc_bit {
+        return
+    }
+    h.shapes[int.widen(to)].mark = h.gc_bit
+    if h.shapes[from].read == h.gc_bit {
+        h.shapes[int.widen(to)].read = h.gc_bit
+    } else if h.gc_scan == val.box_obj(KIND_SHAPE, int.narrow(from)) {
+        h.gc_scan = val.box_obj(KIND_SHAPE, to)
+    } else {
+        list.push(mut h.gc_gray, val.box_obj(KIND_SHAPE, to))
+    }
+}
+
+/// Gives the properties of object `id` new slots without gaps once more than half of its slots are
+/// dead. Its shape must have a new id that nothing has cached. Without the memory for it the gaps
+/// stay.
+fn close_gaps(mut h: JsHeap, id: u32) {
+    let oid: u64 = int.widen(id)
+    let count = list.len(h.objs[oid].slots)
+    let dead: u64 = int.widen(h.shapes[int.widen(h.objs[oid].shape)].dead)
+    if dead * 2 <= count {
+        return
+    }
+    if let Error(_) = charge(mut h, (count - dead) * bytes[u64]) {
+        return
+    }
+    let shape: u64 = int.widen(ordered_shape(mut h, id))
+    let mut slots: List[u64] = list.with_capacity(count - dead)
+    for i in 0u64 .. list.len(h.shapes[shape].props) {
+        let prop = h.shapes[shape].props[i]
+        let first: u64 = int.widen(prop.slot)
+        h.shapes[shape].props[i].slot = int.narrow(list.len(slots))
+        list.push(mut slots, h.objs[oid].slots[first])
+        if prop.kind == PROP_ACCESSOR {
+            list.push(mut slots, h.objs[oid].slots[first + 1])
+        }
+    }
+    owe_copy(mut h, count)
+    h.shapes[shape].slot_count = int.narrow(list.len(slots))
+    h.shapes[shape].dead = 0
+    h.objs[oid].slots = take slots
+    gc_rescan(mut h, val.box_obj(val.KIND_OBJ, id))
+    h.heap_bytes -= count * bytes[u64]
 }
 
 /// The ordered shape of object `id`, which stays as it is while the object changes.
@@ -1443,13 +1548,17 @@ pkg fn object_member_with(
     Ok(cost)
 }
 
-/// Puts integer keys first and in order, then strings, then symbols (ECMA-262 §10.1.11.1).
+/// Puts integer keys first and in order, then strings, then symbols (ECMA-262 §10.1.11.1), and
+/// drops the deleted ones.
 fn order_props(mut h: JsHeap, mut props: List[ShapeProp], mut index: Map[u32, u32]) {
     let count = list.len(props)
     let mut indexed: List[u64] = list.new()
     let mut named: List[ShapeProp] = list.new()
     let mut symbols: List[ShapeProp] = list.new()
     for at in 0u64 .. count {
+        if props[at].kind == PROP_GONE {
+            continue
+        }
         match key_array_index(h, props[at].key) {
             Some(index) => {
                 let wide: u64 = int.widen(index)
@@ -1469,7 +1578,7 @@ fn order_props(mut h: JsHeap, mut props: List[ShapeProp], mut index: Map[u32, u3
     }
     list.extend(mut sorted, named)
     list.extend(mut sorted, symbols)
-    for at in 0u64 .. count {
+    for at in 0u64 .. list.len(sorted) {
         map.insert(mut index, sorted[at].key, int.narrow(at))
     }
     props = take sorted
@@ -1594,6 +1703,7 @@ pkg fn materialize_function_key(
         ),
     )
     let next = new_shape(mut h, take props, take index, slot + 1u32, NO_HANDLE, 0)
+    h.shapes[int.widen(next)].dead = h.shapes[sh].dead
     set_shape(mut h, id, next)
     gc_shade(mut h, value)
     list.push(mut h.objs[oid].slots, value)
@@ -1669,6 +1779,9 @@ pkg fn redefine(
     second: u64,
 ) -> Result[(), String] {
     let oid: u64 = int.widen(id)
+    if list.len(h.shapes[int.widen(h.objs[oid].shape)].props) >= IN_PLACE_PROPS {
+        return redefine_in_place(mut h, id, prop, first, second)
+    }
     let sh: u64 = int.widen(ordered_shape(mut h, id))
     let at: u64 = int.widen(option.unwrap(map.get(h.shapes[sh].index, prop.key)))
     let old = h.shapes[sh].props[at]
@@ -1715,6 +1828,7 @@ pkg fn redefine(
         }
         let size: u32 = int.narrow(list.len(h.objs[oid].slots))
         let next = new_shape(mut h, take props, take index, size, NO_HANDLE, 0)
+        h.shapes[int.widen(next)].dead = h.shapes[sh].dead
         set_shape(mut h, id, next)
     }
     gc_shade(mut h, first)
@@ -1722,6 +1836,69 @@ pkg fn redefine(
     if pair {
         gc_shade(mut h, second)
         h.objs[oid].slots[base + 1] = second
+    }
+    Ok(())
+}
+
+/// Deleting or redefining a property of an object with this many or more changes its table in
+/// place; a smaller one gets a new table.
+const IN_PLACE_PROPS: u64 = 64
+
+/// `redefine` for a large object. A property that becomes an accessor gets two new slots at the
+/// end, and the slot it no longer uses is dead.
+fn redefine_in_place(
+    mut h: JsHeap,
+    id: u32,
+    prop: ShapeProp,
+    first: u64,
+    second: u64,
+) -> Result[(), String] {
+    let oid: u64 = int.widen(id)
+    let old = option.unwrap(shape_lookup(h, h.objs[oid].shape, prop.key))
+    let mut base: u64 = int.widen(old.slot)
+    let pair = prop.kind == PROP_ACCESSOR
+    let recast = old.kind != prop.kind
+    let changed = recast
+        || old.enumerable != prop.enumerable
+        || old.writable != prop.writable
+        || old.configurable != prop.configurable
+    if changed {
+        if recast && pair {
+            charge(mut h, bytes[u64] * 2)?
+        }
+        let sh: u64 = match renew_shape(mut h, id) {
+            Ok(next) => int.widen(next),
+            Error(take e) => {
+                if recast && pair {
+                    h.heap_bytes -= bytes[u64] * 2
+                }
+                return Error(take e)
+            },
+        }
+        let at: u64 = int.widen(option.unwrap(map.get(h.shapes[sh].index, prop.key)))
+        if recast {
+            h.shapes[sh].dead += 1
+            if pair {
+                h.objs[oid].slots[base] = val.UNDEFINED
+                base = list.len(h.objs[oid].slots)
+                list.push(mut h.objs[oid].slots, val.UNDEFINED)
+                list.push(mut h.objs[oid].slots, val.UNDEFINED)
+                h.shapes[sh].slot_count += 2
+            } else {
+                h.objs[oid].slots[base + 1] = val.UNDEFINED
+            }
+        }
+        h.shapes[sh].props[at] = prop
+        h.shapes[sh].props[at].slot = int.narrow(base)
+    }
+    gc_shade(mut h, first)
+    h.objs[oid].slots[base] = first
+    if pair {
+        gc_shade(mut h, second)
+        h.objs[oid].slots[base + 1] = second
+    }
+    if recast {
+        close_gaps(mut h, id)
     }
     Ok(())
 }
@@ -1749,13 +1926,16 @@ pkg fn create_data(mut h: JsHeap, id: u32, key: u32, value: u64) -> Result[bool,
 }
 
 pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
-    let sh_id = ordered_shape(mut h, obj_id)
-    let Some(sp) = shape_lookup(h, sh_id, key) else {
+    let Some(sp) = shape_lookup(h, h.objs[int.widen(obj_id)].shape, key) else {
         return true
     }
     if h.objs[int.widen(obj_id)].integrity >= OBJ_SEALED || !sp.configurable {
         return false
     }
+    if list.len(h.shapes[int.widen(h.objs[int.widen(obj_id)].shape)].props) >= IN_PLACE_PROPS {
+        return delete_in_place(mut h, obj_id, sp)
+    }
+    let sh_id = ordered_shape(mut h, obj_id)
     let slot_count = list.len(h.objs[int.widen(obj_id)].slots)
     let prop_count = list.len(h.shapes[int.widen(sh_id)].props)
     let removed: u64 = if sp.kind == PROP_ACCESSOR {
@@ -1802,12 +1982,44 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
             list.push(mut new_slots, old_slots[pslot + 1u64])
         }
     }
-    let sc: u32 = int.narrow(list.len(new_slots))
+    let kept = list.len(new_slots)
+    let sc: u32 = int.narrow(kept)
     let next_id = new_shape(mut h, take new_props, take new_index, sc, NO_HANDLE, 0)
     set_shape(mut h, obj_id, next_id)
     h.objs[int.widen(obj_id)].slots = take new_slots
     gc_rescan(mut h, val.box_obj(val.KIND_OBJ, obj_id))
-    h.heap_bytes -= local_copy + slot_count * bytes[u64]
+    h.heap_bytes -= local_copy + (slot_count * 2 - removed - kept) * bytes[u64]
+    true
+}
+
+/// `obj_delete` for a large object: the property `prop` keeps its place in the table and its slots
+/// until the table is ordered or its gaps are closed.
+fn delete_in_place(mut h: JsHeap, id: u32, prop: ShapeProp) -> bool {
+    let Ok(next) = renew_shape(mut h, id) else {
+        return false
+    }
+    let oid: u64 = int.widen(id)
+    let sh: u64 = int.widen(next)
+    let slot: u64 = int.widen(prop.slot)
+    let at = option.unwrap(map.remove(mut h.shapes[sh].index, prop.key))
+    h.shapes[sh].props[
+        int.widen(at)
+    ] = ShapeProp(
+        key: prop.key,
+        slot: prop.slot,
+        kind: PROP_GONE,
+        enumerable: false,
+        writable: false,
+        configurable: false,
+    )
+    h.shapes[sh].ragged = true
+    h.shapes[sh].dead += 1
+    h.objs[oid].slots[slot] = val.UNDEFINED
+    if prop.kind == PROP_ACCESSOR {
+        h.shapes[sh].dead += 1
+        h.objs[oid].slots[slot + 1] = val.UNDEFINED
+    }
+    close_gaps(mut h, id)
     true
 }
 
@@ -2420,6 +2632,9 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
         used += end - from
         if end >= count {
             h.gc_scan = val.UNDEFINED
+            if kind == KIND_SHAPE {
+                h.shapes[id].read = h.gc_bit
+            }
         } else {
             h.gc_scan_at = end
         }
@@ -2947,6 +3162,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 edge: 0,
                 own: false,
                 ragged: false,
+                dead: 0,
+                read: bit,
             )
             list.push(mut h.free_shapes, id)
             freed

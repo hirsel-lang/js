@@ -1341,11 +1341,8 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
 
 /// Advances the innermost native continuation whose callback has returned.
 pkg fn advance_callback_work(mut vm: Vm) -> Result[bool, u64] {
-    let ready = match list.last(vm.callback_work) {
-        Some(top) => top.depth == list.len(vm.frames),
-        None => false,
-    }
-    if !ready {
+    let pending = list.len(vm.callback_work)
+    if pending == 0 || vm.callback_work[pending - 1].depth != list.len(vm.frames) {
         return Ok(false)
     }
     let mut work = option.unwrap(list.pop(mut vm.callback_work))
@@ -1528,17 +1525,20 @@ fn await_call(mut vm: Vm, called: Result[(), u64], take attempt: CallbackNext) -
     Ok(())
 }
 
+fn top_unwound(vm: Vm) -> bool {
+    let pending = list.len(vm.callback_work)
+    if pending == 0 {
+        return false
+    }
+    let depth = list.len(vm.frames)
+    let top = view vm.callback_work[pending - 1]
+    top.depth >= depth && !(top.awaiting && top.depth == depth && catches(top.op))
+}
+
 /// Drops native continuations whose pending callback frame was unwound by an exception.
 pkg fn drop_unwound_callback_work(mut vm: Vm) {
     loop {
-        let depth = list.len(vm.frames)
-        let stale = match list.last(vm.callback_work) {
-            Some(
-                top,
-            ) => top.depth >= depth && !(top.awaiting && top.depth == depth && catches(top.op)),
-            None => false,
-        }
-        if !stale {
+        if !top_unwound(vm) {
             return
         }
         let work = option.unwrap(list.pop(mut vm.callback_work))

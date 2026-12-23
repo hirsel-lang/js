@@ -27,9 +27,6 @@ These are left out on purpose:
 - A cell's source is at most 8 KB, and a cell stops at its step limit.
 - `this` at the top level is `undefined`, as in a module.
 
-A `RegExp` with its own `exec` method is refused with a `TypeError` by `test` and by the
-string operations, which match with the built-in one.
-
 ## Code Mode
 
 Compile the source and its exact-name tool bindings with `codemode_compile`.

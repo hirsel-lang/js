@@ -20,6 +20,8 @@ scoped type Parser {
     grouped: Map[u32, bool],
     // Object literals that are valid only once they become a pattern.
     pattern_only: Map[u32, val.Span],
+    // Colons that must follow the expression being read: for its conditionals and its `case`.
+    colons_due: u32,
     depth: u32,
     max_depth: u32
 }
@@ -254,242 +256,205 @@ fn skip_ts_type_params(mut p: Parser) -> bool {
         return false
     }
     let save = p.pos
-    let _ = advance(mut p)
-    let mut angle: u32 = 1u32
-    let mut paren: u32 = 0u32
-    let mut brace: u32 = 0u32
-    let mut bracket: u32 = 0u32
-    while angle > 0u32 {
-        match cur_kind(p) {
-            Eof => {
-                p.pos = save;
-                return false
-            },
-            Semi => {
-                p.pos = save;
-                return false
-            },
+    let mut open = 0u32
+    loop {
+        let closed = match cur_kind(p) {
             Lt => {
-                angle += 1u32;
-                let _ = advance(mut p)
+                open += 1u32
+                0u32
             },
-            Gt => {
-                if paren == 0u32 && brace == 0u32 && bracket == 0u32 {
-                    angle -= 1u32
+            Gt => 1u32,
+            GtGt => 2u32,
+            GtGtGt => 3u32,
+            LParen | LBrace | LBracket | TplHead(_) => {
+                if !skip_balanced(mut p) {
+                    break
                 }
-                let _ = advance(mut p)
+                continue
             },
-            GtGt => {
-                if paren == 0u32 && brace == 0u32 && bracket == 0u32 {
-                    if angle >= 2u32 {
-                        angle -= 2u32
-                    } else {
-                        p.pos = save;
-                        return false
-                    }
-                }
-                let _ = advance(mut p)
-            },
-            LParen => {
-                paren += 1u32;
-                let _ = advance(mut p)
-            },
-            RParen => {
-                if paren > 0u32 {
-                    paren -= 1u32
-                } else {
-                    p.pos = save;
-                    return false
-                };
-                let _ = advance(mut p)
-            },
-            LBrace => {
-                brace += 1u32;
-                let _ = advance(mut p)
-            },
-            RBrace => {
-                if brace > 0u32 {
-                    brace -= 1u32
-                } else {
-                    p.pos = save;
-                    return false
-                };
-                let _ = advance(mut p)
-            },
-            LBracket => {
-                bracket += 1u32;
-                let _ = advance(mut p)
-            },
-            RBracket => {
-                if bracket > 0u32 {
-                    bracket -= 1u32
-                } else {
-                    p.pos = save;
-                    return false
-                };
-                let _ = advance(mut p)
-            },
-            _ => {
-                let _ = advance(mut p)
-            },
+            RParen | RBrace | RBracket | TplMid(_) | TplTail(_) | Semi | Eof => break,
+            _ => 0u32,
+        }
+        if closed > open {
+            break
+        }
+        open -= closed
+        let _ = advance(mut p)
+        if open == 0u32 {
+            return true
         }
     }
+    p.pos = save
+    false
+}
+
+// The offset after the bracketed group, or the template with its holes, that opens at `at`.
+fn past_group(p: Parser, at: u64) -> Option[u64] {
+    let mut depth = 0u32
+    let mut end = at
+    loop {
+        match peek_at(p, end).kind {
+            LParen | LBrace | LBracket | TplHead(_) => {
+                depth += 1u32
+            },
+            RParen | RBrace | RBracket | TplTail(_) => {
+                depth -= 1u32
+            },
+            Eof => return None,
+            _ => {},
+        }
+        end += 1
+        if depth == 0u32 {
+            return Some(end)
+        }
+    }
+}
+
+fn skip_balanced(mut p: Parser) -> bool {
+    let Some(size) = past_group(p, 0) else {
+        return false
+    }
+    val.compile_charge(mut p.meter, size, 0)
+    p.pos += size
     true
 }
 
 // Skip a TS type expression starting after `:`, `as`, `satisfies`, `=`.
 fn skip_ts_type(mut p: Parser) -> Result[(), val.Diagnostic] {
-    enter(mut p)?
-    skip_ts_type_inner(mut p, 0u32)
-    p.depth -= 1u32
-    Ok(())
+    if scan_ts_type(mut p) {
+        Ok(())
+    } else {
+        Error(err_here(p, string.from("expected a type")))
+    }
 }
 
-fn skip_ts_type_inner(mut p: Parser, min_nest: u32) {
-    let mut paren: u32 = 0u32
-    let mut brace: u32 = 0u32
-    let mut bracket: u32 = 0u32
-    let mut angle: u32 = 0u32
-    let _ = min_nest
-    // Consume leading `|` or `&`
-    if cur_kind(p) == Pipe || cur_kind(p) == Amp {
-        let _ = advance(mut p)
-    }
-    let mut expect_atom = true
+fn scan_ts_type(mut p: Parser) -> bool {
+    // Conditional types that still wait for their `?`, and then for their `:`.
+    let mut tests = 0u32
+    let mut branches = 0u32
     loop {
-        let k = cur_kind(p)
-        if paren == 0u32 && brace == 0u32 && bracket == 0u32 && angle == 0u32 {
-            if k == Eof
-                || k == Semi
-                || k == Comma
-                || k == RParen
-                || k == RBracket
-                || k == RBrace
-                || k == Eq {
-                break
+        while cur_kind(p) == Pipe || cur_kind(p) == Amp || type_operator(p) {
+            let _ = advance(mut p)
+        }
+        let constructor = eat(mut p, KwNew)
+        let generic = skip_ts_type_params(mut p)
+        if constructor || generic || (cur_kind(p) == LParen && starts_function_type(p)) {
+            if cur_kind(p) != LParen || !skip_balanced(mut p) || !eat(mut p, Arrow) {
+                return false
             }
-            if (k == KwOf || k == KwIn || k == LBrace) && !expect_atom {
-                break
+            continue
+        }
+        if !scan_type_atom(mut p) {
+            return false
+        }
+        if cur_kind(p) == Pipe || cur_kind(p) == Amp {
+            continue
+        }
+        if !cur(p).line_before {
+            if cur_kind(p) == Ident(string.from("is")) {
+                let _ = advance(mut p)
+                continue
             }
-            if !expect_atom && cur(p).line_before {
-                if k != Pipe
-                    && k != Amp
-                    && k != Question
-                    && k != Colon
-                    && k != LBracket
-                    && k != Dot
-                    && k != Lt {
-                    break
-                }
+            if eat(mut p, KwExtends) {
+                tests += 1u32
+                continue
             }
         }
-        match k {
-            Eof => break,
-            LParen => {
-                paren += 1u32;
-                let _ = advance(mut p);
-                expect_atom = true
-            },
-            RParen => {
-                if paren > 0u32 {
-                    paren -= 1u32
-                };
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            LBrace => {
-                brace += 1u32;
-                let _ = advance(mut p);
-                expect_atom = true
-            },
-            RBrace => {
-                if brace > 0u32 {
-                    brace -= 1u32
-                };
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            LBracket => {
-                bracket += 1u32;
-                let _ = advance(mut p);
-                expect_atom = true
-            },
-            RBracket => {
-                if bracket > 0u32 {
-                    bracket -= 1u32
-                };
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            Lt => {
-                angle += 1u32;
-                let _ = advance(mut p);
-                expect_atom = true
-            },
-            Gt => {
-                if angle > 0u32 {
-                    angle -= 1u32
-                };
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            GtGt => {
-                if angle >= 2u32 {
-                    angle -= 2u32
-                } else {
-                    angle = 0u32
+        if tests > 0u32 && eat(mut p, Question) {
+            tests -= 1u32
+            branches += 1u32
+            continue
+        }
+        if branches > 0u32 && eat(mut p, Colon) {
+            branches -= 1u32
+            continue
+        }
+        return true
+    }
+}
+
+// A word such as `keyof` that takes the type after it.
+fn type_operator(p: Parser) -> bool {
+    let next = peek_at(p, 1u64)
+    if next.line_before {
+        return false
+    }
+    let named = as_prop_name(next.kind) != None
+    match cur_kind(p) {
+        KwAbstract => next.kind == KwNew,
+        KwReadonly => named || next.kind == LBracket || next.kind == LParen,
+        Ident(word) if word == "keyof" || word == "unique" => {
+            named || next.kind == LParen || next.kind == LBrace || next.kind == LBracket
+        },
+        Ident(word) if word == "infer" || word == "asserts" => {
+            named && next.kind != KwExtends && next.kind != Ident(string.from("is"))
+        },
+        _ => false,
+    }
+}
+
+// Whether the `(` here opens the parameters of a function type and not a type in parentheses.
+fn starts_function_type(p: Parser) -> bool {
+    let first = peek_at(p, 1u64).kind
+    if first == RParen || first == DotDotDot {
+        return true
+    }
+    let mut after = 2u64
+    if first == LBrace || first == LBracket {
+        let Some(end) = past_group(p, 1) else {
+            return false
+        }
+        after = end
+    } else if first != KwThis && as_ident(first) == None {
+        return false
+    }
+    match peek_at(p, after).kind {
+        Colon | Comma | Question | Eq => true,
+        RParen => peek_at(p, after + 1).kind == Arrow,
+        _ => false,
+    }
+}
+
+fn scan_type_atom(mut p: Parser) -> bool {
+    match cur_kind(p) {
+        LParen | LBrace | LBracket | TplHead(_) => if !skip_balanced(mut p) {
+            return false
+        },
+        TplNoSub(_) | Str(_) | Num(_) | BigIntLit(_) => {
+            let _ = advance(mut p)
+        },
+        Minus => {
+            let _ = advance(mut p)
+            let _ = advance(mut p)
+        },
+        _ => {
+            if cur_kind(p) == KwTypeof {
+                let _ = advance(mut p)
+            }
+            if as_prop_name(cur_kind(p)) == None {
+                return false
+            }
+            if eat(mut p, KwImport) {
+                if cur_kind(p) != LParen || !skip_balanced(mut p) {
+                    return false
                 }
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            GtGtGt => {
-                if angle >= 3u32 {
-                    angle -= 3u32
-                } else {
-                    angle = 0u32
-                }
-                let _ = advance(mut p);
-                expect_atom = false
-            },
-            _ => {
-                if k == Pipe
-                    || k == Amp
-                    || k == Arrow
-                    || k == Question
-                    || k == Colon
-                    || k == KwExtends
-                    || k == KwAs
-                    || k == KwReadonly
-                    || k == KwTypeof {
-                    let _ = advance(mut p);
-                    expect_atom = true
-                } else if !expect_atom
-                    && paren == 0u32
-                    && brace == 0u32
-                    && bracket == 0u32
-                    && angle == 0u32 {
-                    match k {
-                        Dot => {
-                            let _ = advance(mut p);
-                            expect_atom = true
-                        },
-                        KwExtends => {
-                            let _ = advance(mut p);
-                            expect_atom = true
-                        },
-                        Ident(s) if s == "is" => {
-                            let _ = advance(mut p);
-                            expect_atom = true
-                        },
-                        _ => break,
-                    }
-                } else {
-                    let _ = advance(mut p)
-                    expect_atom = false
-                }
-            },
+            } else {
+                let _ = advance(mut p)
+            }
+            while eat(mut p, Dot) {
+                let _ = advance(mut p)
+            }
+            if !cur(p).line_before {
+                let _ = skip_ts_type_params(mut p)
+            }
+        },
+    }
+    while cur_kind(p) == LBracket && !cur(p).line_before {
+        if !skip_balanced(mut p) {
+            return false
         }
     }
+    true
 }
 
 fn skip_balanced_braces(mut p: Parser) -> Result[(), val.Diagnostic] {
@@ -537,6 +502,7 @@ pkg fn parse(
         super_property: false,
         grouped: map.new(),
         pattern_only: map.new(),
+        colons_due: 0u32,
         depth: 0u32,
         max_depth: max_depth,
     )
@@ -1134,7 +1100,7 @@ fn parse_switch(mut p: Parser) -> Result[u32, val.Diagnostic] {
     let mut has_default = false
     while cur_kind(p) != RBrace && cur_kind(p) != Eof {
         let test = if eat(mut p, KwCase) {
-            let e = parse_expr(mut p)?
+            let e = parse_expr_before(mut p, 1u32)?
             let _ = expect(mut p, Colon, string.from("expected ':' after case"))?
             Some(e)
         } else if cur_kind(p) == KwDefault {
@@ -1758,25 +1724,37 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
 
 // ---- Expressions ----
 fn parse_expr(mut p: Parser) -> Result[u32, val.Diagnostic] {
+    parse_expr_before(mut p, 0u32)
+}
+
+fn parse_expr_before(mut p: Parser, colons: u32) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
-    let first = parse_assign(mut p)?
+    let first = parse_assign_before(mut p, colons, true)?
     if cur_kind(p) != Comma {
         return Ok(first)
     }
     let mut seq: List[u32] = list.new()
     list.push(mut seq, first)
     while eat(mut p, Comma) {
-        list.push(mut seq, parse_assign(mut p)?)
+        list.push(mut seq, parse_assign_before(mut p, colons, true)?)
     }
     Ok(add_expr(mut p, ESeq(take seq), sp))
 }
 
 fn parse_expr_no_in(mut p: Parser) -> Result[u32, val.Diagnostic] {
-    parse_assign_impl(mut p, false)
+    parse_assign_before(mut p, 0u32, false)
 }
 
 fn parse_assign(mut p: Parser) -> Result[u32, val.Diagnostic] {
-    parse_assign_impl(mut p, true)
+    parse_assign_before(mut p, 0u32, true)
+}
+
+fn parse_assign_before(mut p: Parser, colons: u32, allow_in: bool) -> Result[u32, val.Diagnostic] {
+    let outer = p.colons_due
+    p.colons_due = colons
+    let res = parse_assign_impl(mut p, allow_in)
+    p.colons_due = outer
+    take res
 }
 
 fn assign_op_of(k: lex.TokKind) -> Option[ast.AssignOp] {
@@ -1913,11 +1891,7 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
         }
     }
     // Generic arrow `<T>(...) =>` or parenthesized `(...) =>`
-    let has_tp = if cur_kind(p) == Lt {
-        skip_ts_type_params(mut p)
-    } else {
-        false
-    }
+    let _ = skip_ts_type_params(mut p)
     if cur_kind(p) != LParen {
         p.pos = save_pos
         return Ok(None)
@@ -1938,13 +1912,9 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
         p.pos = save_pos
         return Ok(None)
     }
-    if cur_kind(p) == Colon {
-        let _ = advance(mut p)
-        skip_ts_type_inner(mut p, 0u32)
-    }
-    let is_arrow = cur_kind(p) == Arrow && !cur(p).line_before
+    let typed = eat(mut p, Colon) && scan_ts_type(mut p)
+    let is_arrow = cur_kind(p) == Arrow && !cur(p).line_before && (!typed || colons_follow(p))
     if !is_arrow {
-        let _ = has_tp
         p.pos = save_pos
         return Ok(None)
     }
@@ -1982,7 +1952,76 @@ fn parse_arrow_body(mut p: Parser) -> Result[ast.FnBody, val.Diagnostic] {
     if cur_kind(p) == LBrace {
         Ok(BBlock(parse_block_stmts(mut p)?))
     } else {
-        Ok(BExpr(parse_assign(mut p)?))
+        Ok(BExpr(parse_assign_impl(mut p, true)?))
+    }
+}
+
+// In `a ? (b) : c => d` the colon belongs to the conditional. The arrow at the cursor has the
+// return type before it only when enough colons are left for what surrounds it.
+fn colons_follow(p: Parser) -> bool {
+    let mut due = p.colons_due
+    let mut at = 1u64
+    if due > 0u32 && peek_at(p, at).kind == LBrace {
+        let Some(end) = past_group(p, at) else {
+            return false
+        }
+        if peek_at(p, end).kind != Colon {
+            return false
+        }
+        at = end
+    }
+    let mut inner = 0u32
+    let mut ended = false
+    while due > 0u32 {
+        let next = peek_at(p, at)
+        if ended && next.line_before && starts_statement(next.kind) {
+            return false
+        }
+        ended = ends_expression(next.kind)
+        match next.kind {
+            LParen | LBrace | LBracket | TplHead(_) => {
+                let Some(end) = past_group(p, at) else {
+                    return false
+                }
+                at = end
+                ended = true
+                continue
+            },
+            // The name after a dot may be a keyword.
+            Dot | QuestionDot if as_prop_name(peek_at(p, at + 1).kind) != None => {
+                at += 1
+                ended = true
+            },
+            RParen | RBrace | RBracket | TplMid(_) | TplTail(_) => return false,
+            Semi | Comma | KwCase | KwDefault | Eof => return false,
+            Question => {
+                inner += 1u32
+            },
+            Colon => if inner > 0u32 {
+                inner -= 1u32
+            } else {
+                due -= 1u32
+            },
+            _ => {},
+        }
+        at += 1
+    }
+    true
+}
+
+fn ends_expression(k: lex.TokKind) -> bool {
+    match k {
+        TplNoSub(_) | Num(_) | BigIntLit(_) | Str(_) | Regex(_, _) => true,
+        KwThis | KwTrue | KwFalse | KwNull | KwUndefined => true,
+        _ => as_ident(k) != None,
+    }
+}
+
+fn starts_statement(k: lex.TokKind) -> bool {
+    match k {
+        KwIn | KwInstanceof | KwExtends => false,
+        LBrace | Num(_) | BigIntLit(_) | Str(_) | PrivIdent(_) => true,
+        _ => as_prop_name(k) != None,
     }
 }
 
@@ -1990,7 +2029,7 @@ fn parse_cond(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnostic] {
     let sp = cur_span(p)
     let test = parse_bin(mut p, 1u8, allow_in)?
     if eat(mut p, Question) {
-        let cons = parse_assign(mut p)?
+        let cons = parse_assign_before(mut p, p.colons_due + 1u32, true)?
         let _ = expect(mut p, Colon, string.from("expected ':' in conditional expression"))?
         let alt = parse_assign_impl(mut p, allow_in)?
         return Ok(add_expr(mut p, ECond(test, cons, alt), sp))

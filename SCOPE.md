@@ -81,7 +81,7 @@ the reflection it would need to be observed fully is outside the surface.
   lastIndex, exec, test, flags g i m s y u, groups, lookarounds and
   backreferences, subject to the regex budgets in README.md. A Unicode
   property without data in the package, such as Emoji, is a SyntaxError. test and the String
-  operations refuse a RegExp whose exec is not the built-in one.
+  operations call the exec a RegExp has. The Symbol.match family is refused.
 - Map and Set insertion order, size, lookup, modification, clear, keys,
   values, entries and forEach. Map.groupBy and Set union, intersection and
   difference. WeakMap get, set, has and delete with object and non-registered

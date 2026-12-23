@@ -105,6 +105,7 @@ pkg type CallbackOp: send =
     | ErrorText(ErrorTextWork)
     | ToKey(CoerceWork)
     | Prepare(PrepareWork)
+    | OwnExec(Box[ExecWork])
 
 pkg type CallbackWork: send {
     // Out of line: the driver moves a continuation at every step, and the operation is large.
@@ -805,6 +806,9 @@ fn prepare_callback_op(
         if !public_iterator(vm, recv) {
             return Err_type(mut vm, "invalid iterator receiver")
         }
+        if vm.h.objs[int.widen(val.unbox_handle(recv))].sub_kind == heap.SUB_REGEX_MATCHES {
+            return Ok(OwnExec(box.new(start_next_match(vm, recv))))
+        }
         return Ok(Cursor(CursorWork(
             cursor: recv,
             index: 0,
@@ -894,8 +898,10 @@ fn prepare_callback_op(
     }
     if uses_regex_work(bid, args) {
         let mut work = start_regex_work(vm, bid, recv, args)
-        if bid != B_RE_EXEC && bid != B_RE_FLAGS && val.is_kind(work.regex, val.KIND_REGEX) {
-            check_exec(mut vm, work.regex)?
+        if bid != B_RE_EXEC && bid != B_RE_FLAGS {
+            if own_exec(mut vm, bid, work.regex)? {
+                return Ok(OwnExec(box.new(start_own_exec(mut vm, bid, recv, args)?)))
+            }
         }
         if bid == B_STR_SPLIT {
             work.limit = split_limit(mut vm, args)?
@@ -909,6 +915,10 @@ fn prepare_callback_op(
         return Ok(Collection(start_collection_work(mut vm, bid, recv, args)?))
     }
     if bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL {
+        let pattern = arg_or(args, 0)
+        if val.is_kind(pattern, val.KIND_REGEX) && own_exec(mut vm, bid, pattern)? {
+            return Ok(OwnExec(box.new(start_own_exec(mut vm, bid, recv, args)?)))
+        }
         return Ok(Replace(start_replace_work(mut vm, bid, recv, args)?))
     }
     if bid == B_JSON_STRINGIFY {
@@ -993,6 +1003,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
             array_edit_step(mut vm, mut work, reply)
         },
         Regex(mut work) => regex_step(mut vm, mut work, reply),
+        OwnExec(mut work) => own_exec_step(mut vm, mut work, reply),
         Args(mut work) => args_step(mut vm, mut work, reply),
         Keyed(mut work) => keyed_step(mut vm, mut work, reply),
         OpCoercion(mut work) => primitive_op_step(mut vm, mut work, reply),
@@ -1058,6 +1069,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Resize(w) => w.unfilled,
         ArrayEdit(w) => w.reserved,
         Regex(w) => w.reserved + w.match_reservation + piece_reservation(w.piece),
+        OwnExec(w) => w.reserved + piece_reservation(w.piece),
         Args(w) => w.reserved,
         Keyed(_) => 0,
         OpCoercion(_) => 0,
@@ -1260,6 +1272,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root_list(mut roots, w.out)
             heap.root(mut roots, w.named.object)
         },
+        OwnExec(w) => exec_roots(w, mut roots),
         Args(w) => args_roots(w, mut roots),
         Keyed(w) => keyed_roots(w, mut roots),
         OpCoercion(w) => {

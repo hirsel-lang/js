@@ -968,6 +968,19 @@ fn delete_property(mut vm: Vm, target: u64, key: u32) -> bool {
     true
 }
 
+fn makes_prototype(vm: Vm, closure: heap.JsClosure) -> bool {
+    let proto = view vm.prog.protos[int.widen(closure.proto_idx)]
+    proto.is_generator || (closure.home == val.UNDEFINED && !proto.is_arrow && !proto.is_async)
+}
+
+fn generator_prototype(vm: Vm, is_async: bool) -> u32 {
+    if is_async {
+        vm.h.proto_async_gen
+    } else {
+        vm.h.proto_generator
+    }
+}
+
 // A function retains one prototype across reads, constructions and instanceof.
 // Materialize it lazily, so calls that never observe it need no allocation.
 fn ordinary_prototype(mut vm: Vm, fn_v: u64) -> Result[u32, u64] {
@@ -977,14 +990,12 @@ fn ordinary_prototype(mut vm: Vm, fn_v: u64) -> Result[u32, u64] {
         return Ok(current)
     }
     let pid: u64 = int.widen(vm.h.closures[cid].proto_idx)
-    if (vm.h.closures[cid].home != val.UNDEFINED && !vm.prog.protos[pid].is_generator)
-        || vm.prog.protos[pid].is_arrow
-        || vm.prog.protos[pid].is_async {
+    if !makes_prototype(vm, vm.h.closures[cid]) {
         return Ok(heap.NO_HANDLE)
     }
     let is_gen = vm.prog.protos[pid].is_generator
     let parent = if is_gen {
-        vm.h.proto_generator
+        generator_prototype(vm, vm.prog.protos[pid].is_async)
     } else {
         vm.h.proto_object
     }
@@ -1066,24 +1077,6 @@ fn read_prop(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     } else if is_callable(target) {
         if let Some(read) = function_read(mut vm, target, key)? {
             return Ok(read)
-        }
-    } else if val.is_kind(target, val.KIND_GEN) {
-        let is_async = vm.h.gens[int.widen(val.unbox_handle(target))].is_async
-        if is_async
-            && key == heap.key_from_sym(heap.SYM_ASYNC_ITERATOR)
-            && option.is_none(own_prop(vm, target, key)) {
-            return match mk_native(mut vm, B_ITER_SELF, "[Symbol.asyncIterator]") {
-                Ok(f) => Ok(Value(f)),
-                Error(take e) => Err_range(mut vm, take e),
-            }
-        }
-        if !is_async
-            && key == heap.key_from_sym(heap.SYM_ITERATOR)
-            && option.is_none(own_prop(vm, target, key)) {
-            return match mk_native(mut vm, B_ITER_SELF, "[Symbol.iterator]") {
-                Ok(f) => Ok(Value(f)),
-                Error(take e) => Err_range(mut vm, take e),
-            }
         }
     }
     read_found(mut vm, target, key)
@@ -3452,27 +3445,16 @@ fn exec_op(
             )
             if starting {
                 let is_async = vm.prog.protos[p_idx].is_async
-                let gen_proto = if is_async {
-                    vm.h.proto_generator
-                } else {
-                    let fn_v = val.box_obj(val.KIND_CLOSURE, f.closure)
-                    if let Some(prop) = own_prop(vm, fn_v, vm.key_prototype) {
-                        let pv = vm.h.objs[int.widen(own_props(vm, fn_v))].slots[
-                            int.widen(prop.slot)
-                        ]
-                        if iter_object(pv) {
-                            member_object(mut vm, pv)?
-                        } else {
-                            vm.h.proto_generator
-                        }
+                let fn_v = val.box_obj(val.KIND_CLOSURE, f.closure)
+                let gen_proto = if let Some(prop) = own_prop(vm, fn_v, vm.key_prototype) {
+                    let pv = vm.h.objs[int.widen(own_props(vm, fn_v))].slots[int.widen(prop.slot)]
+                    if iter_object(pv) {
+                        member_object(mut vm, pv)?
                     } else {
-                        let p = ordinary_prototype(mut vm, fn_v)?
-                        if p != heap.NO_HANDLE {
-                            p
-                        } else {
-                            vm.h.proto_generator
-                        }
+                        generator_prototype(vm, is_async)
                     }
+                } else {
+                    ordinary_prototype(mut vm, fn_v)?
                 }
                 let id = match heap.alloc_gen(mut vm.h, is_async, gen_proto, take suspended) {
                     Ok(x) => x,
@@ -3763,7 +3745,11 @@ fn dispatch_call(
                         && bid <= B_WEAKMAP_DELETE
                         && !val.is_kind(target, val.KIND_WEAKMAP)
                 )
-                || ((bid == B_RE_EXEC || bid == B_RE_TEST) && !val.is_kind(target, val.KIND_REGEX))
+                || (
+                    (bid == B_RE_EXEC || bid == B_RE_TEST)
+                        && !val.is_kind(target, val.KIND_REGEX)
+                        && (bid == B_RE_EXEC || !iter_object(target))
+                )
                 || (
                     (
                         (bid >= B_DATE_GET_TIME && bid <= B_DATE_TO_ISO)
@@ -4093,10 +4079,6 @@ fn check_instanceof(mut vm: Vm, lhs: u64, rhs: u64) -> Result[bool, u64] {
         } else {
             let proto = ordinary_prototype(mut vm, rhs)?
             if proto == heap.NO_HANDLE {
-                let pid = vm.h.closures[int.widen(val.unbox_handle(rhs))].proto_idx
-                if vm.prog.protos[int.widen(pid)].is_generator {
-                    return Ok(false)
-                }
                 return Err_type(mut vm, "instanceof requires an object prototype")
             }
             proto

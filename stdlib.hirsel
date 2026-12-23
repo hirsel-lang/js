@@ -1135,12 +1135,7 @@ fn has_unstored_key(vm: Vm, receiver: u64, key: u32) -> bool {
         return false
     }
     let closure = view vm.h.closures[id]
-    closure.class_proto != heap.NO_HANDLE
-        || (
-            closure.home == val.UNDEFINED
-                && !vm.prog.protos[int.widen(closure.proto_idx)].is_arrow
-                && !vm.prog.protos[int.widen(closure.proto_idx)].is_async
-        )
+    closure.class_proto != heap.NO_HANDLE || makes_prototype(vm, closure)
 }
 
 fn box_primitive(mut vm: Vm, v: u64) -> Result[u64, u64] {

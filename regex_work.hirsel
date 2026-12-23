@@ -287,24 +287,6 @@ fn start_regex_work(vm: Vm, bid: u32, recv: u64, args: List[u64]) -> RegexWork {
     )
 }
 
-/// The string and `test` operations match with the built-in `exec`. A RegExp that has another one
-/// is refused, because its result would be ignored.
-fn check_exec(mut vm: Vm, regex: u64) -> Result[(), u64] {
-    if vm.h.regexes[int.widen(val.unbox_handle(regex))].props == heap.NO_HANDLE {
-        let proto = view vm.h.objs[int.widen(vm.h.proto_regex)]
-        if let Some(prop) = heap.shape_lookup(vm.h, proto.shape, vm.key_exec) {
-            if prop.kind == heap.PROP_DATA
-                && native_is(vm, proto.slots[int.widen(prop.slot)], B_RE_EXEC) {
-                return Ok(())
-            }
-        }
-    }
-    match read_prop(mut vm, regex, vm.key_exec)? {
-        Value(method) if native_is(vm, method, B_RE_EXEC) || !is_callable(method) => Ok(()),
-        _ => Err_type(mut vm, "a RegExp with its own exec method is not supported here"),
-    }
-}
-
 fn split_limit(mut vm: Vm, args: List[u64]) -> Result[u64, u64] {
     let value = arg_or(args, 1)
     if value == val.UNDEFINED {

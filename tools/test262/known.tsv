@@ -324,8 +324,6 @@ test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-ne
 test/built-ins/RegExp/CharacterClassEscapes/character-class-word-class-escape-positive-cases.js	fail
 test/built-ins/RegExp/S15.10.4.1_A5_T3.js	fail
 test/built-ins/RegExp/S15.10.4.1_A8_T11.js	fail
-test/built-ins/RegExp/named-groups/groups-object-subclass-sans.js	fail
-test/built-ins/RegExp/named-groups/groups-object-subclass.js	fail
 test/built-ins/RegExp/prop-desc.js	fail
 test/built-ins/RegExp/property-escapes/generated/ASCII.js	limit
 test/built-ins/RegExp/property-escapes/generated/ASCII_Hex_Digit.js	limit
@@ -846,7 +844,6 @@ test/language/expressions/async-arrow-function/prototype.js	fail
 test/language/expressions/async-function/named-returns-async-arrow-returns-newtarget.js	fail
 test/language/expressions/async-function/named-returns-async-function-returns-newtarget.js	fail
 test/language/expressions/async-function/named-strict-error-reassign-fn-name-in-body-in-eval.js	fail
-test/language/expressions/async-generator/default-proto.js	fail
 test/language/expressions/async-generator/named-strict-error-reassign-fn-name-in-body-in-eval.js	fail
 test/language/expressions/await/await-BindingIdentifier-in-global.js	fail
 test/language/expressions/await/await-in-global.js	fail

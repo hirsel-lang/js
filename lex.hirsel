@@ -1323,24 +1323,27 @@ pkg fn tokenize(
                     lx.pos += 1u64;
                     Lt
                 },
-                b'>' => if b1 == b'>' && b2 == b'>' && b3 == b'=' {
-                    lx.pos += 4u64;
-                    GtGtGtEq
-                } else if b1 == b'>' && b2 == b'>' {
-                    lx.pos += 3u64;
-                    GtGtGt
-                } else if b1 == b'>' && b2 == b'=' {
-                    lx.pos += 3u64;
-                    GtGtEq
-                } else if b1 == b'>' {
-                    lx.pos += 2u64;
-                    GtGt
-                } else if b1 == b'=' {
-                    lx.pos += 2u64;
-                    Ge
-                } else {
-                    lx.pos += 1u64;
-                    Gt
+                b'>' => {
+                    let mut run = 1u64
+                    while run < 3 && start + run < n && lx.src[start + run] == b'>' {
+                        run += 1
+                    }
+                    // `>=>` only ends a type before an arrow, so its `=` belongs to the arrow.
+                    let equals = start + run < n
+                        && lx.src[start + run] == b'='
+                        && !(start + run + 1 < n && lx.src[start + run + 1] == b'>')
+                    lx.pos += run
+                    if equals {
+                        lx.pos += 1
+                    }
+                    match (run, equals) {
+                        (3u64, true) => GtGtGtEq,
+                        (3u64, false) => GtGtGt,
+                        (2u64, true) => GtGtEq,
+                        (2u64, false) => GtGt,
+                        (_, true) => Ge,
+                        _ => Gt,
+                    }
                 },
                 b'&' => if b1 == b'&' && b2 == b'=' {
                     lx.pos += 3u64;

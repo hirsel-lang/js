@@ -923,9 +923,6 @@ fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNex
         string.from("RegExp")
     } else if val.is_kind(target, val.KIND_BYTES) {
         string.from("Uint8Array")
-    } else if val.is_kind(target, val.KIND_GEN)
-        && vm.h.gens[int.widen(val.unbox_handle(target))].is_async {
-        string.from("AsyncGenerator")
     } else {
         string.from("Object")
     }

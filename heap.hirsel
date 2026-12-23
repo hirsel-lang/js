@@ -130,6 +130,9 @@ pkg const SUB_GENERIC_VALUES: u8 = 20u8
 
 pkg const SUB_GENERIC_ENTRIES: u8 = 21u8
 
+/// The matches a guest `exec` finds, read one at a time.
+pkg const SUB_REGEX_MATCHES: u8 = 22u8
+
 pkg const OBJ_EXTENSIBLE: u8 = 0u8
 
 pkg const OBJ_NON_EXTENSIBLE: u8 = 1u8
@@ -437,6 +440,9 @@ pkg type JsHeap: send {
     proto_bytes: u32,
     proto_generator: u32,
     proto_gen_fn: u32,
+    // Made only for a program with an async generator.
+    proto_async_gen: u32,
+    proto_async_gen_fn: u32,
     proto_iterator: u32,
     // %Array.prototype.values%, which an arguments object takes whatever the guest changes.
     array_values: u64,
@@ -564,6 +570,8 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_bytes: NO_HANDLE,
         proto_generator: NO_HANDLE,
         proto_gen_fn: NO_HANDLE,
+        proto_async_gen: NO_HANDLE,
+        proto_async_gen_fn: NO_HANDLE,
         proto_iterator: NO_HANDLE,
         array_values: val.UNDEFINED,
         throw_type_error: val.UNDEFINED,
@@ -2420,6 +2428,8 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_bytes)
     gc_shade_obj(mut h, h.proto_generator)
     gc_shade_obj(mut h, h.proto_gen_fn)
+    gc_shade_obj(mut h, h.proto_async_gen)
+    gc_shade_obj(mut h, h.proto_async_gen_fn)
     gc_shade_obj(mut h, h.proto_iterator)
     let mut ri: u64 = 0u64
     while ri < list.len(h.reg_syms) {

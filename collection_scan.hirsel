@@ -16,6 +16,7 @@ fn public_iterator(vm: Vm, v: u64) -> bool {
         || kind == heap.SUB_ITER_KEYS
         || kind == heap.SUB_ITER_ENTRIES
         || generic_cursor(kind)
+        || kind == heap.SUB_REGEX_MATCHES
 }
 
 fn generic_cursor(kind: u8) -> bool {

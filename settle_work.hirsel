@@ -460,6 +460,10 @@ pkg fn mark_threw(mut op: CallbackOp) -> bool {
             w.threw = w.guest && !w.reading
             w.threw
         },
+        Pairs(mut w) => {
+            w.threw = pairs_catches(w)
+            w.threw
+        },
         From(mut w) => {
             if w.guest {
                 if let FromMapped | FromClose = w.phase {
@@ -488,6 +492,7 @@ pkg fn mark_threw(mut op: CallbackOp) -> bool {
 fn catches(op: CallbackOp) -> bool {
     match op {
         Entries(w) => w.guest && !w.reading,
+        Pairs(w) => pairs_catches(w),
         From(w) => w.guest
             && match w.phase {
                 FromMapped | FromClose => true,

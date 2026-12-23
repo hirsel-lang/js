@@ -230,12 +230,20 @@ fn uses_regex_work(bid: u32, args: List[u64]) -> bool {
         || (bid == B_STR_SPLIT && val.is_kind(arg_or(args, 0), val.KIND_REGEX))
 }
 
-fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
+fn start_regex_work(vm: Vm, bid: u32, recv: u64, args: List[u64]) -> RegexWork {
     let direct = bid == B_RE_EXEC || bid == B_RE_TEST
     let arg = arg_or(args, 0)
+    // A string to match and an index that is a number need no conversion.
+    let mut from = val.UNDEFINED
+    if direct && val.is_str(arg) && val.is_kind(recv, val.KIND_REGEX) {
+        from = vm.h.regexes[int.widen(val.unbox_handle(recv))].last_index
+    }
+    let ready = val.is_i32(from) && val.unbox_i32(from) >= 0
     RegexWork(
         bid: bid,
-        input: if direct {
+        input: if ready {
+            arg
+        } else if direct {
             val.UNDEFINED
         } else {
             recv
@@ -248,7 +256,7 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
         convert: coerce_start(arg, true),
         phase: if bid == B_RE_FLAGS {
             RegexFlags
-        } else if !direct && val.is_kind(arg, val.KIND_REGEX) {
+        } else if ready || (!direct && val.is_kind(arg, val.KIND_REGEX)) {
             RegexText
         } else {
             RegexConvert
@@ -256,7 +264,11 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
         text: string.new(),
         subject: re_js.Subject(at: 0, linear: None),
         seek: None,
-        search: 0,
+        search: if ready {
+            int.narrow(val.unbox_i32(from))
+        } else {
+            0
+        },
         indexed_bytes: 0,
         indexed_units: 0,
         index: 0,
@@ -278,6 +290,15 @@ fn start_regex_work(bid: u32, recv: u64, args: List[u64]) -> RegexWork {
 /// The string and `test` operations match with the built-in `exec`. A RegExp that has another one
 /// is refused, because its result would be ignored.
 fn check_exec(mut vm: Vm, regex: u64) -> Result[(), u64] {
+    if vm.h.regexes[int.widen(val.unbox_handle(regex))].props == heap.NO_HANDLE {
+        let proto = view vm.h.objs[int.widen(vm.h.proto_regex)]
+        if let Some(prop) = heap.shape_lookup(vm.h, proto.shape, vm.key_exec) {
+            if prop.kind == heap.PROP_DATA
+                && native_is(vm, proto.slots[int.widen(prop.slot)], B_RE_EXEC) {
+                return Ok(())
+            }
+        }
+    }
     match read_prop(mut vm, regex, vm.key_exec)? {
         Value(method) if native_is(vm, method, B_RE_EXEC) || !is_callable(method) => Ok(()),
         _ => Err_type(mut vm, "a RegExp with its own exec method is not supported here"),
@@ -649,7 +670,7 @@ fn regex_measure(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
     }
     work.group = 0
     work.phase = RegexCaptures
-    Ok(Continue)
+    regex_captures(mut vm, mut work)
 }
 
 fn set_regex_index(mut vm: Vm, target: u64, value: u64) -> Result[(), u64] {
@@ -810,43 +831,47 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
                 || work.bid == B_STR_SPLIT
                 || (work.bid == B_STR_MATCH && flags.global)
             work.phase = RegexSearch
+            return regex_search(mut vm, mut work)
         },
-        RegexSearch => {
-            let pid = pattern_id(vm, work.regex)
-            let sid = val.unbox_str(work.input)
-            let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
-            // String.prototype.split tries every position, whatever the flags of its separator.
-            let sticky = work.bid != B_STR_SPLIT
-                && re_js.flags_of(vm.h.patterns[pid].compiled).sticky
-            let found: Option[Option[re_js.ExecResult]] = if work.search > size {
-                Some(None)
-            } else {
-                regex_seek(
-                    mut vm,
-                    pid,
-                    sid,
-                    work.search,
-                    sticky,
-                    is_linear(work.subject),
-                    mut work.seek,
-                    mut work.match_reservation,
-                )?
-            }
-            match take found {
-                None => (),
-                Some(None) => {
-                    work.phase = RegexEnd
-                },
-                Some(Some(take data)) => {
-                    work.current = Some(take data)
-                    work.phase = RegexMeasure
-                    return regex_measure(mut vm, mut work)
-                },
-            }
-        },
+        RegexSearch => return regex_search(mut vm, mut work),
         RegexMeasure => return regex_measure(mut vm, mut work),
         RegexCaptures => return regex_captures(mut vm, mut work),
         RegexEnd => return regex_end(mut vm, mut work),
+    }
+    Ok(Continue)
+}
+
+fn regex_search(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
+    let pid = pattern_id(vm, work.regex)
+    let sid = val.unbox_str(work.input)
+    let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
+    // String.prototype.split tries every position, whatever the flags of its separator.
+    let sticky = work.bid != B_STR_SPLIT && re_js.flags_of(vm.h.patterns[pid].compiled).sticky
+    let found: Option[Option[re_js.ExecResult]] = if work.search > size {
+        Some(None)
+    } else {
+        regex_seek(
+            mut vm,
+            pid,
+            sid,
+            work.search,
+            sticky,
+            is_linear(work.subject),
+            mut work.seek,
+            mut work.match_reservation,
+        )?
+    }
+    match take found {
+        None => (),
+        Some(None) => {
+            work.phase = RegexEnd
+            return regex_end(mut vm, mut work)
+        },
+        Some(Some(take data)) => {
+            work.current = Some(take data)
+            work.phase = RegexMeasure
+            return regex_measure(mut vm, mut work)
+        },
     }
     Ok(Continue)
 }

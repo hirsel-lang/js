@@ -958,6 +958,31 @@ fn law_long_values_across_polls() -> Result[(), ()] {
             "(()=>{const H=x=>{let s=0;for(let i=0;i<x.length;i++)s=(s*31+x.charCodeAt(i))%1000003;return[x.length,s]},Q='a=1+2&b=100%&c=%zz&d=%ff%41&e=%F0%9F%98%80&f=%2B&g&=h&&i==j&%E3%81=%EF%BB%BFx&k=%80%80%80%80%80&u=\\ud800&v=\\u3042%f',G=q=>{const u=new URLSearchParams(q);return[[...u].length,H([...u].map(p=>p.join('\\n')).join('\\n')),H(u+'')]},w='x'.repeat(255);return[[...new URLSearchParams('?'+Q)].map(p=>p.map(encodeURIComponent)+''),new URLSearchParams({'a b':\"!$'()*,;:@/?~-._+&=%\\u00e9\"}).toString(),G(Q+'&'+'z='.repeat(1000)),G('?'+(Q+'&').repeat(20)),G('p='+(w+'%F0%9F%98%80%ff+%E3%81').repeat(20)+'&'+'%80'.repeat(2000)+'='+(w+e+'\\u3042').repeat(9))]})()",
             "[[\"a,1%202\",\"b,100%25\",\"c,%25zz\",\"d,%EF%BF%BDA\",\"e,%F0%9F%98%80\",\"f,%2B\",\"g,\",\",h\",\"i,%3Dj\",\"%EF%BF%BD,%EF%BB%BFx\",\"k,%EF%BF%BD%EF%BF%BD%EF%BF%BD%EF%BF%BD%EF%BF%BD\",\"u,%EF%BF%BD\",\"v,%E3%81%82%25f\"],\"a+b=%21%24%27%28%29*%2C%3B%3A%40%2F%3F%7E-._%2B%26%3D%25%C3%A9\",[14,[2067,498668],[4165,900725]],[260,[1339,789280],[3339,929]],[2,[9526,622786],[26208,832457]]]",
         ),
+        // Pairs come from any list of lists of two, a record's values in key order, and `size` counts them.
+        (
+            "(()=>{const P=x=>t(()=>new URLSearchParams(x)+''),I=(v,l)=>({[Symbol.iterator](){let i=0;return{next(){l&&l.push('n');return{done:i>=v.length,value:v[i++]}},return(){l&&l.push('r');return{}}}}}),L=[],K=[],o=s=>({toString(){L.push(s);return s}});return[[[['a','1'],['b',2]],[],new Map([['a',1],['b c','ü']]),new URLSearchParams('a=1&a=2'),(function*(){yield['x','y'];yield new Set(['p','q'])})(),new Set([['a','b']]),[new Uint8Array([1,2])],[[['a','b'],{toString:()=>'o'}]],[['a',undefined],['b',null]],[[h,'x']],{a:1,b:[1,2]},{get a(){return 7}},Object.assign(()=>1,{a:1}),I([I(['a','b'])]),{[Symbol.iterator]:null},{[Symbol.iterator]:undefined}].map(P),[[['a']],[['a','b','c']],['ab'],[{0:'a',1:'b',length:2}],[null],[,['a','b']],new String('a=1'),{[Symbol.iterator]:5},Symbol(),[[Symbol(),'a']],[['a',Symbol()]],{a:Symbol()},{[Symbol('q')]:1}].map(P),P([[o('a'),o('b')],[o('c'),o('d')]]),P({x:o('e'),y:o('f')}),L+'',P(I([['a','b'],['a']],K)),P(I([I(['a','b','c'],K)],K)),P(I([I(['a',{toString(){throw new RangeError()}}],K)],K)),K+'']})()",
+            "[[\"a=1&b=2\",\"\",\"a=1&b+c=%C3%BC\",\"a=1&a=2\",\"x=y&p=q\",\"a=b\",\"1=2\",\"a%2Cb=o\",\"a=undefined&b=null\",\"%EF%BF%BD=x\",\"a=1&b=1%2C2\",\"a=7\",\"a=1\",\"a=b\",\"TypeError\",\"TypeError\"],[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\"],\"a=b&c=d\",\"x=e&y=f\",\"a,b,c,d,e,f\",\"TypeError\",\"TypeError\",\"RangeError\",\"n,n,r,n,n,n,n,n,r,n,n,n,r,r\"]",
+        ),
+        // The getter `size` of the prototype.
+        (
+            "(()=>{'use strict';const D=Object.getOwnPropertyDescriptor(URLSearchParams.prototype,'size'),u=new URLSearchParams([['a',1],['a',2]]),r=[u.size,new URLSearchParams().size,D.set===undefined,D.enumerable,D.configurable,D.get.name,D.get.length,t(()=>D.get.call({})),t(()=>URLSearchParams.prototype.size),t(()=>{u.size=5}),Object.hasOwn(u,'size')];u.append('b',1);r.push(u.size);u.delete('a');r.push(u.size);class S extends URLSearchParams{};r.push(new S([['q','r']]).size,new URL('http://a/?b=c&d').searchParams.size,URLSearchParams.length);return r})()",
+            "[2,0,true,true,true,\"get size\",0,\"TypeError\",\"TypeError\",\"TypeError\",false,3,1,1,2,0]",
+        ),
+        // Long names and values, and long lists.
+        (
+            "(()=>{const L=Array.from({length:3000},(_,i)=>['k'+i,i]),u=new URLSearchParams(new Map(L)),v=new URLSearchParams([[a+e,a+l],[e,{toString:()=>a}]]),w=new URLSearchParams({[a+e]:a+h,b:a});return[u.size,u.get('k2999'),new URLSearchParams(L)+''===u+'',new URLSearchParams(u)+''===u+'',[...v].map(p=>p.map(x=>x.length)),[...w].map(p=>p.map(x=>x.length)),(v+'').length,(w+'').length]})()",
+            "[3000,\"2999\",true,true,[[2102,2101],[2,2100]],[[2102,2101],[1,2100]],6336,6325]",
+        ),
+        // Text replaced by text: the search and the template go on across pieces.
+        (
+            "(()=>{const H=x=>{let s=0;for(let i=0;i<x.length;i++)s=(s*31+x.charCodeAt(i))%1000003;return[x.length,s]},T='b'.repeat(63)+'$$'+'c'.repeat(64)+'$&'+'d'.repeat(130)+'$1$2$<n>$',S=(a+'xab').repeat(3);return[S.replace('ab',T),S.replaceAll('ab',T),S.replaceAll('aab','$`').length+'',S.replaceAll('aax',''),S.replace('aaxabc','-'),S.replace(/(x)a(?<n>b)/g,T),S.replace(/x(a)b/,T),'aaab'.replace('aab','[$`|$&|$\\'|$1|$$]'),'abc'.replaceAll('','$&-'),e.replaceAll('','.'),'abab'.replaceAll('ab',(m,i)=>i+m),'a.b.c'.replaceAll('.',''),'x'.replace('x',''),'x'.replace('x','$'),''.replace('','$$q'),'ab'.replace('abc','n'),(h+'z').replace('z',l)].map(x=>x.length>99?H(x):encodeURIComponent(x.replace(/[\\ud800-\\udfff]/g,'?')))})()",
+            "[[6576,950909],[7110,654619],\"6309\",[6300,153469],[6309,444188],[7095,759648],[6575,725056],\"a%5Ba%7Caab%7C%7C%241%7C%24%5D\",\"-a-b-c-\",\".%3F.%3F.\",\"0ab2ab\",\"abc\",\"\",\"%24\",\"%24q\",\"ab\",\"%3F%3F\"]",
+        ),
+        // test and exec keep lastIndex and convert what they are given.
+        (
+            "(()=>{const g=/a(b)?/g,y=/a/y,r=[],E=(x,s)=>{const m=x.exec(s);r.push(m&&[...m,m.index].map(v=>v??null),x.lastIndex)};E(g,'xabab');E(g,'xabab');E(g,'xabab');g.lastIndex=99;E(g,'a');g.lastIndex=-1;E(g,'a');g.lastIndex='1';E(g,'aa');E(y,'ba');y.lastIndex=1;E(y,'ba');E(/1/,212);const n=/a/;n.lastIndex=7;E(n,'a');r.push(g.test('zz'),/^$/.test(''),/undefined/.test(),/b/u.test(e+'b'));const p=/a/;Object.defineProperty(p,'lastIndex',{writable:false});r.push(p.test('a'));return r})()",
+            "[[\"ab\",\"b\",1],3,[\"ab\",\"b\",3],5,null,0,null,0,[\"a\",null,0],1,[\"a\",null,1],2,null,0,[\"a\",1],2,[\"1\",1],0,[\"a\",0],7,false,true,true,true,true]",
+        ),
         // A loop visits the indices there were at its start that are still there on their turn.
         (
             "(()=>{const F=(o,f)=>{const r=[];for(const k in o){r.push(k);f(o,k)}return r+''},no=()=>0;return[F([0,,2],o=>{o[1]=1}),F([0,1,2],(o,k)=>{if(k==='0'){delete o[1];o[1]=5}}),F(Object.setPrototypeOf([0,1],{1:1,5:5}),o=>{delete o[1]}),F(new Uint8Array(3),no),F('abc',no),F([,,,],no)]})()",
@@ -3316,6 +3341,15 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(mut table, (376u32, string.from("new Date(8.64e15).toLocaleTimeString()")))
     list.push(mut table, (377u32, string.from("new Date(8.64e15).toLocaleString()")))
     list.push(mut table, (378u32, string.from("Date.UTC(2024, 1, 2, 3, 4, 5, 6)")))
+    list.push(
+        mut table,
+        (
+            379u32,
+            string.from(
+                "const u = new URLSearchParams(''); for (let i = 0; i < 100; i++) u.append('k' + i, 'v'); u.size",
+            ),
+        ),
+    )
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0

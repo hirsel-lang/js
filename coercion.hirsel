@@ -30,7 +30,6 @@ pkg type ArgHint: send =
     | StringArg
     | DefaultArg
     | NumberElements
-    | StringValues
     | CauseGetter
 
 fn coerce_hinted(value: u64, hint: ArgHint) -> CoerceWork {

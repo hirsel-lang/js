@@ -89,7 +89,7 @@ the reflection it would need to be observed fully is outside the surface.
   resolve, reject, all, allSettled, race, any and withResolvers.
 - Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError and
   AggregateError, with the `cause` option. Also URI encode/decode functions,
-  URL and URLSearchParams, Uint8Array byte storage
+  URL, URLSearchParams from text, pairs or a record and with size, Uint8Array byte storage
   with from, length, byteLength, slice, subarray, join and toString, TextEncoder, TextDecoder,
   atob, btoa, structuredClone and the bounded console.
 

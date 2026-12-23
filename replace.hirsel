@@ -212,7 +212,18 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
         return Ok(false)
     }
     let sid = val.unbox_str(work.replacement)
-    let at = work.copied
+    let from = work.copied
+    let at = {
+        let raw = str_js.raw_bytes(vm.h.strs, sid)
+        let end = order.min(from + TEXT_STEP, list.len(raw))
+        option.unwrap_or(list.find_byte(raw, from, end, b'$'), end)
+    }
+    if at != from {
+        replace_reserve(mut vm, mut work, at - from)?
+        list.append(mut work.out, list.slice(str_js.raw_bytes(vm.h.strs, sid), from, at))
+        work.copied = at
+        return Ok(at == list.len(str_js.raw_bytes(vm.h.strs, sid)))
+    }
     let (count, first, next) = {
         let raw = str_js.raw_bytes(vm.h.strs, sid)
         let count = list.len(raw)
@@ -317,15 +328,13 @@ fn finish_replacement(mut vm: Vm, mut work: ReplaceWork, size: u64) {
     work.from = work.end
     work.search_at = work.end
     if work.end == work.match_start {
-        work.search_at += 1
-        if val.is_kind(work.pattern, val.KIND_REGEX) {
+        if work.end == size {
+            work.search_at += 1
+        } else if val.is_kind(work.pattern, val.KIND_REGEX) {
             let pid = pattern_id(vm, work.pattern)
             work.search_at = regex_after(vm, pid, val.unbox_str(work.recv), work.end)
         } else {
-            let raw = replace_source(vm, work)
-            while work.search_at < size && (raw[work.search_at] & 0xc0u8) == 0x80u8 {
-                work.search_at += 1
-            }
+            work.search_at = re_js.read_next(replace_source(vm, work), work.end, false).1
         }
     }
     work.matched = 0
@@ -451,19 +460,25 @@ pkg fn replace_step(
                     } else {
                         Prefix
                     }
-                } else if replace_source(vm, work)[work.search_at + work.matched]
-                    == str_js.raw_bytes(vm.h.strs, pat)[work.matched] {
-                    work.matched += 1
                 } else {
-                    work.search_at += 1
-                    work.matched = 0
+                    let room = text_left(vm)
+                    let mut left = room
+                    literal_run(
+                        str_js.raw_bytes(vm.h.strs, val.unbox_str(work.recv)),
+                        str_js.raw_bytes(vm.h.strs, pat),
+                        mut work.search_at,
+                        mut work.matched,
+                        mut left,
+                    )
+                    take_text(mut vm, room - left)?
                 }
             }
         },
         Prefix => {
             if work.from < work.match_start {
                 replace_append_source(mut vm, mut work, work.match_start)?
-            } else {
+            }
+            if work.from == work.match_start {
                 work.phase = if !is_callable(work.callback) {
                     Expand
                 } else {
@@ -493,13 +508,38 @@ pkg fn replace_step(
         Suffix => {
             if work.from < size {
                 replace_append_source(mut vm, mut work, size)?
-            } else {
+            }
+            if work.from == size {
                 let out = replace(mut work.out, list.new())
                 return Ok(finish_native_string(take out, mut work.reserved))
             }
         },
     }
     Ok(Continue)
+}
+
+/// Looks for `pattern` from `at` on, with `matched` bytes of it found there, until it is found,
+/// cannot fit, or `room` bytes are read.
+fn literal_run(raw: Bytes, pattern: Bytes, mut at: u64, mut matched: u64, mut room: u64) {
+    let width = list.len(pattern)
+    while room > 0 && matched < width && at + width <= list.len(raw) {
+        if matched == 0 {
+            let end = order.min(list.len(raw) - width + 1, at + room)
+            let hit = option.unwrap_or(list.find_byte(raw, at, end, pattern[0]), end)
+            room -= hit - at
+            at = hit
+            if hit == end {
+                continue
+            }
+            matched = 1
+        } else if raw[at + matched] == pattern[matched] {
+            matched += 1
+        } else {
+            at += 1
+            matched = 0
+        }
+        room -= 1
+    }
 }
 
 fn replace_append_source(mut vm: Vm, mut work: ReplaceWork, end: u64) -> Result[(), u64] {

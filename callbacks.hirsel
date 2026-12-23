@@ -99,6 +99,7 @@ pkg type CallbackOp: send =
     | InstancePrototype(u64, u64)
     | Finally(FinallyWork)
     | Entries(EntriesWork)
+    | Pairs(PairsWork)
     | SetOperation(SetOperationWork)
     | Spread(SpreadWork)
     | ErrorText(ErrorTextWork)
@@ -869,6 +870,10 @@ fn prepare_callback_op(
         return Ok(ByteBlock(start_byte_work(mut vm, bid, args)?))
     }
     if uses_params_work(vm, bid, recv, args) {
+        let init = arg_or(args, 0)
+        if bid == B_URLP_CTOR && iter_object(init) {
+            return Ok(Pairs(start_pairs_work(mut vm, init, destination)?))
+        }
         return Ok(Params(start_params_work(mut vm, bid, recv, args)?))
     }
     if bid == B_STR_CONCAT {
@@ -888,7 +893,7 @@ fn prepare_callback_op(
         return Ok(Resize(start_array_length(mut vm, val.unbox_f64(args[0]))?))
     }
     if uses_regex_work(bid, args) {
-        let mut work = start_regex_work(bid, recv, args)
+        let mut work = start_regex_work(vm, bid, recv, args)
         if bid != B_RE_EXEC && bid != B_RE_FLAGS && val.is_kind(work.regex, val.KIND_REGEX) {
             check_exec(mut vm, work.regex)?
         }
@@ -999,6 +1004,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Text(mut work) => text_step(mut vm, mut work),
         ByteBlock(mut work) => byte_step(mut vm, mut work),
         Params(mut work) => params_step(mut vm, mut work),
+        Pairs(mut work) => pairs_step(mut vm, mut work, reply),
         StringRaw(mut work) => string_raw_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
@@ -1062,6 +1068,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Text(w) => text_reservation(w),
         ByteBlock(w) => w.size,
         Params(w) => w.reserved,
+        Pairs(w) => w.reserved + w.outer.reserved + w.inner.reserved,
         StringRaw(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
@@ -1349,6 +1356,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         },
         ByteBlock(w) => heap.root(mut roots, option.unwrap_or(w.source, val.UNDEFINED)),
         Params(w) => heap.root(mut roots, w.target),
+        Pairs(w) => pairs_roots(w, mut roots),
         StringRaw(w) => {
             heap.root(mut roots, w.piece)
             heap.root(mut roots, w.template)

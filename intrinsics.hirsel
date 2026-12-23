@@ -49,6 +49,7 @@ fn getter_member(
     mut members: heap.ObjectMembers,
     name: String,
     bid: u32,
+    enumerable: bool,
 ) -> Result[(), String] {
     let key = heap.key_from_str(heap.intern_str(mut vm.h, name)?)
     let getter = mk_native(mut vm, bid, "get \(name)")?
@@ -56,7 +57,7 @@ fn getter_member(
         key: key,
         slot: int.narrow(list.len(members.slots)),
         kind: heap.PROP_ACCESSOR,
-        enumerable: false,
+        enumerable,
         writable: false,
         configurable: true,
     )
@@ -412,7 +413,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     vm.h.proto_symbol = object
     let mut p = heap.object_members()
     method_members(mut vm, mut p, [("toString", B_SYMBOL_TEXT), ("valueOf", B_SYMBOL_VALUE)])?
-    getter_member(mut vm, mut p, "description", B_SYMBOL_DESCRIPTION)?
+    getter_member(mut vm, mut p, "description", B_SYMBOL_DESCRIPTION, false)?
     let primitive = mk_native(mut vm, B_SYMBOL_PRIMITIVE, "[Symbol.toPrimitive]")?
     member(mut vm, mut p, to_primitive, primitive, false, true)?
     let sym_tag = val.box_str(heap.intern_str(mut vm.h, "Symbol")?)
@@ -454,7 +455,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     let entries = mk_native(mut vm, B_MAP_ENTRIES, "entries")?
     named_member(mut vm, mut p, "entries", entries)?
     member(mut vm, mut p, iterator, entries, true, true)?
-    getter_member(mut vm, mut p, "size", B_MAP_SIZE)?
+    getter_member(mut vm, mut p, "size", B_MAP_SIZE, false)?
     let map_tag = val.box_str(heap.intern_str(mut vm.h, "Map")?)
     member(mut vm, mut p, to_string_tag, map_tag, false, true)?
     let mut s = heap.object_members()
@@ -501,7 +502,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     named_member(mut vm, mut p, "values", values)?
     named_member(mut vm, mut p, "keys", values)?
     member(mut vm, mut p, iterator, values, true, true)?
-    getter_member(mut vm, mut p, "size", B_SET_SIZE)?
+    getter_member(mut vm, mut p, "size", B_SET_SIZE, false)?
     let set_tag = val.box_str(heap.intern_str(mut vm.h, "Set")?)
     member(mut vm, mut p, to_string_tag, set_tag, false, true)?
     install_class(mut vm, "Set", vm.h.proto_set, take p, heap.object_members())?
@@ -557,7 +558,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         "source",
         "flags",
     ] {
-        getter_member(mut vm, mut p, name, bid)?
+        getter_member(mut vm, mut p, name, bid, false)?
         bid += 1u32
     }
     method_members(
@@ -588,6 +589,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("entries", B_URLP_ENTRIES),
         ],
     )?
+    getter_member(mut vm, mut p, "size", B_URLP_SIZE, true)?
     install_class(mut vm, "URLSearchParams", vm.h.proto_url_params, take p, heap.object_members())?
 
     let typed_array_proto = heap.alloc_obj(mut vm.h, proto_object)?
@@ -602,8 +604,8 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("toString", B_ARR_TEXT),
         ],
     )?
-    getter_member(mut vm, mut tp, "length", B_U8_LENGTH)?
-    getter_member(mut vm, mut tp, "byteLength", B_U8_BYTE_LENGTH)?
+    getter_member(mut vm, mut tp, "length", B_U8_LENGTH, false)?
+    getter_member(mut vm, mut tp, "byteLength", B_U8_BYTE_LENGTH, false)?
     heap.object_members_finish(mut vm.h, typed_array_proto, take tp)
 
     let object = heap.alloc_obj(mut vm.h, typed_array_proto)?
@@ -860,6 +862,7 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || (bid >= B_DATE_YEAR && bid <= B_DATE_ZONE)
         || (bid >= B_DATE_TEXT && bid <= B_DATE_LOCALE)
         || bid == B_URLP_CTOR
+        || bid == B_URLP_SIZE
         || bid == B_URLP_TO_STR
         || bid == B_URLP_ENTRIES
         || (bid >= B_TEXT_ENC_CTOR && bid <= B_TEXT_DEC_DECODE)
@@ -1023,6 +1026,9 @@ fn builtin_extent(vm: Vm, target: u64, bid: u32) -> Option[u64] {
     }
     if (bid == B_U8_LENGTH || bid == B_U8_BYTE_LENGTH) && kind == val.KIND_BYTES {
         return Some(array_index(list.len(vm.h.bytes_list[at].data)))
+    }
+    if bid == B_URLP_SIZE && kind == val.KIND_OBJ && vm.h.objs[at].sub_kind == heap.SUB_URL_PARAMS {
+        return Some(array_index(list.len(vm.h.objs[at].aux_pairs)))
     }
     None
 }

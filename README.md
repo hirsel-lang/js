@@ -76,7 +76,8 @@ array, a long string used as a key, and finding an index in text that is not ASC
 A `Uint8Array` made from an array debits 16 steps for each 64 elements, and reading or
 writing `URLSearchParams` of more than 1,024 bytes one for each 4 bytes. `Map`, `Set`,
 `WeakMap`, `groupBy` and `Object.fromEntries` read an array one element at a time, and so they do
-a string, `Map` or `Set` of more than 1,024. A `for`-`in` loop makes the text of
+a string, `Map` or `Set` of more than 1,024. `URLSearchParams` reads a list of pairs or a record
+one name or value at a time. A `for`-`in` loop makes the text of
 an index when its turn comes.
 
 The product, quotient, remainder and power of long `BigInt`s, their text, and reading one from

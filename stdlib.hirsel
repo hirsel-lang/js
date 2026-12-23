@@ -2609,7 +2609,7 @@ fn invoke_builtin(
         }
         return regex_property(mut vm, recv, bid)
     }
-    if bid >= B_MAP_SIZE && bid <= B_U8_BYTE_LENGTH {
+    if (bid >= B_MAP_SIZE && bid <= B_U8_BYTE_LENGTH) || bid == B_URLP_SIZE {
         let Some(size) = builtin_extent(vm, recv, bid) else {
             return Err_type(mut vm, "Incompatible getter receiver")
         }
@@ -2741,9 +2741,11 @@ fn invoke_builtin(
         }
     }
     if bid == B_URLP_CTOR {
-        return {
-            make_url_params_obj(mut vm, arg_or(args, 0u64))
+        let init = arg_or(args, 0)
+        if val.is_kind(init, val.KIND_SYMBOL) {
+            return Err_type(mut vm, "Cannot convert a Symbol to a string")
         }
+        return make_url_params_obj(mut vm, init)
     }
     if bid == B_URLP_GET {
         return {
@@ -3325,8 +3327,6 @@ fn new_params(mut vm: Vm) -> Result[u64, u64] {
 fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
     let scan: u64 = if val.is_str(init) {
         list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(init)))
-    } else if val.is_kind(init, val.KIND_OBJ) {
-        list.len(vm.h.shapes[int.widen(vm.h.objs[int.widen(val.unbox_handle(init))].shape)].props)
     } else {
         0u64
     }
@@ -3356,20 +3356,6 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
                 return Err_range(mut vm, take e)
             }
             at = next
-        }
-    } else if val.is_kind(init, val.KIND_OBJ) {
-        let sid = val.unbox_handle(init)
-        let sh = heap.ordered_shape(mut vm.h, sid)
-        let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
-        for pr in props {
-            if !pr.enumerable || heap.key_is_sym(pr.key) {
-                continue
-            }
-            let k = str_js.to_utf8_string(vm.h.strs, pr.key)
-            let v = to_string_native(mut vm, vm.h.objs[int.widen(sid)].slots[int.widen(pr.slot)])?
-            if let Error(take e) = heap.push_pair(mut vm.h, id, take k, take v) {
-                return Err_range(mut vm, take e)
-            }
         }
     }
     Ok(made)
@@ -3646,7 +3632,9 @@ const B_DATE_LOCALE: u32 = 377u32
 
 const B_DATE_UTC: u32 = 378u32
 
-pkg const BUILTIN_END: u32 = 379u32
+const B_URLP_SIZE: u32 = 379u32
+
+pkg const BUILTIN_END: u32 = 380u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

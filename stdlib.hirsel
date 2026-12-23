@@ -453,6 +453,12 @@ const B_ITER_NEXT: u32 = 283u32
 
 const B_ITER_SELF: u32 = 284u32
 
+const B_ASYNC_GEN_NEXT: u32 = 285u32
+
+const B_ASYNC_GEN_RETURN: u32 = 286u32
+
+const B_ASYNC_GEN_THROW: u32 = 287u32
+
 // ---- Helpers for installing globals & static methods ----
 fn mk_native(mut vm: Vm, bid: u32, name: String) -> Result[u64, String] {
     if !builtin_registered(bid) {
@@ -3070,8 +3076,22 @@ fn invoke_builtin(
             Error(take e) => Err_range(mut vm, take e),
         }
     }
-    if bid == B_GEN_RETURN || bid == B_GEN_THROW || bid == B_GEN_NEXT {
-        return Err_type(mut vm, string.from("Generator method called on incompatible receiver"))
+    if generator_method(bid) {
+        let refused: Result[
+            u64,
+            u64,
+        ] = Err_type(mut vm, string.from("Generator method called on incompatible receiver"))
+        if let Error(reason) = refused {
+            if bid >= B_ASYNC_GEN_NEXT && !engine_stopped(vm) {
+                let pid = match heap.alloc_promise(mut vm.h) {
+                    Ok(x) => x,
+                    Error(take e) => return Err_range(mut vm, take e),
+                }
+                reject_promise(mut vm, pid, reason)
+                return Ok(heap.promise_value(pid))
+            }
+        }
+        return refused
     }
     if bid == B_THROW_TYPE_ERROR {
         return Err_type(mut vm, string.from("restricted function property"))
@@ -3691,6 +3711,6 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 255u32 && bid <= 260u32)
         || (bid >= 265u32 && bid <= 271u32)
         || (bid >= 275u32 && bid <= B_FN_PROTO)
-        || (bid >= 280u32 && bid <= B_ITER_SELF)
+        || (bid >= 280u32 && bid <= B_ASYNC_GEN_THROW)
         || (bid >= 290u32 && bid < BUILTIN_END)
 }

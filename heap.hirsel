@@ -444,6 +444,8 @@ pkg type JsHeap: send {
     proto_async_gen: u32,
     proto_async_gen_fn: u32,
     proto_iterator: u32,
+    // Made with the first iterator of matchAll.
+    proto_matches: u32,
     // %Array.prototype.values%, which an arguments object takes whatever the guest changes.
     array_values: u64,
     throw_type_error: u64,
@@ -573,6 +575,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         proto_async_gen: NO_HANDLE,
         proto_async_gen_fn: NO_HANDLE,
         proto_iterator: NO_HANDLE,
+        proto_matches: NO_HANDLE,
         array_values: val.UNDEFINED,
         throw_type_error: val.UNDEFINED,
         proto_error: NO_HANDLE,
@@ -2431,6 +2434,7 @@ pkg fn gc_begin(mut h: JsHeap) {
     gc_shade_obj(mut h, h.proto_async_gen)
     gc_shade_obj(mut h, h.proto_async_gen_fn)
     gc_shade_obj(mut h, h.proto_iterator)
+    gc_shade_obj(mut h, h.proto_matches)
     let mut ri: u64 = 0u64
     while ri < list.len(h.reg_syms) {
         let sid: u32 = h.reg_syms[ri]

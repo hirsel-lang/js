@@ -3817,6 +3817,12 @@ fn dispatch_call(
                 if nullish(target) {
                     return Err_type(mut vm, string.from("string method requires a receiver"))
                 }
+                // These read the flags of a RegExp before they convert the receiver.
+                if (bid == B_STR_REPLACE_ALL || bid == B_STR_MATCH_ALL)
+                    && val.is_kind(arg_or(args, 0), val.KIND_REGEX) {
+                    let work = start_own_exec(mut vm, bid, target, args)?
+                    return queue_callback_op(mut vm, OwnExec(box.new(take work)), ret_reg)
+                }
                 let mut work = start_args_work(vm, fn_v, this_v, target, bid, is_new, take args)
                 work.converting_receiver = true
                 work.convert = coerce_start(target, true)
@@ -3923,7 +3929,7 @@ fn dispatch_call(
             },
             Some(
                 (bid, target),
-            ) if uses_callback_work(bid, target, args)
+            ) if uses_callback_work(vm, bid, target, args)
                 || ((bid == B_STR_TO_LOWER || bid == B_STR_TO_UPPER) && is_long_text(vm, target))
                 || uses_text_work(vm, bid, target, args)
                 || uses_byte_work(vm, bid, args)

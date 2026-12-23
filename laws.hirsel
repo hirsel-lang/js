@@ -1085,6 +1085,49 @@ fn law_long_values_across_polls() -> Result[(), ()] {
             "(()=>{const f=async(x:number):Promise<number>=>x,g=async<T,>(x:T):Promise<T>=>x,h=async x=>x;const async=(x,y)=>x+y;return [f(1) instanceof Promise,g(1) instanceof Promise,async(1,2),h.length,f.length]})()",
             "[true,true,3,1,1]",
         ),
+        // replaceAll and matchAll read the flags of a RegExp before they convert their receiver.
+        (
+            "(()=>{const o=(n)=>({toString(){L.push(n);return 'abab'}});let L=[];const f=(m,r,...a)=>{L=[];const v=t(()=>{const x=''[m].call(o('this'),r,...a);return typeof x==='string'?x:[...x].map(m=>[m[0],m.index,m.input])});return [v,L]};const q=/b/;Object.defineProperty(q,'flags',{get(){L.push('flags');return 'g'}});const z=/b/g;Object.defineProperty(z,'flags',{get(){L.push('flags');return ''}});const u=/b/g;Object.defineProperty(u,'flags',{value:undefined});const x=/b/g;Object.defineProperty(x,'flags',{value:{toString(){L.push('ft');throw new RangeError}}});return [f('replaceAll',/b/,'x'),f('replaceAll',/b/g,o('rep')),f('replaceAll',/(b)/g,'[$1$`]'),f('replaceAll',/b/g,(m,i)=>i),f('replaceAll','b',o('rep')),f('replaceAll',z,'x'),f('replaceAll',u,'x'),f('replaceAll',x,'x'),f('matchAll',/b/),f('matchAll',/b/g),f('matchAll',z),f('matchAll','b'),f('replace',/b/,'x')]})()",
+            "[[\"TypeError\",[]],[\"aababaabab\",[\"this\",\"rep\"]],[\"a[ba]a[baba]\",[\"this\"]],[\"a1a3\",[\"this\"]],[\"aababaabab\",[\"this\",\"rep\"]],[\"TypeError\",[\"flags\"]],[\"TypeError\",[]],[\"RangeError\",[\"ft\"]],[\"TypeError\",[]],[[[\"b\",1,\"abab\"],[\"b\",3,\"abab\"]],[\"this\"]],[\"TypeError\",[\"flags\"]],[[[\"b\",1,\"abab\"],[\"b\",3,\"abab\"]],[\"this\"]],[\"axab\",[\"this\"]]]",
+        ),
+        (
+            "[t(()=>''.replaceAll.call(null,/a/,'x')),t(()=>''.matchAll.call(undefined,/a/)),t(()=>''.replaceAll.call(Symbol(),/a/,'x')),t(()=>''.replaceAll.call(Symbol(),/a/g,'x')),''.replaceAll.call(1213,/1/g,'x'),''.replaceAll.call([1,2,1],/1/g,'$&$&'),[...''.matchAll.call(1213,/1/g)].map(m=>m.index),new String('aba').replaceAll(/a/g,'c'),''.replaceAll.call(true,/U/gi,'c'),t(()=>''.replaceAll.call({toString(){throw new RangeError}},/a/,'x')),t(()=>''.replaceAll.call({toString(){throw new RangeError}},/a/g,'x')),t(()=>'aba'.matchAll(/a/)),t(()=>'aba'.replaceAll(/a/,'b'))]",
+            "[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"x2x3\",\"11,2,11\",[0,2],\"cbc\",\"trce\",\"TypeError\",\"RangeError\",\"TypeError\",\"TypeError\"]",
+        ),
+        (
+            "(()=>{const r=/b/g;r.lastIndex=2;const it=''.matchAll.call({toString:()=>'abab'},r);const a=[...it].map(m=>m.index);const b=''.replaceAll.call({toString:()=>'abab'},r,'c');return [a,b,r.lastIndex]})()",
+            "[[3],\"acac\",0]",
+        ),
+        // The prototype of matchAll iterators.
+        (
+            "(()=>{const i='abab'.matchAll(/b/g),j='abab'.matchAll('q'),P=Object.getPrototypeOf(i),d=Object.getOwnPropertyDescriptor(P,Symbol.toStringTag),S=Object.prototype.toString;const X=RegExp.prototype.exec;RegExp.prototype.exec=function(s){return X.call(this,s)};let k;try{k='abab'.matchAll(/b/g);k.next()}finally{RegExp.prototype.exec=X}return [i[Symbol.toStringTag],S.call(i),S.call(j),S.call(k),String(i),P===Object.getPrototypeOf(j),P===Object.getPrototypeOf(k),d,Object.getOwnPropertyNames(P),Object.getOwnPropertySymbols(P).length,P.next.name,P.next.length,i[Symbol.iterator]()===i,i.next().value.index,[...i].length,i.next().done,Object.keys(i),JSON.stringify(i),S.call([].values())===S.call(i),t(()=>P.next.call({})),Object.getPrototypeOf(Object.getPrototypeOf(P))===Object.prototype]})()",
+            "[\"RegExp String Iterator\",\"[object RegExp String Iterator]\",\"[object RegExp String Iterator]\",\"[object RegExp String Iterator]\",\"[object RegExp String Iterator]\",true,true,{\"value\":\"RegExp String Iterator\",\"writable\":false,\"enumerable\":false,\"configurable\":true},[\"next\"],1,\"next\",0,true,1,1,true,[],\"{}\",false,\"TypeError\",true]",
+        ),
+        // A type whose last `>` touches the `=` of an initializer.
+        (
+            "(()=>{type M<T>=T[];type N<T=M<M<number>>>={y:T};let a:Array<number>=[1];const b:Array<Array<number>>=[[2]],c:M<Array<M<number>>>=[[[3]]];var d:Map<string,number>=new Map([['k',4]]);let e:M<number>|null=null,f:keyof M<number>=5 as any;return [a,b,c,[...d],e,f]})()",
+            "[[1],[[2]],[[[3]]],[[\"k\",4]],null,5]",
+        ),
+        (
+            "(()=>{type M<T>=T[];type N<T=M<M<number>>>={y:T};const h=(x:M<number>=[7],{y}:N<M<number>>={y:[8]})=>[x,y];function i(x:M<M<number>>=[[9]],...r:M<number>){return [x,r]}return [h(),h([1],{y:[2]}),i(),i([],1)]})()",
+            "[[[7],[8]],[[1],[2]],[[[9]],[]],[[],[1]]]",
+        ),
+        (
+            "(()=>{type M<T>=T[];type N<T=M<M<number>>>={y:T};class C{p:M<number>=[10];static q:M<M<number>>=[[11]];readonly r?:M<M<M<number>>>=[[[12]]];m(x:M<number>=[13]){return x}}return [{...new C},C.q,new C().m()]})()",
+            "[{\"p\":[10],\"r\":[[[12]]]},[[11]],[13]]",
+        ),
+        (
+            "(()=>{type M<T>=T[];type N<T=M<M<number>>>={y:T};const a:M<number>=[];for(let j:M<number>=[14];j;j=null as any)a.push(...j);for(let {s=((x:M<number>=[15])=>x)()}:{s?:any}={};s;s=0)a.push(...s);const u:M<number>=/=/.source as any,w:(x:M<number>)=>M<number>=x=>x;return [a,u,w([16])]})()",
+            "[[14,15],\"=\",[16]]",
+        ),
+        (
+            "(()=>{const a=1,b=2,c=3,d=0;let s=64,u=-1;s>>=1;u>>>=28;return [a<b>=c,a<b>=d,a<(b)>=(d),(a)<b>=d,d?(a):b<c>=d,d?a:b<c>=(d),b as number>=c,(b as number)>=a,a<b as any>=c,s,u,[a<b,c>=(d)],x(a<b,c>=d)];function x(...r){return r}})()",
+            "[false,true,true,true,true,true,false,true,false,32,15,[true,true],[true,true]]",
+        ),
+        (
+            "(()=>{const o={f:<T,U=T[]>(x:T,y:U=[x] as any)=>[x,y]};const z=<T extends Array<number>=Array<number>>(x:T)=>x;let y:Record<string,Array<number>>={a:[1]},k:Array<{a:Array<number>}>=[{a:[2]}],n:[Array<number>]=[[3]];return [o.f<number>(1),z<number[]>([2]),y,k,n]})()",
+            "[[1,[1]],[2],{\"a\":[1]},[{\"a\":[2]}],[[3]]]",
+        ),
         // test and exec keep lastIndex and convert what they are given.
         (
             "(()=>{const g=/a(b)?/g,y=/a/y,r=[],E=(x,s)=>{const m=x.exec(s);r.push(m&&[...m,m.index].map(v=>v??null),x.lastIndex)};E(g,'xabab');E(g,'xabab');E(g,'xabab');g.lastIndex=99;E(g,'a');g.lastIndex=-1;E(g,'a');g.lastIndex='1';E(g,'aa');E(y,'ba');y.lastIndex=1;E(y,'ba');E(/1/,212);const n=/a/;n.lastIndex=7;E(n,'a');r.push(g.test('zz'),/^$/.test(''),/undefined/.test(),/b/u.test(e+'b'));const p=/a/;Object.defineProperty(p,'lastIndex',{writable:false});r.push(p.test('a'));return r})()",
@@ -3331,6 +3374,33 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(
         mut table,
         (
+            285u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); async function* g() { yield* a; } await g().next()",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            286u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); async function* g() { yield* a; } await g().return(1)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
+            287u32,
+            string.from(
+                "const a = []; for (let i = 0; i < 100; i++) a.push(i); async function* g() { yield* a; } const it = g(); await it.next(); await it.throw(1).catch(e => e)",
+            ),
+        ),
+    )
+    list.push(
+        mut table,
+        (
             297u32,
             string.from(
                 "function C(exec) { exec(() => {}, () => {}); } C.resolve = x => Promise.resolve(x); Promise.all.call(C, [1])",
@@ -4144,6 +4214,11 @@ fn law_test262_padding_abrupt_resume_and_promise_brand() -> Result[(), ()] {
     assert_js(
         "class B {} class D extends B {} let bErr = false, dErr = false, cErr = false, calErr = false; try { B(); } catch (e) { bErr = e instanceof TypeError; } try { D(); } catch (e) { dErr = e instanceof TypeError; } try { D.call({}); } catch (e) { cErr = e instanceof TypeError; } try { D.caller; } catch (e) { calErr = e instanceof TypeError; } const e0 = new TypeError(), e1 = new TypeError('x'); return [bErr, dErr, cErr, calErr, Object.hasOwn(e0, 'message'), Object.hasOwn(e0, 'name'), Object.hasOwn(e1, 'message'), e1.message, new D() instanceof B]",
         "[true,true,true,true,false,false,true,\"x\",true]",
+    )
+    // The methods of async generators reject on a wrong receiver, those of generators throw.
+    assert_js(
+        "const t=f=>{try{return f()}catch(x){return x.name}};return await (async()=>{async function*g(){yield 1}function*s(){yield 1}const A=Object.getPrototypeOf(g).prototype,G=Object.getPrototypeOf(s).prototype,out=[];for(const m of ['next','return','throw'])for(const v of [undefined,null,1,{},()=>1,s(),g,A,[]]){let p;try{p=A[m].call(v,5)}catch(e){out.push('threw');continue}out.push(p instanceof Promise&&await p.then(()=>'ok',e=>e.constructor===TypeError?'T':'other'))}const u=[];for(const m of ['next','return','throw'])for(const v of [undefined,g(),{}])u.push(t(()=>G[m].call(v)));const L=[];const p=A.next.call(1).catch(()=>L.push('refused'));L.push('after');await p;const i=g();return [out.join(''),u,L,(await A.next.call(i)).value,(await A.return.call(i,7)).value,await A.throw.call(g(),8).catch(e=>e),(await A.next.call(i)).done,A.next.name,A.throw.length,A.next!==G.next]})()",
+        "[\"TTTTTTTTTTTTTTTTTTTTTTTTTTT\",[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\"],[\"after\",\"refused\"],1,7,8,true,\"next\",1,true]",
     )
     // Array.fromAsync across async iterators, sync iterators, array-likes, and error closing
     assert_js(

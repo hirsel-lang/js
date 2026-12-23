@@ -691,7 +691,7 @@ fn regex_end(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] {
     let values = replace(mut work.out, list.new())
     let arr = regex_array(mut vm, mut work, take values)?
     if bid == B_STR_MATCH_ALL {
-        return Ok(Complete(new_cursor(mut vm, arr, heap.SUB_ITER_VALUES)?))
+        return Ok(Complete(new_matches(mut vm, arr, heap.SUB_ITER_VALUES)?))
     }
     Ok(Complete(arr))
 }
@@ -793,6 +793,9 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
                 return Ok(Continue)
             }
             let flags = re_js.flags_of(vm.h.patterns[pid].compiled)
+            if work.bid == B_STR_MATCH_ALL && !flags.global {
+                return Err_type(mut vm, "matchAll requires a global regular expression")
+            }
             work.update_index = direct && (flags.global || flags.sticky)
             if work.update_index {
                 let target = work.search

@@ -22,6 +22,8 @@ scoped type Parser {
     pattern_only: Map[u32, val.Span],
     // Colons that must follow the expression being read: for its conditionals and its `case`.
     colons_due: u32,
+    // The `>=`, `>>=` or `>>>=` whose `>` ended the type arguments read last, or 0.
+    split_at: u64,
     depth: u32,
     max_depth: u32
 }
@@ -251,7 +253,10 @@ fn as_prop_name(k: lex.TokKind) -> Option[String] {
 }
 
 // ---- TypeScript type-annotation skipping ----
+// Type arguments may end inside a token such as `>=`. That token stays current, since an
+// expression tried at the same place reads it whole.
 fn skip_ts_type_params(mut p: Parser) -> bool {
+    p.split_at = 0
     if cur_kind(p) != Lt {
         return false
     }
@@ -266,6 +271,17 @@ fn skip_ts_type_params(mut p: Parser) -> bool {
             Gt => 1u32,
             GtGt => 2u32,
             GtGtGt => 3u32,
+            // An `=` that a type split off keeps the span of its token, so a second reading of
+            // the same source closes as many brackets.
+            Eq | Ge | GtGtEq | GtGtGtEq => {
+                let span = cur_span(p)
+                let closed = span.end - span.start - 1u32
+                if closed == open {
+                    p.split_at = p.pos
+                    return true
+                }
+                closed
+            },
             LParen | LBrace | LBracket | TplHead(_) => {
                 if !skip_balanced(mut p) {
                     break
@@ -319,9 +335,17 @@ fn skip_balanced(mut p: Parser) -> bool {
     true
 }
 
+// Leaves the `=` of a token whose `>` ended a type.
+fn split_type_end(mut p: Parser) {
+    if p.split_at != 0 && p.split_at == p.pos {
+        p.toks[p.pos].kind = Eq
+    }
+}
+
 // Skip a TS type expression starting after `:`, `as`, `satisfies`, `=`.
 fn skip_ts_type(mut p: Parser) -> Result[(), val.Diagnostic] {
     if scan_ts_type(mut p) {
+        split_type_end(mut p)
         Ok(())
     } else {
         Error(err_here(p, string.from("expected a type")))
@@ -493,6 +517,7 @@ pkg fn parse(
         src: clone(string.as_bytes(source)),
         toks: take toks,
         pos: 0u64,
+        split_at: 0,
         exprs: list.new(),
         stmts: list.new(),
         pats: list.new(),
@@ -625,6 +650,7 @@ fn parse_stmt_inner(mut p: Parser) -> Result[u32, val.Diagnostic] {
                 let _ = advance(mut p)
                 let _ = advance(mut p)
                 let _ = skip_ts_type_params(mut p)
+                split_type_end(mut p)
                 let _ = expect(mut p, Eq, string.from("expected '=' in type alias"))?
                 skip_ts_type(mut p)?
                 eat_semi(mut p)

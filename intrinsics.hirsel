@@ -117,18 +117,20 @@ fn install_class(
 }
 
 // Makes the prototype of the generators called `name`, and the prototype of their functions.
-fn install_generators(mut vm: Vm, parent: u32, name: String) -> Result[(u32, u32), String] {
+// The ids of its three methods start at `next`.
+fn install_generators(
+    mut vm: Vm,
+    parent: u32,
+    name: String,
+    next: u32,
+) -> Result[(u32, u32), String] {
     let proto = heap.alloc_obj(mut vm.h, parent)?
     let functions = heap.alloc_obj(mut vm.h, vm.h.proto_function)?
     let to_string_tag = heap.key_from_sym(heap.SYM_TO_STRING_TAG)
     let mut p = heap.object_members()
     let constructor = heap.key_from_str(heap.intern_str(mut vm.h, "constructor")?)
     member(mut vm, mut p, constructor, val.box_obj(val.KIND_OBJ, functions), false, true)?
-    method_members(
-        mut vm,
-        mut p,
-        [("next", B_GEN_NEXT), ("return", B_GEN_RETURN), ("throw", B_GEN_THROW)],
-    )?
+    method_members(mut vm, mut p, [("next", next), ("return", next + 1), ("throw", next + 2)])?
     let tag = val.box_str(heap.intern_str(mut vm.h, name)?)
     member(mut vm, mut p, to_string_tag, tag, false, true)?
     heap.object_members_finish(mut vm.h, proto, take p)
@@ -139,6 +141,18 @@ fn install_generators(mut vm: Vm, parent: u32, name: String) -> Result[(u32, u32
     member(mut vm, mut p, to_string_tag, tag, false, true)?
     heap.object_members_finish(mut vm.h, functions, take p)
     Ok((proto, functions))
+}
+
+fn install_matches(mut vm: Vm) -> Result[(), String] {
+    let proto = heap.alloc_obj(mut vm.h, vm.h.proto_iterator)?
+    let mut p = heap.object_members()
+    method_members(mut vm, mut p, [("next", B_ITER_NEXT)])?
+    let tag = val.box_str(heap.intern_str(mut vm.h, "RegExp String Iterator")?)
+    member(mut vm, mut p, heap.key_from_sym(heap.SYM_TO_STRING_TAG), tag, false, true)?
+    heap.object_members_finish(mut vm.h, proto, take p)
+    heap.gc_shade_obj(mut vm.h, proto)
+    vm.h.proto_matches = proto
+    Ok(())
 }
 
 /// Fills the builtin prototypes and the constructors' own properties. Runs after the constructors
@@ -647,7 +661,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     member(mut vm, mut p, iterator, identity, true, true)?
     heap.object_members_finish(mut vm.h, vm.h.proto_iterator, take p)
 
-    let (made, made_fn) = install_generators(mut vm, vm.h.proto_iterator, "Generator")?
+    let (made, made_fn) = install_generators(mut vm, vm.h.proto_iterator, "Generator", B_GEN_NEXT)?
     vm.h.proto_generator = made
     vm.h.proto_gen_fn = made_fn
     if list.any(
@@ -662,7 +676,10 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
         let key = heap.key_from_sym(heap.SYM_ASYNC_ITERATOR)
         member(mut vm, mut p, key, identity, true, true)?
         heap.object_members_finish(mut vm.h, parent, take p)
-        let (async_made, async_made_fn) = install_generators(mut vm, parent, "AsyncGenerator")?
+        let (
+            async_made,
+            async_made_fn,
+        ) = install_generators(mut vm, parent, "AsyncGenerator", B_ASYNC_GEN_NEXT)?
         vm.h.proto_async_gen = async_made
         vm.h.proto_async_gen_fn = async_made_fn
     }

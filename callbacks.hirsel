@@ -602,7 +602,7 @@ fn charge_out(mut vm: Vm, mut work: ArrayWork, count: u64) -> Result[(), u64] {
     Ok(())
 }
 
-pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
+pkg fn uses_callback_work(vm: Vm, bid: u32, recv: u64, args: List[u64]) -> bool {
     (
         val.is_kind(recv, val.KIND_ARR)
             && (
@@ -646,10 +646,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_PROM_FINALLY
         || bid == B_FINALLY_OK
         || bid == B_FINALLY_ERR
-        || (
-            (bid == B_GEN_NEXT || bid == B_GEN_THROW || bid == B_GEN_RETURN)
-                && val.is_kind(recv, val.KIND_GEN)
-        )
+        || (generator_method(bid) && generator_receiver(vm, bid, recv))
         || (bid == B_STR_REPLACE || bid == B_STR_REPLACE_ALL)
         || bid == B_STRUCTURED_CLONE
 }
@@ -854,11 +851,20 @@ fn prepare_callback_op(
             phase: CallFinally,
         )))
     }
-    if bid == B_GEN_NEXT || bid == B_GEN_THROW || bid == B_GEN_RETURN {
-        let gid = val.unbox_handle(recv)
-        let is_async = vm.h.gens[int.widen(gid)].is_async
-        let mut step = gen_step_start(gid, arg_or(args, 0), bid == B_GEN_THROW, GenObject(is_async))
-        step.returning = bid == B_GEN_RETURN
+    if generator_method(bid) {
+        let is_async = bid >= B_ASYNC_GEN_NEXT
+        let method = if is_async {
+            bid - (B_ASYNC_GEN_NEXT - B_GEN_NEXT)
+        } else {
+            bid
+        }
+        let mut step = gen_step_start(
+            val.unbox_handle(recv),
+            arg_or(args, 0),
+            method == B_GEN_THROW,
+            GenObject(is_async),
+        )
+        step.returning = method == B_GEN_RETURN
         return Ok(GenStep(step))
     }
     if bid == B_STR_REPEAT {

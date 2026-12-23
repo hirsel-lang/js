@@ -75,6 +75,18 @@ fn new_cursor(mut vm: Vm, source: u64, kind: u8) -> Result[u64, u64] {
     Ok(val.box_obj(val.KIND_OBJ, oid))
 }
 
+/// The iterator of matchAll over `source`.
+fn new_matches(mut vm: Vm, source: u64, kind: u8) -> Result[u64, u64] {
+    if vm.h.proto_matches == heap.NO_HANDLE {
+        if let Error(take e) = install_matches(mut vm) {
+            return Err_range(mut vm, take e)
+        }
+    }
+    let cursor = new_cursor(mut vm, source, kind)?
+    vm.h.objs[int.widen(val.unbox_handle(cursor))].proto = vm.h.proto_matches
+    Ok(cursor)
+}
+
 type CursorPhase: send = CursorStart | CursorLength | CursorConvert | CursorValue
 
 type CursorWork: send {

@@ -542,7 +542,7 @@ fn own_exec_step(mut vm: Vm, mut w: ExecWork, reply: Option[u64]) -> Result[Call
                 Ok(aid) => val.box_obj(val.KIND_ARR, aid),
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            let cursor = new_cursor(mut vm, source, heap.SUB_REGEX_MATCHES)?
+            let cursor = new_matches(mut vm, source, heap.SUB_REGEX_MATCHES)?
             vm.h.objs[int.widen(val.unbox_handle(cursor))].aux_i64 = if w.unicode {
                 3
             } else {

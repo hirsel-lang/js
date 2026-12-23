@@ -69,6 +69,17 @@ fn gen_is_completed(vm: Vm, gid: u32) -> bool {
     vm.h.gens[int.widen(gid)].state == heap.GEN_COMPLETED
 }
 
+fn generator_method(bid: u32) -> bool {
+    (bid >= B_GEN_NEXT && bid <= B_GEN_THROW)
+        || (bid >= B_ASYNC_GEN_NEXT && bid <= B_ASYNC_GEN_THROW)
+}
+
+/// Whether `recv` is a generator of the kind that `bid` belongs to.
+fn generator_receiver(vm: Vm, bid: u32, recv: u64) -> bool {
+    val.is_kind(recv, val.KIND_GEN)
+        && vm.h.gens[int.widen(val.unbox_handle(recv))].is_async == (bid >= B_ASYNC_GEN_NEXT)
+}
+
 fn async_gen_reply(reply: GenReply) -> bool {
     match reply {
         GenObject(a) => a,

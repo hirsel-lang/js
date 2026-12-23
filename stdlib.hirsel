@@ -2551,7 +2551,12 @@ fn invoke_builtin(
             }
             let p = if has_pat {
                 if val.is_kind(args[0u64], val.KIND_REGEX) {
-                    re_js.source_of(vm.h.regexes[int.widen(val.unbox_handle(args[0u64]))].compiled)
+                    re_js.source_of(
+                        vm.h.patterns[
+                            heap.pattern_of(vm.h, int.widen(val.unbox_handle(args[0u64])))
+                        ]
+                            .compiled,
+                    )
                 } else {
                     to_string_native(mut vm, args[0u64])?
                 }
@@ -2562,7 +2567,8 @@ fn invoke_builtin(
                 to_string_native(mut vm, args[1u64])?
             } else if has_pat && val.is_kind(args[0u64], val.KIND_REGEX) {
                 let rf = re_js.flags_of(
-                    vm.h.regexes[int.widen(val.unbox_handle(args[0u64]))].compiled,
+                    vm.h.patterns[heap.pattern_of(vm.h, int.widen(val.unbox_handle(args[0u64])))]
+                        .compiled,
                 )
                 let mut fs = string.new()
                 if rf.global {

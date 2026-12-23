@@ -63,7 +63,10 @@ over an empty match, and inputs with split surrogate pairs, among others, run on
 a backtracking matcher instead. It debits one step for each operation, each
 character compared, and each choice undone, and it stops and resumes between
 any two of them. Its stack is charged to the cell's memory, as are the program and
-scratch space of each pattern the linear engine holds. A pattern that takes
+scratch space of each pattern the linear engine holds. A cell compiles a RegExp
+literal the first time it runs and keeps that form, charged once, until the cell
+ends; each evaluation charges only its new object. Nothing is shared between
+cells. A pattern that takes
 exponential time therefore ends at the cell's own `Steps` limit.
 
 If the debit does not fit the remainder of the poll, the operation waits

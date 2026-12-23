@@ -944,10 +944,10 @@ fn builtin_extent(vm: Vm, target: u64, bid: u32) -> Option[u64] {
 fn regex_property(mut vm: Vm, target: u64, bid: u32) -> Result[u64, u64] {
     let id: u64 = int.widen(val.unbox_handle(target))
     if bid == B_RE_SOURCE {
-        let source = re_js.source_of(vm.h.regexes[id].compiled)
+        let source = re_js.source_of(vm.h.patterns[heap.pattern_of(vm.h, id)].compiled)
         return alloc_str_val(mut vm, take source)
     }
-    let f = re_js.flags_of(vm.h.regexes[id].compiled)
+    let f = re_js.flags_of(vm.h.patterns[heap.pattern_of(vm.h, id)].compiled)
     let flag = bid - B_RE_GLOBAL
     Ok(val.box_bool(
         if flag == 0u32 {

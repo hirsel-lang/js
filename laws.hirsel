@@ -611,6 +611,20 @@ fn law_regexp_semantics() -> Result[(), ()] {
             "[\"a\",2,true,true,true]",
         ),
         ("'a1b2'.split(/\\d/y)", "[\"a\",\"b\",\"\"]"),
+        // A literal gives a new object each time, and keeps its pattern while patterns made at run
+        // time come and go around it.
+        (
+            "(f=>{const a=f(),b=f();a.lastIndex=1;a.x=1;return [a===b,b.lastIndex,b.x??null,a.test('aa'),a.lastIndex,b.test('aa'),b.lastIndex]})(()=>/a/g)",
+            "[false,0,null,true,2,true,1]",
+        ),
+        (
+            "(()=>{let n=0;for(let i=0;i<6000;i++){n+=/^k(\\d+)$/.exec('k'+i)[1]==i;n+=new RegExp('^x'+i+'$').test('x'+i)}return n})()",
+            "12000",
+        ),
+        (
+            "(()=>{const a=[];for(let i=0;i<20000;i++)a.push(/^[a-z]+\\d/i);return a.filter(r=>r.test('ab1')).length})()",
+            "20000",
+        ),
     ] {
         assert_js(string.from(source), string.from(expected))
     }

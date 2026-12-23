@@ -126,7 +126,7 @@ pkg opaque type Compiled: send {
     info: PatternInfo,
     prog: Program,
     avoid: u8,
-    linear: Option[(regex.Regex, regex.Cache)]
+    linear: Option[regex.Regex]
 }
 
 type Frame: send =
@@ -171,7 +171,15 @@ pkg fn names_size(c: Compiled) -> u64 {
     c.info.retained
 }
 
-/// Heap bytes a compiled pattern holds beyond its fixed part.
+/// The working space the linear engine needs to run `c`.
+pkg fn scratch(c: Compiled) -> Option[regex.Cache] {
+    match c.linear {
+        Some(re) => Some(regex.cache_with_budget(re, CACHE_BUDGET)),
+        None => None,
+    }
+}
+
+/// Heap bytes a compiled pattern and its scratch space hold beyond their fixed part.
 pkg fn retained_size(c: Compiled) -> u64 {
     let mut size = c.info.retained
         + list.len(c.prog.ops) * bytes[Op]
@@ -179,7 +187,7 @@ pkg fn retained_size(c: Compiled) -> u64 {
     for set in c.prog.sets {
         size += bytes[Set] + list.len(set.pairs) * bytes[u32]
     }
-    if let Some((re, _)) = c.linear {
+    if let Some(re) = c.linear {
         size += regex.size(re) + regex.cache_bytes_with_budget(re, CACHE_BUDGET)
     }
     size
@@ -219,14 +227,13 @@ pkg fn compile(pat: String, flags: String) -> Result[Compiled, String] {
     let mut parsed = parse_pattern(pat, flags)?
     let links = replace(mut parsed.links, map.new())
     let mut tree = read_tree(pat, parsed.flags, parsed.groups, take links)?
-    let mut linear: Option[(regex.Regex, regex.Cache)] = None
+    let mut linear: Option[regex.Regex] = None
     if tree.shapes[int.widen(tree.root)].exact {
         let mut text = string.new()
         if print_item(tree, tree.root, mut text) {
             if let Ok(take re) = regex.new(text) {
                 if regex.size(re) <= LINEAR_BYTES {
-                    let cache = regex.cache_with_budget(re, CACHE_BUDGET)
-                    linear = Some((take re, take cache))
+                    linear = Some(take re)
                 }
             }
         }
@@ -426,7 +433,13 @@ pkg fn linear_fits(c: Compiled, raw: Bytes) -> bool {
 }
 
 /// Searches with the linear engine, for a subject `linear_fits` accepted.
-pkg fn exec(mut c: Compiled, text: String, start: u64, sticky: bool) -> Option[ExecResult] {
+pkg fn exec(
+    c: Compiled,
+    mut scratch: Option[regex.Cache],
+    text: String,
+    start: u64,
+    sticky: bool,
+) -> Option[ExecResult] {
     let mut at = start
     if str_js.inside_pair(string.as_bytes(text), at) {
         // Such a pattern matches no lone half, so nothing starts here.
@@ -435,8 +448,11 @@ pkg fn exec(mut c: Compiled, text: String, start: u64, sticky: bool) -> Option[E
         }
         at += 2
     }
-    match c.linear {
-        Some((re, mut cache)) => {
+    let Some(re) = view c.linear else {
+        fail("missing linear engine")
+    }
+    match scratch {
+        Some(mut cache) => {
             let mut found = regex.groups(re)
             if !regex.captures(re, mut cache, text, at, mut found) {
                 return None

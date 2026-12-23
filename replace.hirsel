@@ -50,7 +50,7 @@ pkg fn start_replace_work(
     let regex = val.is_kind(pattern, val.KIND_REGEX)
     let all = bid == B_STR_REPLACE_ALL
     let global = if regex {
-        re_js.flags_of(vm.h.regexes[int.widen(val.unbox_handle(pattern))].compiled).global
+        re_js.flags_of(vm.h.patterns[pattern_id(vm, pattern)].compiled).global
     } else {
         all
     }
@@ -174,9 +174,10 @@ fn replace_callback(mut vm: Vm, mut work: ReplaceWork) -> Result[CallbackNext, u
         return Ok(Continue)
     }
     let groups = if regex {
-        let rid: u64 = int.widen(val.unbox_handle(work.pattern))
-        admit_bulk(mut vm, re_js.names_size(vm.h.regexes[rid].compiled))?
-        capture_object(mut vm, rid, work.capture_args)?
+        let pid = pattern_id(vm, work.pattern)
+        let names = re_js.names_size(vm.h.patterns[pid].compiled)
+        admit_bulk(mut vm, names)?
+        capture_object(mut vm, pid, work.capture_args)?
     } else {
         val.UNDEFINED
     }
@@ -229,8 +230,8 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
         return Ok(true)
     }
     if first == b'$' && next == b'<' && val.is_kind(work.pattern, val.KIND_REGEX) {
-        let rid: u64 = int.widen(val.unbox_handle(work.pattern))
-        let cost = re_js.names_size(vm.h.regexes[rid].compiled)
+        let pid = pattern_id(vm, work.pattern)
+        let cost = re_js.names_size(vm.h.patterns[pid].compiled)
         if cost > 0 {
             // Scan at most one byte per transition and remember a missing
             // delimiter so later openers do not re-scan the same suffix.
@@ -243,7 +244,7 @@ fn replace_expand(mut vm: Vm, mut work: ReplaceWork) -> Result[bool, u64] {
                 admit_bulk(mut vm, cost)?
                 let raw = str_js.raw_bytes(vm.h.strs, sid)
                 let name = list.slice(raw, at + 2, end)
-                for (key, slot) in re_js.named_slots(vm.h.regexes[rid].compiled) {
+                for (key, slot) in re_js.named_slots(vm.h.patterns[pid].compiled) {
                     if string.as_bytes(key) == name {
                         if let Some(m) = view work.capture_spans {
                             if slot <= list.len(m.groups) {
@@ -314,8 +315,8 @@ fn finish_replacement(mut vm: Vm, mut work: ReplaceWork, size: u64) {
     if work.end == work.match_start {
         work.search_at += 1
         if val.is_kind(work.pattern, val.KIND_REGEX) {
-            let rid = regex_id(vm, work.pattern)
-            work.search_at = regex_after(vm, rid, val.unbox_str(work.recv), work.end)
+            let pid = pattern_id(vm, work.pattern)
+            work.search_at = regex_after(vm, pid, val.unbox_str(work.recv), work.end)
         } else {
             let raw = replace_source(vm, work)
             while work.search_at < size && (raw[work.search_at] & 0xc0u8) == 0x80u8 {
@@ -396,8 +397,8 @@ pkg fn replace_step(
             if !admit_native_leaf(mut vm, width)? {
                 return Ok(Continue)
             }
-            let rid = regex_id(vm, work.pattern)
-            work.linear = regex_text(mut vm, rid, sid, mut work.regex_text, mut work.reserved)?
+            let pid = pattern_id(vm, work.pattern)
+            work.linear = regex_text(mut vm, pid, sid, mut work.regex_text, mut work.reserved)?
             work.phase = Search
         },
         Captures => return replace_callback(mut vm, mut work),
@@ -405,12 +406,12 @@ pkg fn replace_step(
             if work.search_at > size {
                 work.phase = Suffix
             } else if val.is_kind(work.pattern, val.KIND_REGEX) {
-                let rid: u64 = int.widen(val.unbox_handle(work.pattern))
-                let sticky = re_js.flags_of(vm.h.regexes[rid].compiled).sticky
+                let pid = pattern_id(vm, work.pattern)
+                let sticky = re_js.flags_of(vm.h.patterns[pid].compiled).sticky
                 let found = if work.linear {
                     regex_leaf(
                         mut vm,
-                        rid,
+                        pid,
                         work.regex_text,
                         work.search_at,
                         sticky,
@@ -419,7 +420,7 @@ pkg fn replace_step(
                 } else {
                     regex_seek(
                         mut vm,
-                        rid,
+                        pid,
                         val.unbox_str(work.recv),
                         work.search_at,
                         sticky,

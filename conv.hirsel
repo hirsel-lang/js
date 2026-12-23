@@ -329,9 +329,9 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         }
         if k == val.KIND_REGEX {
             let mut out = string.from("/")
-            string.push(mut out, re_js.source_of(vm.h.regexes[id].compiled))
+            string.push(mut out, re_js.source_of(vm.h.patterns[heap.pattern_of(vm.h, id)].compiled))
             string.push(mut out, "/")
-            let fl = re_js.flags_of(vm.h.regexes[id].compiled)
+            let fl = re_js.flags_of(vm.h.patterns[heap.pattern_of(vm.h, id)].compiled)
             if fl.global {
                 string.push(mut out, "g")
             }

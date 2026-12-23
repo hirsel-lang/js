@@ -274,6 +274,7 @@ pkg type Const: send =
     | CStr(Bytes)
     | CBigInt(String)
     | CRegex(String, String)
+    | CPattern(u32) // what the first evaluation of a CRegex leaves: its pattern in the cell's heap
 
 pkg type UpvalDesc: send {
     is_local: bool,

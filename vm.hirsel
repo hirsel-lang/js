@@ -2053,17 +2053,34 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
             }
             Ok(val.box_obj(val.KIND_BIGINT, bid))
         },
-        CRegex(take pat, take fl) => {
-            let comp = match re_js.compile(pat, fl) {
-                Ok(take r) => take r,
-                Error(take e) => return Err_syntax(mut vm, take e),
-            }
-            let rid = match heap.alloc_regex(mut vm.h, take comp) {
+        CRegex(_, _) | CPattern(_) => fail("a pattern is not a plain constant"),
+    }
+}
+
+/// Evaluates a regular expression literal: a new object each time, on a pattern compiled once.
+fn load_regex(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
+    let compiled = match vm.prog.protos[p_idx].consts[cid] {
+        CPattern(_) => None,
+        CRegex(pat, fl) => Some(re_js.compile(pat, fl)),
+        _ => fail("a literal without a pattern"),
+    }
+    match take compiled {
+        None => (),
+        Some(Error(take e)) => return Err_syntax(mut vm, take e),
+        Some(Ok(take comp)) => {
+            let pattern = match heap.alloc_pattern(mut vm.h, take comp) {
                 Ok(id) => id,
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            Ok(val.box_obj(val.KIND_REGEX, rid))
+            vm.prog.protos[p_idx].consts[cid] = CPattern(pattern)
         },
+    }
+    let CPattern(pattern) = vm.prog.protos[p_idx].consts[cid] else {
+        fail("a literal without a pattern")
+    }
+    match heap.alloc_literal(mut vm.h, pattern) {
+        Ok(id) => Ok(val.box_obj(val.KIND_REGEX, id)),
+        Error(take e) => Err_range(mut vm, take e),
     }
 }
 
@@ -3052,7 +3069,7 @@ fn exec_op(
             Ok(None)
         },
         60u32 => {
-            let rv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            let rv = load_regex(mut vm, p_idx, bc.dec_bx(ins))?
             vm.regs[base + a] = rv
             Ok(None)
         },

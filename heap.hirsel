@@ -274,11 +274,20 @@ fn new_collection(alive: bool, mark: bool) -> JsCollection {
     )
 }
 
+/// A compiled pattern: one for each regular expression literal a cell has evaluated, or for one
+/// `RegExp` object made at run time.
+pkg type JsPattern: send {
+    // The objects that use it, and one more for a literal, which keeps it for the cell's life.
+    uses: u32,
+    compiled: re_js.Compiled,
+    scratch: Option[regex.Cache]
+}
+
 pkg type JsRegex: send {
     alive: bool,
     mark: bool,
     props: u32,
-    compiled: re_js.Compiled,
+    pattern: u32,
     last_index: u64,
     fixed_index: bool
 }
@@ -367,6 +376,7 @@ pkg type JsHeap: send {
     sets: List[JsCollection],
     weakmaps: List[JsCollection],
     regexes: List[JsRegex],
+    patterns: List[JsPattern],
     bigints: List[JsBigInt],
     symbols: List[JsSymbol],
     bytes_list: List[JsBytes],
@@ -383,6 +393,7 @@ pkg type JsHeap: send {
     free_sets: List[u32],
     free_weakmaps: List[u32],
     free_regexes: List[u32],
+    free_patterns: List[u32],
     free_bigints: List[u32],
     free_symbols: List[u32],
     free_bytes: List[u32],
@@ -491,6 +502,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         sets: list.new(),
         weakmaps: list.new(),
         regexes: list.new(),
+        patterns: list.new(),
         bigints: list.new(),
         symbols: take symbols,
         bytes_list: list.new(),
@@ -506,6 +518,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         free_sets: list.new(),
         free_weakmaps: list.new(),
         free_regexes: list.new(),
+        free_patterns: list.new(),
         free_bigints: list.new(),
         free_symbols: list.new(),
         free_bytes: list.new(),
@@ -732,7 +745,9 @@ const COLLECTION_BYTES: u64 = 72 + bytes[u32]
 
 const TYPED_BYTES: u64 = 32 + bytes[u32]
 
-const REGEX_BYTES: u64 = 256 + bytes[u32] + bytes[u64]
+const REGEX_BYTES: u64 = bytes[JsRegex]
+
+const PATTERN_BYTES: u64 = 256 + bytes[u32] + bytes[u64] - REGEX_BYTES
 
 const PROMISE_BYTES: u64 = 72
 
@@ -860,17 +875,66 @@ pkg fn clear_collection(mut h: JsHeap, is_map: bool, id: u64) {
     h.heap_bytes -= freed - COLLECTION_BYTES
 }
 
+/// The pattern of the regular expression `id`, an index into `patterns`.
+pkg fn pattern_of(h: JsHeap, id: u64) -> u64 {
+    int.widen(h.regexes[id].pattern)
+}
+
+/// Searches with the linear engine and the scratch space of the pattern.
+pkg fn regex_exec(
+    mut h: JsHeap,
+    pattern: u64,
+    text: String,
+    start: u64,
+    sticky: bool,
+) -> Option[re_js.ExecResult] {
+    match h.patterns[pattern] {
+        JsPattern(
+            uses: _,
+            compiled: c,
+            scratch: mut s,
+        ) => re_js.exec(c, mut s, text, start, sticky),
+    }
+}
+
+fn add_pattern(mut h: JsHeap, take compiled: re_js.Compiled) -> u32 {
+    let scratch = re_js.scratch(compiled)
+    let entry = JsPattern(uses: 0, compiled: take compiled, scratch: take scratch)
+    place(mut h.patterns, mut h.free_patterns, take entry)
+}
+
+/// Keeps the pattern of a literal for the life of the cell.
+pkg fn alloc_pattern(mut h: JsHeap, take compiled: re_js.Compiled) -> Result[u32, String] {
+    charge(mut h, PATTERN_BYTES + re_js.retained_size(compiled))?
+    let pattern = add_pattern(mut h, take compiled)
+    h.patterns[int.widen(pattern)].uses = 1
+    Ok(pattern)
+}
+
+/// Makes a `RegExp` object with a pattern of its own.
 pkg fn alloc_regex(mut h: JsHeap, take compiled: re_js.Compiled) -> Result[u32, String] {
-    charge(mut h, REGEX_BYTES + re_js.retained_size(compiled))?
+    charge(mut h, REGEX_BYTES + PATTERN_BYTES + re_js.retained_size(compiled))?
+    let pattern = add_pattern(mut h, take compiled)
+    Ok(add_regex(mut h, pattern))
+}
+
+/// Makes a `RegExp` object that uses the pattern of a literal.
+pkg fn alloc_literal(mut h: JsHeap, pattern: u32) -> Result[u32, String] {
+    charge(mut h, REGEX_BYTES)?
+    Ok(add_regex(mut h, pattern))
+}
+
+fn add_regex(mut h: JsHeap, pattern: u32) -> u32 {
+    h.patterns[int.widen(pattern)].uses += 1
     let regex = JsRegex(
         alive: true,
         mark: gc_new_mark(h),
         props: NO_HANDLE,
-        compiled: take compiled,
+        pattern: pattern,
         last_index: val.box_i32(0),
         fixed_index: false,
     )
-    Ok(place(mut h.regexes, mut h.free_regexes, take regex))
+    place(mut h.regexes, mut h.free_regexes, take regex)
 }
 
 pkg fn alloc_bigint(mut h: JsHeap, take bi: bigint_js.BigInt) -> Result[u32, String] {
@@ -2447,8 +2511,8 @@ fn gc_sweep_floor(h: JsHeap, table: u8) -> u64 {
 
 // Whether the sweep frees entry `i` of `table`, and the points that costs beyond
 // `GC_SWEEP_POINTS`: one for each of an object's auxiliary string pairs, one for every 32 bytes
-// of an interned string (its intern entry is found by hashing them), and five for a regular
-// expression's program.
+// of an interned string (its intern entry is found by hashing them), and five for the program of
+// the last regular expression that uses it.
 fn gc_dying(h: JsHeap, table: u8, i: u64) -> Option[u64] {
     let bit = h.gc_bit
     let (dead, extra) = match table {
@@ -2461,7 +2525,14 @@ fn gc_dying(h: JsHeap, table: u8, i: u64) -> Option[u64] {
         6u8 => (h.bounds[i].alive && h.bounds[i].mark != bit, 0u64),
         7u8 => (h.maps[i].alive && h.maps[i].mark != bit, 0u64),
         8u8 => (h.sets[i].alive && h.sets[i].mark != bit, 0u64),
-        9u8 => (h.regexes[i].alive && h.regexes[i].mark != bit, 5u64),
+        9u8 => (
+            h.regexes[i].alive && h.regexes[i].mark != bit,
+            if h.regexes[i].alive && h.patterns[int.widen(h.regexes[i].pattern)].uses == 1 {
+                5u64
+            } else {
+                0u64
+            },
+        ),
         10u8 => (h.bigints[i].alive && h.bigints[i].mark != bit, 0u64),
         11u8 => (h.symbols[i].alive && h.symbols[i].mark != bit, 0u64),
         12u8 => (h.bytes_list[i].alive && h.bytes_list[i].mark != bit, 0u64),
@@ -2613,14 +2684,22 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             freed
         },
         9u8 => {
-            let freed = REGEX_BYTES + re_js.retained_size(h.regexes[i].compiled)
+            let mut freed = REGEX_BYTES
+            let pattern = h.regexes[i].pattern
+            let slot: u64 = int.widen(pattern)
+            h.patterns[slot].uses -= 1
+            if h.patterns[slot].uses == 0 {
+                freed += PATTERN_BYTES + re_js.retained_size(h.patterns[slot].compiled)
+                h.patterns[slot] = JsPattern(uses: 0, compiled: re_js.vacant(), scratch: None)
+                list.push(mut h.free_patterns, pattern)
+            }
             h.regexes[
                 i
             ] = JsRegex(
                 alive: false,
                 mark: bit,
                 props: NO_HANDLE,
-                compiled: re_js.vacant(),
+                pattern: NO_HANDLE,
                 last_index: val.UNDEFINED,
                 fixed_index: false,
             )

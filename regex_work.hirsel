@@ -69,19 +69,19 @@ fn regex_offset(raw: Bytes, units: u64, unicode: bool) -> u64 {
     at
 }
 
-fn regex_id(vm: Vm, value: u64) -> u64 {
-    int.widen(val.unbox_handle(value))
+fn pattern_id(vm: Vm, value: u64) -> u64 {
+    int.widen(vm.h.regexes[int.widen(val.unbox_handle(value))].pattern)
 }
 
 /// Decides which engine searches the string `sid`, and copies its text for the linear one.
 fn regex_text(
     mut vm: Vm,
-    rid: u64,
+    pid: u64,
     sid: u32,
     mut text: String,
     mut reserved: u64,
 ) -> Result[bool, u64] {
-    if !re_js.linear_fits(vm.h.regexes[rid].compiled, str_js.raw_bytes(vm.h.strs, sid)) {
+    if !re_js.linear_fits(vm.h.patterns[pid].compiled, str_js.raw_bytes(vm.h.strs, sid)) {
         return Ok(false)
     }
     let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
@@ -153,30 +153,30 @@ fn split_limit(mut vm: Vm, args: List[u64]) -> Result[u64, u64] {
     Ok(int.widen(val.to_uint32(to_number(mut vm, value)?)))
 }
 
-fn regex_groups_size(vm: Vm, rid: u64) -> u64 {
-    re_js.capture_slots(vm.h.regexes[rid].compiled)
+fn regex_groups_size(vm: Vm, pid: u64) -> u64 {
+    re_js.capture_slots(vm.h.patterns[pid].compiled)
         * (bytes[Option[re_js.MatchSpan]] + 2 * bytes[u64])
 }
 
 // The inner option is the match; the outer option signals admission this slice.
 fn regex_leaf(
     mut vm: Vm,
-    rid: u64,
+    pid: u64,
     text: String,
     at: u64,
     sticky: bool,
     mut reserved: u64,
 ) -> Result[Option[Option[re_js.ExecResult]], u64] {
     let size = string.byte_len(text)
-    let allowance = 1 + size - at + re_js.capture_slots(vm.h.regexes[rid].compiled)
+    let allowance = 1 + size - at + re_js.capture_slots(vm.h.patterns[pid].compiled)
     if !admit_native_leaf(mut vm, allowance)? {
         return Ok(None)
     }
-    let capture_bytes = regex_groups_size(vm, rid)
+    let capture_bytes = regex_groups_size(vm, pid)
     if let Error(_) = heap.charge(mut vm.h, capture_bytes) {
         return Error(val.UNDEFINED)
     }
-    let found = re_js.exec(mut vm.h.regexes[rid].compiled, text, at, sticky)
+    let found = heap.regex_exec(mut vm.h, pid, text, at, sticky)
     if option.is_none(found) {
         vm.h.heap_bytes -= capture_bytes
     } else {
@@ -189,7 +189,7 @@ fn regex_leaf(
 /// place in `seek` until it ends, and `reserved` holds what it and then its match occupy.
 fn regex_seek(
     mut vm: Vm,
-    rid: u64,
+    pid: u64,
     sid: u32,
     at: u64,
     sticky: bool,
@@ -197,12 +197,12 @@ fn regex_seek(
     mut reserved: u64,
 ) -> Result[Option[Option[re_js.ExecResult]], u64] {
     if option.is_none(seek) {
-        let size = regex_groups_size(vm, rid) + re_js.search_size(vm.h.regexes[rid].compiled)
+        let size = regex_groups_size(vm, pid) + re_js.search_size(vm.h.patterns[pid].compiled)
         if let Error(_) = heap.charge(mut vm.h, size) {
             return Error(val.UNDEFINED)
         }
         reserved = size
-        seek = Some(re_js.start_search(vm.h.regexes[rid].compiled, at, sticky))
+        seek = Some(re_js.start_search(vm.h.patterns[pid].compiled, at, sticky))
     }
     let Some(take search) = replace(mut seek, None) else {
         fail("missing regex search")
@@ -215,7 +215,7 @@ fn regex_seek(
     }
     let mut spent = 0u64
     let progress = re_js.resume(
-        vm.h.regexes[rid].compiled,
+        vm.h.patterns[pid].compiled,
         str_js.raw_bytes(vm.h.strs, sid),
         mut search,
         1 + rest,
@@ -228,7 +228,7 @@ fn regex_seek(
             Ok(None)
         },
         Cramped => {
-            let frames = re_js.wanted_room(vm.h.regexes[rid].compiled, search)
+            let frames = re_js.wanted_room(vm.h.patterns[pid].compiled, search)
             let size = frames * re_js.FRAME_BYTES
             if let Error(_) = heap.charge(mut vm.h, size) {
                 return Error(val.UNDEFINED)
@@ -239,7 +239,7 @@ fn regex_seek(
             Ok(None)
         },
         Matched(take found) => {
-            let kept = regex_groups_size(vm, rid)
+            let kept = regex_groups_size(vm, pid)
             vm.h.heap_bytes -= reserved - kept
             reserved = kept
             Ok(Some(Some(take found)))
@@ -267,12 +267,12 @@ fn regex_piece(mut vm: Vm, sid: u32, first: u64, end: u64) -> Result[u64, u64] {
 }
 
 /// Where the search after an empty match at `at` starts.
-fn regex_after(vm: Vm, rid: u64, sid: u32, at: u64) -> u64 {
+fn regex_after(vm: Vm, pid: u64, sid: u32, at: u64) -> u64 {
     let raw = str_js.raw_bytes(vm.h.strs, sid)
     if at >= list.len(raw) {
         return at + 1
     }
-    let unicode = re_js.flags_of(vm.h.regexes[rid].compiled).unicode
+    let unicode = re_js.flags_of(vm.h.patterns[pid].compiled).unicode
     re_js.read_next(raw, at, unicode).1
 }
 
@@ -303,7 +303,7 @@ fn regex_advance(mut vm: Vm, mut work: RegexWork, at: u64) {
     work.search = at
     if let Some(match_data) = view work.current {
         if match_data.full.start == at {
-            work.search = regex_after(vm, regex_id(vm, work.regex), val.unbox_str(work.input), at)
+            work.search = regex_after(vm, pattern_id(vm, work.regex), val.unbox_str(work.input), at)
         }
     }
     work.current = None
@@ -314,8 +314,8 @@ fn regex_advance(mut vm: Vm, mut work: RegexWork, at: u64) {
 
 // A named capture is an ordinary indexed capture as well. Reuse its
 // already materialized string and preserve unmatched names as undefined.
-fn capture_object(mut vm: Vm, rid: u64, values: List[u64]) -> Result[u64, u64] {
-    let slots = clone(re_js.named_slots(vm.h.regexes[rid].compiled))
+fn capture_object(mut vm: Vm, pid: u64, values: List[u64]) -> Result[u64, u64] {
+    let slots = clone(re_js.named_slots(vm.h.patterns[pid].compiled))
     if list.len(slots) == 0 {
         return Ok(val.UNDEFINED)
     }
@@ -396,14 +396,15 @@ fn regex_captures(mut vm: Vm, mut work: RegexWork) -> Result[CallbackNext, u64] 
     // Track a UTF-16 cursor so successive matchAll entries never rescan
     // earlier prefixes. Publish the match metadata on the result array.
     let width = first - work.indexed_bytes
-    let rid: u64 = int.widen(val.unbox_handle(work.regex))
-    if !admit_native_leaf(mut vm, width + re_js.names_size(vm.h.regexes[rid].compiled))? {
+    let pid = pattern_id(vm, work.regex)
+    let names = re_js.names_size(vm.h.patterns[pid].compiled)
+    if !admit_native_leaf(mut vm, width + names)? {
         return Ok(Continue)
     }
     let units = str_js.units_between(str_js.raw_bytes(vm.h.strs, sid), work.indexed_bytes, first)
     work.indexed_units += int.widen(units)
     work.indexed_bytes = first
-    let groups = capture_object(mut vm, rid, work.captures)?
+    let groups = capture_object(mut vm, pid, work.captures)?
     let values = replace(mut work.captures, list.new())
     let entry = regex_array(mut vm, mut work, take values)?
     let props = member_object(mut vm, entry)?
@@ -564,9 +565,9 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             if !admit_native_leaf(mut vm, size)? {
                 return Ok(Continue)
             }
-            let rid = regex_id(vm, work.regex)
-            work.linear = regex_text(mut vm, rid, sid, mut work.text, mut work.reserved)?
-            let flags = re_js.flags_of(vm.h.regexes[rid].compiled)
+            let pid = pattern_id(vm, work.regex)
+            work.linear = regex_text(mut vm, pid, sid, mut work.text, mut work.reserved)?
+            let flags = re_js.flags_of(vm.h.patterns[pid].compiled)
             work.update_index = direct && (flags.global || flags.sticky)
             work.search = if work.update_index {
                 regex_offset(str_js.raw_bytes(vm.h.strs, sid), work.search, flags.unicode)
@@ -580,20 +581,20 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             work.phase = RegexSearch
         },
         RegexSearch => {
-            let rid = regex_id(vm, work.regex)
+            let pid = pattern_id(vm, work.regex)
             let sid = val.unbox_str(work.input)
             let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
             // String.prototype.split tries every position, whatever the flags of its separator.
             let sticky = work.bid != B_STR_SPLIT
-                && re_js.flags_of(vm.h.regexes[rid].compiled).sticky
+                && re_js.flags_of(vm.h.patterns[pid].compiled).sticky
             let found: Option[Option[re_js.ExecResult]] = if work.search > size {
                 Some(None)
             } else if work.linear {
-                regex_leaf(mut vm, rid, work.text, work.search, sticky, mut work.match_reservation)?
+                regex_leaf(mut vm, pid, work.text, work.search, sticky, mut work.match_reservation)?
             } else {
                 regex_seek(
                     mut vm,
-                    rid,
+                    pid,
                     sid,
                     work.search,
                     sticky,

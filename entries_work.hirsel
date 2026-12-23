@@ -46,6 +46,17 @@ fn groups(bid: u32) -> bool {
     bid == B_OBJ_GROUP_BY || bid == B_MAP_GROUP_BY
 }
 
+/// A longer string, Map or Set is not copied first but read by its iterator, which can pause.
+const COLLECT_AT_ONCE: u64 = 1024
+
+/// Whether the source is read by its own iterator. A callback of `groupBy` can change a Map or Set.
+/// Byte arrays and URL parameters have no `Symbol.iterator` here, so they are always copied.
+fn read_by_iterator(vm: Vm, bid: u32, source: u64) -> bool {
+    let collection = val.is_kind(source, val.KIND_MAP) || val.is_kind(source, val.KIND_SET)
+    (collection && groups(bid))
+        || ((collection || val.is_str(source)) && iterable_extent(vm, source) > COLLECT_AT_ONCE)
+}
+
 pkg fn start_entries_work(
     mut vm: Vm,
     bid: u32,
@@ -57,7 +68,8 @@ pkg fn start_entries_work(
     if groups(bid) && !is_callable(callback) {
         return Err_type(mut vm, string.from("groupBy callback is not a function"))
     }
-    let guest = array_guest_iterator(mut vm, source, false)?
+    let guest = read_by_iterator(vm, bid, source)
+        || array_guest_iterator(mut vm, source, false)?
         || (
             val.is_kind(source, val.KIND_OBJ)
                 && vm.h.objs[int.widen(val.unbox_handle(source))].sub_kind != heap.SUB_URL_PARAMS
@@ -65,6 +77,7 @@ pkg fn start_entries_work(
     let items: List[
         u64,
     ] = if guest
+        || val.is_kind(source, val.KIND_ARR)
         || ((bid == B_MAP_CTOR || bid == B_SET_CTOR || bid == B_WEAKMAP_CTOR) && nullish(source)) {
         list.new()
     } else {
@@ -363,10 +376,22 @@ fn entries_step(
         EntryKey => (),
     }
     if !work.guest {
-        if work.index >= list.len(work.items) {
+        let source = work.iter.record
+        // An array is read in place, so what a callback does to it shows.
+        let in_place = val.is_kind(source, val.KIND_ARR)
+        let size = if in_place {
+            list.len(vm.h.arrs[int.widen(val.unbox_handle(source))].elems)
+        } else {
+            list.len(work.items)
+        }
+        if work.index >= size {
             return Ok(Complete(work.out))
         }
-        work.item = work.items[work.index]
+        work.item = if in_place {
+            array_slot(vm, source, work.index)
+        } else {
+            work.items[work.index]
+        }
     }
     if work.bid == B_SET_CTOR {
         let item = work.item

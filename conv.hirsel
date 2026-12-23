@@ -838,9 +838,9 @@ pkg fn encode_url_params(pairs: List[(String, String)]) -> String {
             string.push(mut out, "&")
         }
         let (k, v) = view pairs[i]
-        std.uri.encode(mut out, string.as_bytes(k), QueryPart)
+        encode_form(mut out, string.as_bytes(k))
         string.push(mut out, "=")
-        std.uri.encode(mut out, string.as_bytes(v), QueryPart)
+        encode_form(mut out, string.as_bytes(v))
         i += 1u64
     }
     take out

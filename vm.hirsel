@@ -407,6 +407,9 @@ fn slice_ended(vm: Vm) -> bool {
     vm.slice_deferred || vm.slice_base - vm.fuel >= vm.slice_quantum
 }
 
+/// The holes and deleted keys one step of a for-in loop passes.
+const FOR_IN_SKIPS: u64 = 512
+
 /// Debits what finished work still owes, as far as the slice has room. No unit starts before all of
 /// it is paid. Running out here ends the cell at the next unit's first step.
 fn settle_owed(mut vm: Vm) {
@@ -3613,9 +3616,23 @@ fn exec_op(
             let target = vm.regs[state + 1]
             let mut at: u64 = int.narrow(val.widen_i64(val.unbox_i32(vm.regs[state + 2])))
             let count = list.len(vm.h.arrs[keys].elems)
+            let pause = at + FOR_IN_SKIPS
             let mut key = val.UNDEFINED
             while at < count && key == val.UNDEFINED {
+                if at == pause {
+                    // Enough holes and deleted keys for one unit: the instruction runs again.
+                    let _ = debit(mut vm, FOR_IN_SKIPS / 16)
+                    vm.regs[state + 2] = val.box_i32(int.narrow(at))
+                    vm.frames[fidx].pc -= 1
+                    return Ok(None)
+                }
                 let next = vm.h.arrs[keys].elems[at]
+                if val.is_number(next) {
+                    let index: u64 = int.widen(val.to_uint32(val.unbox_f64(next)))
+                    key = option.unwrap_or(for_in_index(mut vm, target, index)?, val.UNDEFINED)
+                    at += 1
+                    continue
+                }
                 at += 1
                 if for_in_visits(mut vm, target, heap.key_from_str(val.unbox_str(next)))? {
                     key = next
@@ -3924,6 +3941,10 @@ fn dispatch_call(
                 || ((bid == B_STR_TO_LOWER || bid == B_STR_TO_UPPER) && is_long_text(vm, target))
                 || uses_text_work(vm, bid, target, args)
                 || uses_byte_work(vm, bid, args)
+                || (
+                    (bid == B_URLP_CTOR || bid == B_URLP_TO_STR)
+                        && uses_params_work(vm, bid, target, args)
+                )
                 || uses_concat_work(vm, bid, target, args)
                 || (
                     bid == B_ARR_OF

@@ -42,6 +42,7 @@ pkg type StrArena: send {
     buffers: List[StrBuffer],
     free_buffers: List[u32],
     intern: Map[Bytes, u32],
+    more: List[Map[Bytes, u32]],
     long: Map[u64, List[u32]],
     // The place last reached in a string that is not ASCII, as a UTF-16 index and a byte offset.
     cursor: u32,
@@ -55,6 +56,40 @@ pkg type StrArena: send {
 }
 
 pkg const ENTRY_BYTES: u64 = 32
+
+/// The strings `intern` holds before new ones go to a part of `more`, chosen by their last bytes.
+/// Growing one table of all strings would copy it whole, a long pause when it is large.
+const INTERN_FIRST: u64 = 8192
+
+const INTERN_PARTS: u64 = 256
+
+fn intern_part(raw: Bytes) -> u64 {
+    let size = list.len(raw)
+    let mut mix = size
+    for i in int.saturating_sub(size, 4) .. size {
+        mix = mix * 31 + int.widen(raw[i])
+    }
+    mix & (INTERN_PARTS - 1)
+}
+
+fn intern_find_more(a: StrArena, raw: Bytes) -> Option[u32] {
+    option.copied(map.get(a.more[intern_part(raw)], raw))
+}
+
+fn intern_add_more(mut a: StrArena, take key: Bytes, id: u32) {
+    while list.len(a.more) < INTERN_PARTS {
+        list.push(mut a.more, map.new())
+    }
+    let part = intern_part(key)
+    map.insert(mut a.more[part], take key, id)
+}
+
+fn intern_remove(mut a: StrArena, at: u64) {
+    if option.is_none(map.remove(mut a.intern, a.entries[at].raw)) {
+        let part = intern_part(a.entries[at].raw)
+        let _ = map.remove(mut a.more[part], a.entries[at].raw)
+    }
+}
 
 /// Text up to this many bytes is handled in one go; a poll has room for it beside a native call.
 pkg const SHORT_TEXT: u64 = 1024
@@ -77,6 +112,7 @@ pkg fn new_arena() -> StrArena {
         buffers: list.new(),
         free_buffers: list.new(),
         intern: map.new(),
+        more: list.new(),
         long: map.new(),
         cursor: NO_CURSOR,
         cursor_unit: 0,
@@ -139,7 +175,7 @@ pkg fn release(mut a: StrArena, id: u32) -> u64 {
             map.insert(mut a.long, hash, take same)
         }
     } else if interned {
-        let _ = map.remove(mut a.intern, a.entries[at].raw)
+        intern_remove(mut a, at)
     }
     a.entries[
         at
@@ -403,7 +439,11 @@ pkg fn measure_wtf8(raw: Bytes) -> (bool, u32) {
 
 pkg fn existing(a: StrArena, raw: Bytes) -> Option[u32] {
     if list.len(raw) <= SHORT_TEXT {
-        return option.copied(map.get(a.intern, raw))
+        let found = option.copied(map.get(a.intern, raw))
+        if list.len(a.more) == 0 || option.is_some(found) {
+            return found
+        }
+        return intern_find_more(a, raw)
     }
     let same = map.get(a.long, std.check.xxh3(raw, 0u64, list.len(raw)))?
     for id in same {
@@ -514,8 +554,10 @@ pkg fn intern_new(mut a: StrArena, take raw: Bytes) -> u32 {
     )
     if long {
         index_long(mut a, id)
-    } else {
+    } else if map.len(a.intern) < INTERN_FIRST {
         map.insert(mut a.intern, take key, id)
+    } else {
+        intern_add_more(mut a, take key, id)
     }
     id
 }

@@ -82,6 +82,7 @@ pkg type CallbackOp: send =
     | Case(CaseWork)
     | Text(TextWork)
     | ByteBlock(ByteWork)
+    | Params(ParamsWork)
     | StringRaw(StringRawWork)
     | StringFinish(StringFinishWork)
     | Clone(CloneWork)
@@ -867,6 +868,9 @@ fn prepare_callback_op(
     if uses_byte_work(vm, bid, args) {
         return Ok(ByteBlock(start_byte_work(mut vm, bid, args)?))
     }
+    if uses_params_work(vm, bid, recv, args) {
+        return Ok(Params(start_params_work(mut vm, bid, recv, args)?))
+    }
     if bid == B_STR_CONCAT {
         return Ok(Join(start_concat(mut vm, recv, args)?))
     }
@@ -994,6 +998,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Case(mut work) => case_step(mut vm, mut work),
         Text(mut work) => text_step(mut vm, mut work),
         ByteBlock(mut work) => byte_step(mut vm, mut work),
+        Params(mut work) => params_step(mut vm, mut work),
         StringRaw(mut work) => string_raw_step(mut vm, mut work, reply),
         StringFinish(mut work) => string_finish_step(mut vm, mut work),
         Clone(mut work) => clone_step(mut vm, mut work, reply),
@@ -1056,6 +1061,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Case(w) => w.reserved,
         Text(w) => text_reservation(w),
         ByteBlock(w) => w.size,
+        Params(w) => w.reserved,
         StringRaw(w) => w.reserved,
         StringFinish(w) => list.len(w.raw),
         Clone(w) => w.reserved,
@@ -1342,6 +1348,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root_list(mut roots, w.items)
         },
         ByteBlock(w) => heap.root(mut roots, option.unwrap_or(w.source, val.UNDEFINED)),
+        Params(w) => heap.root(mut roots, w.target),
         StringRaw(w) => {
             heap.root(mut roots, w.piece)
             heap.root(mut roots, w.template)

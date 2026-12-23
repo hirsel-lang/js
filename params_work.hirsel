@@ -1,0 +1,218 @@
+// Reading and writing long URL parameters runs on the driver, PARAMS_PIECE bytes to a step.
+type ParamsPhase: key + send = ParamsFind | ParamsKey | ParamsValue
+
+pkg type ParamsWork: send {
+    target: u64,
+    writing: bool,
+    phase: ParamsPhase,
+    // Reading: the text, the place after the pair in hand, and the end of its value.
+    raw: String,
+    next: u64,
+    value_at: u64,
+    value_end: u64,
+    // Writing: the pair in hand.
+    index: u64,
+    // The part in hand, `at` to `end`.
+    at: u64,
+    end: u64,
+    key: String,
+    out: String,
+    reserved: u64
+}
+
+const PARAMS_PIECE: u64 = 256
+
+/// Shorter parameters are read and written in one go.
+const PARAMS_AT_ONCE: u64 = 1024
+
+fn uses_params_work(vm: Vm, bid: u32, recv: u64, args: List[u64]) -> bool {
+    if bid == B_URLP_CTOR {
+        let init = arg_or(args, 0)
+        return val.is_str(init)
+            && list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(init))) > PARAMS_AT_ONCE
+    }
+    if bid != B_URLP_TO_STR || !val.is_kind(recv, val.KIND_OBJ) {
+        return false
+    }
+    let id: u64 = int.widen(val.unbox_handle(recv))
+    vm.h.objs[id].sub_kind == heap.SUB_URL_PARAMS && vm.h.objs[id].aux_charge > PARAMS_AT_ONCE
+}
+
+fn start_params_work(mut vm: Vm, bid: u32, recv: u64, args: List[u64]) -> Result[ParamsWork, u64] {
+    let writing = bid == B_URLP_TO_STR
+    let mut raw = string.new()
+    let mut target = recv
+    if !writing {
+        let sid = val.unbox_str(args[0])
+        admit_string(mut vm, sid)?
+        target = new_params(mut vm)?
+        raw = str_js.to_utf8_string(vm.h.strs, sid)
+    }
+    let reserved = string.byte_len(raw)
+    if let Error(_) = heap.charge(mut vm.h, reserved) {
+        return Error(val.UNDEFINED)
+    }
+    let start: u64 = if string.starts_with(raw, "?") {
+        1
+    } else {
+        0
+    }
+    Ok(ParamsWork(
+        target: target,
+        writing: writing,
+        phase: ParamsFind,
+        raw: take raw,
+        next: start,
+        value_at: 0,
+        value_end: 0,
+        index: 0,
+        at: 0,
+        end: 0,
+        key: string.new(),
+        out: string.new(),
+        reserved: reserved,
+    ))
+}
+
+fn params_step(mut vm: Vm, mut work: ParamsWork) -> Result[CallbackNext, u64] {
+    admit_bulk(mut vm, PARAMS_PIECE / 4)?
+    if work.writing {
+        return params_write(mut vm, mut work)
+    }
+    let raw = string.as_bytes(work.raw)
+    match work.phase {
+        ParamsFind => {
+            let Some((name, value, next)) = std.uri.next_pair(raw, work.next) else {
+                vm.h.heap_bytes -= replace(mut work.reserved, 0)
+                return Ok(Complete(work.target))
+            }
+            work.next = next
+            work.at = name.start
+            work.end = name.end
+            work.value_at = value.start
+            work.value_end = value.end
+            work.phase = ParamsKey
+        },
+        ParamsKey | ParamsValue => {
+            if work.at < work.end {
+                decode_form(raw, mut work.at, work.end, mut work.out)
+                return Ok(Continue)
+            }
+            let part = replace(mut work.out, string.new())
+            if work.phase == ParamsKey {
+                work.key = take part
+                work.at = work.value_at
+                work.end = work.value_end
+                work.phase = ParamsValue
+                return Ok(Continue)
+            }
+            work.phase = ParamsFind
+            let id: u64 = int.widen(val.unbox_handle(work.target))
+            if let Error(
+                take e,
+            ) = heap.push_pair(mut vm.h, id, replace(mut work.key, string.new()), take part) {
+                return Err_range(mut vm, take e)
+            }
+        },
+    }
+    Ok(Continue)
+}
+
+fn params_write(mut vm: Vm, mut work: ParamsWork) -> Result[CallbackNext, u64] {
+    let id: u64 = int.widen(val.unbox_handle(work.target))
+    if work.index == list.len(vm.h.objs[id].aux_pairs) {
+        vm.h.heap_bytes -= replace(mut work.reserved, 0)
+        return Ok(Complete(text_value(mut vm, replace(mut work.out, string.new()))?))
+    }
+    let before = string.byte_len(work.out)
+    let mut left = PARAMS_PIECE
+    while left != 0 && work.index < list.len(vm.h.objs[id].aux_pairs) {
+        let (key, value) = view vm.h.objs[id].aux_pairs[work.index]
+        let part = string.as_bytes(
+            if work.phase == ParamsValue {
+                value
+            } else {
+                key
+            },
+        )
+        if work.at == 0 && work.phase != ParamsValue && work.index != 0 {
+            string.push(mut work.out, "&")
+        }
+        let end = order.min(work.at + left, list.len(part))
+        encode_form(mut work.out, list.slice(part, work.at, end))
+        left -= order.min(left, order.max(end - work.at, 8))
+        work.at = end
+        if end == list.len(part) {
+            work.at = 0
+            if work.phase == ParamsValue {
+                work.phase = ParamsFind
+                work.index += 1
+            } else {
+                string.push(mut work.out, "=")
+                work.phase = ParamsValue
+            }
+        }
+    }
+    let grown = string.byte_len(work.out) - before
+    if let Error(_) = heap.charge(mut vm.h, grown) {
+        return Error(val.UNDEFINED)
+    }
+    work.reserved += grown
+    Ok(Continue)
+}
+
+/// Decodes a piece of form text from `at`, which it moves on: `+` is a space, `%XX` a byte, and
+/// bytes that make no character U+FFFD. A piece ends before a byte that cannot belong to the
+/// character the bytes before it end with.
+fn decode_form(raw: Bytes, mut at: u64, end: u64, mut out: String) {
+    let mut plain: Bytes = list.with_capacity(PARAMS_PIECE + 4)
+    // Bytes in a row that continue a character. One has at most three, so a fourth is an error of
+    // its own.
+    let mut continuing = 0u64
+    while at < end {
+        let mut byte = raw[at]
+        let mut size = 1u64
+        if byte == b'+' {
+            byte = b' '
+        } else if byte == b'%' && at + 2 < end {
+            if let Some(high) = int.ascii_digit(raw[at + 1], 16u32) {
+                if let Some(low) = int.ascii_digit(raw[at + 2], 16u32) {
+                    byte = int.truncate(high * 16 + low)
+                    size = 3
+                }
+            }
+        }
+        continuing = if byte & 0xc0 == 0x80 {
+            continuing + 1
+        } else {
+            0
+        }
+        if list.len(plain) >= PARAMS_PIECE && (continuing == 0 || continuing > 3) {
+            break
+        }
+        list.push(mut plain, byte)
+        at += size
+    }
+    let mut text: Bytes = list.with_capacity(list.len(plain))
+    let mut read = 0u64
+    decode_utf8(mut text, plain, mut read, list.len(plain))
+    string.push(mut out, result.unwrap(string.from_utf8(take text)))
+}
+
+/// Encodes form text: letters, digits and `*-._` stay, a space is `+`, any other byte `%XX`.
+pkg fn encode_form(mut out: String, raw: Bytes) {
+    let digits = b"0123456789ABCDEF"
+    let mut text: Bytes = list.with_capacity(list.len(raw))
+    for b in raw {
+        if b == b' ' {
+            list.push(mut text, b'+')
+        } else if int.is_ascii_alnum(b) || b == b'*' || b == b'-' || b == b'.' || b == b'_' {
+            list.push(mut text, b)
+        } else {
+            list.push(mut text, b'%')
+            list.push(mut text, digits[int.widen(b >> 4)])
+            list.push(mut text, digits[int.widen(b & 15)])
+        }
+    }
+    string.push(mut out, result.unwrap(string.from_utf8(take text)))
+}

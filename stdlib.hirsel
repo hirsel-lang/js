@@ -856,6 +856,8 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
     Err_type(mut vm, string.from("value is not iterable"))
 }
 
+/// The keys a for-in loop over `target` visits, in order. The indices of `target` itself are
+/// numbers, which the loop turns into keys one by one (`for_in_index`).
 pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     let mut out: List[u64] = list.new()
     if nullish(target) {
@@ -890,10 +892,15 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     holder = target
     for left in 0u64 .. depth {
         let count = index_extent(vm, holder)
+        list.reserve(mut out, count)
         for i in 0u64 .. count {
             if val.is_kind(holder, val.KIND_ARR)
                 && vm.h.arrs[int.widen(val.unbox_handle(holder))].elems[i] == val.HOLE
                 && !stored_index_enumerable(vm, holder, i) {
+                continue
+            }
+            if left == 0 {
+                list.push(mut out, val.box_f64(float.from_int(i)))
                 continue
             }
             let text = index_key(mut vm, i)?
@@ -962,6 +969,22 @@ fn stored_index_enumerable(vm: Vm, target: u64, at: u64) -> bool {
     match own_prop(vm, target, heap.key_from_str(key)) {
         Some(prop) => prop.enumerable,
         None => false,
+    }
+}
+
+/// The key of index `at` of `target`, unless it was deleted since a for-in loop listed it.
+fn for_in_index(mut vm: Vm, target: u64, at: u64) -> Result[Option[u64], u64] {
+    let key = index_key(mut vm, at)?
+    if val.is_kind(target, val.KIND_ARR) {
+        let id: u64 = int.widen(val.unbox_handle(target))
+        if at < list.len(vm.h.arrs[id].elems) && vm.h.arrs[id].elems[at] != val.HOLE {
+            return Ok(Some(key))
+        }
+    }
+    if for_in_visits(mut vm, target, heap.key_from_str(val.unbox_str(key)))? {
+        Ok(Some(key))
+    } else {
+        Ok(None)
     }
 }
 
@@ -3290,6 +3313,15 @@ fn params_id(mut vm: Vm, recv: u64) -> Result[u64, u64] {
     Err_type(mut vm, "receiver is not a URLSearchParams")
 }
 
+fn new_params(mut vm: Vm) -> Result[u64, u64] {
+    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_url_params) {
+        Ok(x) => x,
+        Error(take e) => return Err_range(mut vm, take e)
+    }
+    vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_URL_PARAMS
+    Ok(val.box_obj(val.KIND_OBJ, oid))
+}
+
 fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
     let scan: u64 = if val.is_str(init) {
         list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(init)))
@@ -3299,12 +3331,8 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
         0u64
     }
     admit_bulk(mut vm, scan)?
-    let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_url_params) {
-        Ok(x) => x,
-        Error(take e) => return Err_range(mut vm, take e)
-    }
-    vm.h.objs[int.widen(oid)].sub_kind = heap.SUB_URL_PARAMS
-    let id: u64 = int.widen(oid)
+    let made = new_params(mut vm)?
+    let id: u64 = int.widen(val.unbox_handle(made))
     if val.is_str(init) {
         let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(init))
         let raw = string.as_bytes(s)
@@ -3316,8 +3344,14 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
         while let Some((ks, vs, next)) = std.uri.next_pair(raw, at) {
             let mut kd = string.new()
             let mut vd = string.new()
-            let _ = std.uri.decode_text(raw, ks, mut kd)
-            let _ = std.uri.decode_text(raw, vs, mut vd)
+            let mut i = ks.start
+            while i < ks.end {
+                decode_form(raw, mut i, ks.end, mut kd)
+            }
+            i = vs.start
+            while i < vs.end {
+                decode_form(raw, mut i, vs.end, mut vd)
+            }
             if let Error(take e) = heap.push_pair(mut vm.h, id, take kd, take vd) {
                 return Err_range(mut vm, take e)
             }
@@ -3338,7 +3372,7 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
             }
         }
     }
-    Ok(val.box_obj(val.KIND_OBJ, oid))
+    Ok(made)
 }
 
 fn make_url_obj(mut vm: Vm, raw_url: String, base_opt: Option[String]) -> Result[u64, u64] {

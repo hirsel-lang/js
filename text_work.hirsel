@@ -73,7 +73,8 @@ fn uses_text_work(vm: Vm, bid: u32, recv: u64, args: List[u64]) -> bool {
         )
 }
 
-/// How many bytes `new Uint8Array(source)` fills or copies, when that is one block.
+/// How many bytes `new Uint8Array(source)` fills, copies or converts, when the driver can do it in
+/// blocks.
 fn byte_block(vm: Vm, bid: u32, args: List[u64]) -> Option[u64] {
     let source = arg_or(args, 0)
     if bid == B_U8_CTOR && val.is_number(source) {
@@ -81,6 +82,9 @@ fn byte_block(vm: Vm, bid: u32, args: List[u64]) -> Option[u64] {
     }
     if (bid == B_U8_CTOR || bid == B_U8_FROM) && val.is_kind(source, val.KIND_BYTES) {
         return Some(list.len(vm.h.bytes_list[int.widen(val.unbox_handle(source))].data))
+    }
+    if (bid == B_U8_CTOR || bid == B_U8_FROM) && val.is_kind(source, val.KIND_ARR) {
+        return Some(list.len(vm.h.arrs[int.widen(val.unbox_handle(source))].elems))
     }
     None
 }
@@ -99,7 +103,7 @@ fn start_byte_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[ByteWork, u6
     }
     let source = args[0]
     Ok(ByteWork(
-        source: if val.is_kind(source, val.KIND_BYTES) {
+        source: if val.is_obj(source) {
             Some(source)
         } else {
             None
@@ -109,6 +113,9 @@ fn start_byte_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[ByteWork, u6
     ))
 }
 
+/// Steps that converting `TEXT_STEP` elements takes beside the one for their bytes.
+const ELEMENT_STEPS: u64 = 15
+
 /// Adds the next bytes of a block; true when `out` holds all of it.
 fn bytes_run(mut vm: Vm, source: Option[u64], size: u64, mut out: Bytes) -> Result[bool, u64] {
     let mut left = steps_left(vm)
@@ -116,8 +123,16 @@ fn bytes_run(mut vm: Vm, source: Option[u64], size: u64, mut out: Bytes) -> Resu
         let at = list.len(out)
         let end = order.min(at + TEXT_STEP, size)
         if let Some(from) = source {
-            let id: u64 = int.widen(val.unbox_handle(from))
-            list.append(mut out, list.slice(vm.h.bytes_list[id].data, at, end))
+            if val.is_kind(from, val.KIND_ARR) {
+                for i in at .. end {
+                    let item = array_slot(vm, from, i)
+                    list.push(mut out, int.truncate(val.to_int32(to_number(mut vm, item)?)))
+                }
+                left = int.saturating_sub(left, ELEMENT_STEPS)
+            } else {
+                let id: u64 = int.widen(val.unbox_handle(from))
+                list.append(mut out, list.slice(vm.h.bytes_list[id].data, at, end))
+            }
         } else {
             list.fill(mut out, end - at, 0u8)
         }

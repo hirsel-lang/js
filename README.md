@@ -34,6 +34,10 @@ string operations, which match with the built-in one.
 
 Compile the source and its exact-name tool bindings with `codemode_compile`.
 Start a fresh VM with `codemode_start`, a seed, and the time of the clock you grant.
+The library never reads a clock itself. To let a program use the current time, pass it, in
+milliseconds since 1970, to `codemode_start`; each `codemode_deliver` moves it on. `evaluate`
+grants none, so there `Date.now()` and `new Date()` throw a `TypeError`, while dates made from
+a number or text work.
 Call `codemode_poll` until it yields, issues tool requests, waits, or finishes.
 Send each reply once with `codemode_deliver` and the time of delivery.
 Tool functions are own properties of the frozen `tools` object. A cell can
@@ -69,6 +73,11 @@ for each 64 bytes. So do trimming, padding, splitting on a string, and URI encod
 and decoding once the text is over 64 bytes, and joining, comparing, slicing and
 searching strings, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `slice` of a byte
 array, a long string used as a key, and finding an index in text that is not ASCII.
+A `Uint8Array` made from an array debits 16 steps for each 64 elements, and reading or
+writing `URLSearchParams` of more than 1,024 bytes one for each 4 bytes. `Map`, `Set`,
+`WeakMap`, `groupBy` and `Object.fromEntries` read an array one element at a time, and so they do
+a string, `Map` or `Set` of more than 1,024. A `for`-`in` loop makes the text of
+an index when its turn comes.
 
 The product, quotient, remainder and power of long `BigInt`s, their text, and reading one from
 text also stop between pieces, so another cell can run in the middle. A `BigInt` is made of
@@ -98,10 +107,10 @@ that admits the operation (with a minimum of one step). Text is free up to 64 by
 | --- | --- |
 | A call, `apply` or spread, `Math.max` and `String.fromCharCode` | Arguments |
 | Object spread and rest, and the keys of `for`-`in` | Properties |
-| A `Map`, `Set` or `Uint8Array` made from an array | Elements |
+| A `Map` or `Set` made from a shorter string, `Map` or `Set`, or from a `Uint8Array` | Elements |
 | An argument read as text, by `new Error`, `Symbol`, `Date.parse` and others | 4 for each 64 bytes |
 | `Number`, `parseInt` and `parseFloat` of text | 8 for each 64 bytes |
-| Text parsed by `new URL`; by `new URLSearchParams` | Bytes / 8; bytes |
+| Text parsed by `new URL`; its query as `searchParams` | Bytes / 8; bytes |
 | `URLSearchParams` lookup | Pairs, and their bytes / 64 |
 | Compiling a RegExp | 16 for each byte, and the sets and program it makes |
 | Adding, comparing, shifting and bitwise operations on `BigInt`s | Limbs / 32 |
@@ -140,6 +149,13 @@ literal the first time it runs and keeps that form, charged once, until the cell
 ends; each evaluation charges only its new object. Nothing is shared between
 cells. A pattern that takes
 exponential time therefore ends at the cell's own `Steps` limit.
+
+These run in one piece and were the longest pauses with a memory limit of 512 MiB, on a busy
+host. `Number`, `parseInt`, `parseFloat` and `new URL` of 4 MB of text take 35 to 60 ms. The
+heap's tables of objects, strings and `Map` or `Set` entries are copied when they double, which
+takes 20 to 50 ms at a million entries; `join` of a byte array of a million elements and listing
+the keys of an array of 300,000 take about 30 ms, and the text of an error made from 4 MB
+15 ms. The time falls in proportion to the size, so a smaller memory limit bounds them all.
 
 If the debit does not fit the remainder of the poll, the operation waits
 for the next poll. If it cannot fit a fresh poll, the cell pays for it first,

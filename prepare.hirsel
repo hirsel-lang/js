@@ -780,6 +780,9 @@ fn recode_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
     let end = order.min(work.at + TEXT_STEP, ask.b)
     let valid = if ask.kind == AskDecode {
         let data = view vm.h.bytes_list[int.widen(val.unbox_handle(ask.x))].data
+        if work.at == 0 && list.starts_with_at(data, 0, b"\xef\xbb\xbf") {
+            work.at = 3
+        }
         decode_utf8(mut work.text.raw, data, mut work.at, end)
         true
     } else {
@@ -826,9 +829,6 @@ fn encode_utf8(mut out: Bytes, raw: Bytes, mut at: u64, size: u64) {
 /// The UTF-8 decoder of the Encoding standard: each longest prefix of a character that is not
 /// followed by the rest of it becomes one U+FFFD, and so does each byte that starts none.
 fn decode_utf8(mut out: Bytes, data: Bytes, mut at: u64, end: u64) {
-    if at == 0 && list.starts_with_at(data, 0, b"\xef\xbb\xbf") {
-        at = 3
-    }
     while at < end {
         let b = data[at]
         if b < 0x80 {

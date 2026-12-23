@@ -894,7 +894,8 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         let count = index_extent(vm, holder)
         for i in 0u64 .. count {
             if val.is_kind(holder, val.KIND_ARR)
-                && vm.h.arrs[int.widen(val.unbox_handle(holder))].elems[i] == val.HOLE {
+                && vm.h.arrs[int.widen(val.unbox_handle(holder))].elems[i] == val.HOLE
+                && !stored_index_enumerable(vm, holder, i) {
                 continue
             }
             let text = index_key(mut vm, i)?
@@ -909,6 +910,13 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
                 || map.contains(seen, pr.key)
                 || owned_by_any(vm, indexed, pr.key) {
                 continue
+            }
+            if count != 0 && val.is_kind(holder, val.KIND_ARR) {
+                if let Some(at) = key_index(vm, pr.key) {
+                    if at < count {
+                        continue
+                    }
+                }
             }
             if left + 1 < depth {
                 map.insert(mut seen, pr.key, true)
@@ -942,6 +950,21 @@ fn names_enumerable(shape: heap.Shape) -> bool {
         }
     }
     false
+}
+
+/// Whether the array `target` stores index `at`, a hole among its elements, as an enumerable
+/// property.
+fn stored_index_enumerable(vm: Vm, target: u64, at: u64) -> bool {
+    if !vm.h.arrs[int.widen(val.unbox_handle(target))].indexed_descriptors {
+        return false
+    }
+    let Some(key) = str_js.existing(vm.h.strs, string.as_bytes("\(at)")) else {
+        return false
+    }
+    match own_prop(vm, target, heap.key_from_str(key)) {
+        Some(prop) => prop.enumerable,
+        None => false,
+    }
 }
 
 fn owned_by_any(vm: Vm, holders: List[u64], key: u32) -> bool {

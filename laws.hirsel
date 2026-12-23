@@ -112,6 +112,12 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
         string.from("return [BigInt('0xff').toString(16), 10n > 5n, 10n === 10n, typeof 1n]"),
         string.from("[\"ff\",true,true,\"bigint\"]"),
     )
+    // ECMA-262 13.15.4: ToNumeric finishes on the left operand before the right one converts, but
+    // addition and comparison convert both to primitives first.
+    assert_js(
+        "let t; const v = (n, r) => ({ valueOf() { t += n; return r; } }); const run = (f, l, r) => { t = ''; try { f(l, r); t += 'done'; } catch (e) { t += e.name; } return t; }; const numeric = [(a, b) => a - b, (a, b) => a * b, (a, b) => a / b, (a, b) => a % b, (a, b) => a ** b, (a, b) => a & b, (a, b) => a | b, (a, b) => a ^ b, (a, b) => a << b, (a, b) => a >> b, (a, b) => a >>> b, (a, b) => (a -= b)]; const primitive = [(a, b) => a + b, (a, b) => a < b, (a, b) => a >= b]; const s = Symbol(); const all = (fs, l, r) => [...new Set(fs.map(f => run(f, l, r)))]; return [all(numeric, v('L', s), v('R', 1)), all(numeric, s, v('R', 1)), all(numeric, v('L', 1), v('R', s)), all(numeric, v('L', 1n), v('R', 1)), all(primitive, v('L', s), v('R', 1)), all(primitive, s, v('R', 1))]",
+        "[[\"LTypeError\"],[\"TypeError\"],[\"LRTypeError\"],[\"LRTypeError\"],[\"LRTypeError\"],[\"RTypeError\"]]",
+    )
     // Deterministic Math.random() with same seed
     let r1 = eval_ok(string.from("return [Math.random(), Math.random()]"))
     let r2 = eval_ok(string.from("return [Math.random(), Math.random()]"))
@@ -168,6 +174,21 @@ fn law_strings_utf16_templates() -> Result[(), ()] {
     assert_js(
         "const h = '\\ud83d', l = '\\ude00', w = '\\u{1f600}'; const long = 'a'.repeat(59); return [h + l === w, `${h}${l}` === w, [h, l].join('') === w, (l + h).repeat(40) === l + w.repeat(39) + h, 'ab'.replace('a', h).replace('b', l) === w, l.padStart(2, h) === w, [long, h, l, long].join('') === long + w + long, { [h + l]: 1 }[w], [...(h + l)].length, (l + h).length, encodeURI(h + l)]",
         "[true,true,true,true,true,true,true,1,1,2,\"%F0%9F%98%80\"]",
+    )
+    // The Unicode Standard, table 3-17: a capital sigma that ends a word has its own lower case.
+    assert_js(
+        "return ['\\u03a3', 'A\\u03a3', 'A\\u03a3B', '\\u03a3\\u03a3 \\u03a3\\u03a3\\u03a3', 'A.:\\u00ad\\u03a3\\u2019', 'A\\u03a3\\u2019\\u{1d4a2}', '1\\u03a3', 'A1\\u03a3', '\\u0345\\u03a3', '\\u01c5\\u03a3'].map(s => s.toLowerCase().replaceAll('\\u03c2', '<f>').replaceAll('\\u03c3', '<m>').replace(/[^ -~]/gu, '?'))",
+        "[\"<m>\",\"a<f>\",\"a<m>b\",\"<m><f> <m><m><f>\",\"a.:?<f>?\",\"a<m>??\",\"1<m>\",\"a1<m>\",\"?<m>\",\"?<f>\"]",
+    )
+    // The sigma and what decides its form can lie any distance apart.
+    assert_js(
+        "const bad = []; for (let n = 50; n < 70; n++) for (const [gap, tail] of [['.', ''], ['.', 'B'], ['\\u{1d242}', ''], ['\\u{1d242}', 'b'], ['', ' B']]) { const s = 'x'.repeat(n) + 'A' + gap.repeat(n) + '\\u03a3' + gap.repeat(n) + tail; const want = 'x'.repeat(n) + 'a' + gap.repeat(n) + (/^b/i.test(tail) ? '\\u03c3' : '\\u03c2') + gap.repeat(n) + tail.toLowerCase(); if (s.toLowerCase() !== want) bad.push([n, gap, tail]); } return bad",
+        "[]",
+    )
+    // ECMA-262 22.1.3.28 maps code points, and a lone surrogate has no mapping.
+    assert_js(
+        "const h = '\\ud83d', l = '\\ude00'; return [(h + 'A\\u00df' + l).toUpperCase() === h + 'ASS' + l, (l + 'A\\u03a3' + h).toLowerCase() === l + 'a\\u03c2' + h, ('A' + h + '\\u03a3').toLowerCase() === 'a' + h + '\\u03c3', '\\u{10400}'.toLowerCase() === '\\u{10428}']",
+        "[true,true,true,true]",
     )
     Ok(())
 }
@@ -952,6 +973,17 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         || list.len(clipped.logs) != 1
         || clipped.logs[0].text != "1" {
         fail("result limit published partial JSON or lost preceding console")
+    }
+    // Text longer than a poll's quantum maps in steps that charge it.
+    for call in ["toUpperCase()", "toLowerCase()"] {
+        let text = "const s = '\\u03a3a\\u00e9.'.repeat(1000); return s"
+        let mut plain = start_cell(string.from("\(text).length"), list.new(), cell_limits())
+        let mut calls = start_cell(string.from("\(text).\(call).length"), list.new(), cell_limits())
+        let base = finish_cell(mut plain)
+        let mapped = finish_cell(mut calls)
+        if mapped.value_json != base.value_json || mapped.usage.steps < base.usage.steps + 1500 {
+            fail("\(call) stopped or did not charge the text it reads")
+        }
     }
     let mut working = start_cell(
         string.from("return 'é'.repeat(1000).length"),

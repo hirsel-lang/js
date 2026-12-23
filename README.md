@@ -43,6 +43,8 @@ array and collection loops and the clone's graph walk in steps. Sort reserves
 both merge buffers before copying; collection `forEach`
 reserves its snapshot before populating it. Repeat, join, replacement and JSON
 stringification publish their output without an unmetered whole-string scan.
+Upper and lower casing of text over 64 bytes debits 16 steps for each 64 bytes and
+can stop between them.
 
 Some native operations run atomically. The work debit includes the step
 that admits the operation (with a minimum of one step):

@@ -68,6 +68,12 @@ fn start_primitive_op(op: u32, destination: u64, left: u64, right: u64) -> OpCoe
     )
 }
 
+/// Whether the operator applies ToNumeric to its left operand before it converts the right one.
+/// Addition, comparison and equality convert both operands to primitives first.
+fn numeric_operator(op: u32) -> bool {
+    op >= bc.OP_SUB && op <= bc.OP_USHR && op != bc.OP_ADD_I8
+}
+
 fn primitive_op_step(
     mut vm: Vm,
     mut work: OpCoercionWork,
@@ -79,6 +85,9 @@ fn primitive_op_step(
             if !work.have_left {
                 work.left = value
                 work.have_left = true
+                if val.is_kind(value, val.KIND_SYMBOL) && numeric_operator(op) {
+                    let _ = to_number(mut vm, value)?
+                }
                 if op != bc.OP_IN && converts_on_driver(vm, work.right) {
                     work.convert = coerce_start(work.right, false)
                     work.convert.default_hint = op == bc.OP_ADD || op == bc.OP_EQ || op == bc.OP_NEQ

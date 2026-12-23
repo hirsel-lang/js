@@ -267,6 +267,134 @@ pkg fn to_utf8_string(a: StrArena, id: u32) -> String {
     }
 }
 
+fn is_cased(cp: u32) -> bool {
+    match char.from_u32(cp) {
+        Some(c) => char.is_lowercase(c) || char.is_uppercase(c) || char.category(c) == Lt,
+        None => false,
+    }
+}
+
+/// Case_Ignorable: the mark, format, modifier letter and modifier symbol categories, and the
+/// characters whose Word_Break is MidLetter, MidNumLet or Single_Quote.
+fn is_case_ignorable(cp: u32) -> bool {
+    match cp {
+        0x27
+            | 0x2e
+            | 0x3a
+            | 0xb7
+            | 0x387
+            | 0x55f
+            | 0x5f4
+            | 0x2018
+            | 0x2019
+            | 0x2024
+            | 0x2027
+            | 0xfe13
+            | 0xfe52
+            | 0xfe55
+            | 0xff07
+            | 0xff0e
+            | 0xff1a => return true,
+        _ => (),
+    }
+    match char.from_u32(cp) {
+        Some(c) => match char.category(c) {
+            Mn | Me | Cf | Lm | Sk => true,
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+/// Where a string's case mapping stands. A capital sigma that follows a cased character maps to
+/// the final form unless another cased character follows, with case-ignorable ones skipped on
+/// both sides (Final_Sigma, table 3-17 of the Unicode Standard); `sigma` is the place in the
+/// output of one that is not settled yet.
+pkg type CaseState: send {
+    lower: bool,
+    ascii: bool,
+    after_cased: bool,
+    sigma: Option[u64]
+}
+
+pkg fn start_case(a: StrArena, id: u32, lower: bool) -> CaseState {
+    CaseState(lower: lower, ascii: a.entries[int.widen(id)].ascii, after_cased: false, sigma: None)
+}
+
+fn settle_sigma(mut out: Bytes, mut state: CaseState, cased: bool) {
+    if let Some(at) = state.sigma {
+        if !cased {
+            out[at + 1] = 0x82
+        }
+        state.sigma = None
+    }
+}
+
+fn take_mapped(mut out: Bytes, mut mapped: String) {
+    list.append(mut out, string.as_bytes(mapped))
+    string.clear(mut mapped)
+}
+
+/// Appends the full case mapping of `raw[first .. end]`, a run of whole characters. A lone
+/// surrogate maps to itself.
+pkg fn push_case(mut out: Bytes, raw: Bytes, first: u64, end: u64, mut state: CaseState) {
+    let mut mapped = string.new()
+    if state.ascii {
+        let text = result.unwrap(string.from_utf8(clone(list.slice(raw, first, end))))
+        if state.lower {
+            string.push_lower(mut mapped, text)
+        } else {
+            string.push_upper(mut mapped, text)
+        }
+        take_mapped(mut out, mut mapped)
+        return
+    }
+    let mut at = first
+    while at < end {
+        let cp = code_point(raw, at)
+        at += if cp < 0x80 {
+            1u64
+        } else if cp < 0x800 {
+            2
+        } else if cp < 0x10000 {
+            3
+        } else {
+            4
+        }
+        let mut sigma = false
+        if state.lower && !is_case_ignorable(cp) {
+            let cased = is_cased(cp)
+            if state.sigma != None {
+                take_mapped(mut out, mut mapped)
+                settle_sigma(mut out, mut state, cased)
+            }
+            sigma = cp == 0x3a3 && state.after_cased
+            state.after_cased = cased
+        }
+        match char.from_u32(cp) {
+            Some(c) => {
+                if state.lower {
+                    string.push_char_lower(mut mapped, c)
+                } else {
+                    string.push_char_upper(mut mapped, c)
+                }
+                if sigma {
+                    state.sigma = Some(list.len(out) + string.byte_len(mapped) - 2)
+                }
+            },
+            None => {
+                take_mapped(mut out, mut mapped)
+                push_codepoint_wtf8(mut out, cp)
+            },
+        }
+    }
+    take_mapped(mut out, mut mapped)
+}
+
+pkg fn finish_case(mut out: Bytes, mut state: CaseState) {
+    settle_sigma(mut out, mut state, false)
+}
+
 // Push a single Unicode code point (including lone surrogates 0xD800..0xDFFF) as WTF-8.
 pkg fn push_codepoint_wtf8(mut out: Bytes, cp: u32) {
     if cp < 0x80u32 {

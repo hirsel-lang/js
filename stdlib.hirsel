@@ -1601,20 +1601,18 @@ fn invoke_builtin(
             Error(take e) => Err_range(mut vm, take e),
         }
     }
-    if bid == B_STR_TO_UPPER {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let mut mapped = string.new()
-            std.string.push_upper(mut mapped, s)
-            alloc_str_val(mut vm, take mapped)
+    if bid == B_STR_TO_UPPER || bid == B_STR_TO_LOWER {
+        let sid = val.unbox_str(recv)
+        let mut mapped: Bytes = list.new()
+        {
+            let raw = str_js.raw_bytes(vm.h.strs, sid)
+            let mut state = str_js.start_case(vm.h.strs, sid, bid == B_STR_TO_LOWER)
+            str_js.push_case(mut mapped, raw, 0, list.len(raw), mut state)
+            str_js.finish_case(mut mapped, mut state)
         }
-    }
-    if bid == B_STR_TO_LOWER {
-        return {
-            let s = str_js.to_utf8_string(vm.h.strs, val.unbox_str(recv))
-            let mut mapped = string.new()
-            std.string.push_lower(mut mapped, s)
-            alloc_str_val(mut vm, take mapped)
+        return match heap.alloc_str_bytes(mut vm.h, take mapped) {
+            Ok(id) => Ok(val.box_str(id)),
+            Error(take e) => Err_range(mut vm, take e),
         }
     }
     if bid == B_STR_PAD_START || bid == B_STR_PAD_END {

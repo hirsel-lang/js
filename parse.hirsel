@@ -252,7 +252,6 @@ fn as_prop_name(k: lex.TokKind) -> Option[String] {
     }
 }
 
-// ---- TypeScript type-annotation skipping ----
 // Type arguments may end inside a token such as `>=`. That token stays current, since an
 // expression tried at the same place reads it whole.
 fn skip_ts_type_params(mut p: Parser) -> bool {
@@ -503,7 +502,6 @@ fn skip_balanced_braces(mut p: Parser) -> Result[(), val.Diagnostic] {
     Ok(())
 }
 
-// ---- Entry point ----
 pkg fn parse(
     source: String,
     mut meter: val.CompileMeter,
@@ -578,7 +576,6 @@ fn parse_body(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
     Ok(take body)
 }
 
-// ---- Statements ----
 fn parse_stmt(mut p: Parser) -> Result[u32, val.Diagnostic] {
     enter(mut p)?
     let res = parse_stmt_inner(mut p)
@@ -1193,7 +1190,6 @@ fn parse_block_stmts(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
     Ok(take items)
 }
 
-// ---- Functions & Classes ----
 fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, val.Diagnostic] {
     let begin = if is_async {
         p.toks[p.pos - 1].span
@@ -1580,7 +1576,6 @@ fn parse_prop_key(mut p: Parser) -> Result[ast.PropKey, val.Diagnostic] {
     }
 }
 
-// ---- Patterns (destructuring) ----
 fn parse_pat(mut p: Parser) -> Result[u32, val.Diagnostic] {
     enter(mut p)?
     let sp = cur_span(p)
@@ -1748,7 +1743,6 @@ fn expr_to_pat(mut p: Parser, eid: u32) -> Result[u32, val.Diagnostic] {
     }
 }
 
-// ---- Expressions ----
 fn parse_expr(mut p: Parser) -> Result[u32, val.Diagnostic] {
     parse_expr_before(mut p, 0u32)
 }

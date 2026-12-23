@@ -106,7 +106,6 @@ pkg opaque type Vm: send {
     done: Option[js.CellOutcome]
 }
 
-// ---- Error construction helpers ----
 pkg fn intern_or_throw(mut vm: Vm, take s: String) -> Result[u32, u64] {
     match heap.intern_str(mut vm.h, s) {
         Ok(id) => Ok(id),
@@ -219,7 +218,6 @@ pkg fn is_callable(v: u64) -> bool {
     k == val.KIND_CLOSURE || k == val.KIND_NATIVE || k == val.KIND_BOUND
 }
 
-// ---- Startup ----
 pkg fn start(
     take prog: bc.CompiledProgram,
     limits: js.CellLimits,
@@ -539,7 +537,6 @@ fn suspend_cost(vm: Vm, fidx: u64) -> u64 {
     regs + 2 + list.len(vm.open_upvals)
 }
 
-// ---- Upvalues ----
 fn capture_upval(mut vm: Vm, stack_idx: u64) -> u32 {
     for uid in vm.open_upvals {
         let u = vm.h.upvals[int.widen(uid)]
@@ -567,7 +564,6 @@ fn close_upvals_from(mut vm: Vm, from_idx: u64) {
     vm.open_upvals = take keep
 }
 
-// ---- Promises & Microtasks ----
 pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
     if pid == heap.NO_HANDLE {
         return
@@ -740,7 +736,6 @@ pkg fn attach_promise_cap(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64,
     }
 }
 
-// ---- Property Get / Set (with IC fast path, accessors, and builtin methods) ----
 type PropertyRead: send = Value(u64) | Getter(u64)
 
 /// Reads a property of an object the VM created and keeps data-only (Promise combinator state).
@@ -1459,7 +1454,6 @@ fn write_resize(mut vm: Vm, take work: ResizeWork, destination: Option[u64]) -> 
     }
 }
 
-// ---- Synchronous Callback Execution (used by Array.map/filter/sort, getters, toJSON, etc.) ----
 /// Pushes a closure frame; `settle` receives its return value or exception.
 fn push_closure_frame(
     mut vm: Vm,
@@ -1648,7 +1642,6 @@ fn ensure_regs(mut vm: Vm, need: u64) -> Result[(), u64] {
     Ok(())
 }
 
-// ---- Exception Unwinding ----
 fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
     if !has_trace(vm, exc) {
         let trace = capture_trace(vm, 0)
@@ -1707,7 +1700,6 @@ fn unwind_exception(mut vm: Vm, exc: u64, min_depth: u64) -> Result[(), u64] {
     Error(exc)
 }
 
-// ---- Collector driver ----
 /// A collection runs as units of this many steps between instructions. A unit does at most
 /// `GC_CHUNK_POINTS` points of work plus `GC_WORK_POINTS` of overshoot: 60 points for 32 steps,
 /// timed in README "Garbage collection".
@@ -2042,7 +2034,6 @@ fn gc_entry_advance(mut vm: Vm, end: u64, count: u64) {
     }
 }
 
-// ---- Main Register Bytecode Dispatch Loop ----
 /// The one driver loop: runs frames and native continuations until the slice ends or no frame
 /// is left. Every call into guest code is a frame or a continuation here; nothing re-enters it.
 fn run_driver(mut vm: Vm) -> Result[u64, u64] {
@@ -4135,7 +4126,6 @@ fn url_instance(vm: Vm, lhs: u64, rhs: u64) -> bool {
         && vm.h.objs[int.widen(val.unbox_handle(lhs))].sub_kind == heap.SUB_URL
 }
 
-// ---- Microtask Drain & Sans-IO Step Driver ----
 /// Queues a microtask. One the heap cannot hold is not queued and the cell ends: the failed
 /// charge leaves the heap exhausted, which stops the engine at once, and the poll reports
 /// `ChargedBytes` before it reads the root promise (`cell_vm.poll`).

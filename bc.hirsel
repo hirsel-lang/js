@@ -8,7 +8,6 @@
 //   AsBx : [op:8 | a:8 | sbx:16]       (biased signed 16-bit: sbx = raw - 32768)
 pkg const SBIAS: u32 = 32768u32
 
-// ---- Opcodes ----
 pkg const OP_NOP: u32 = 0u32
 
 pkg const OP_LOAD_CONST: u32 = 1u32 // ABx:  r[a] = consts[bx]

@@ -276,7 +276,6 @@ fn private_environment(
     Error(comp_err(c, sp, string.from("undeclared private name")))
 }
 
-// ---- Scopes & Variable Resolution ----
 fn local_in_scope(fc: FnCompiler, name: String) -> Option[u32] {
     let mut i = list.len(fc.locals)
     while i > 0u64 {
@@ -477,7 +476,6 @@ fn resolve_binding(mut c: Compiler, name: String) -> Binding {
     BGlobal(clone(name))
 }
 
-// ---- Hoisting pass (collects `var` and `function` declarations inside a function body) ----
 fn collect_pat_names(tree: ast.Ast, pid: u32, mut out: List[String]) {
     match tree.pats[int.widen(pid)].kind {
         PIdent(s) => list.push(mut out, clone(s)),
@@ -854,7 +852,6 @@ fn refused_check(c: Compiler) -> Result[(), val.Diagnostic] {
     Ok(())
 }
 
-// ---- Entry Point ----
 pkg fn compile_prelude(
     source: String,
     mut meter: val.CompileMeter,
@@ -1138,7 +1135,6 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
     }
     prepare_arguments(mut c, fdef.span)?
     prepare_parameters(mut c, fdef.params, fdef.span)?
-    // Bind parameters (handling defaults, destructuring, and TS constructor param properties!)
     let mut pi: u64 = 0u64
     while pi < list.len(fdef.params) {
         let pm: ast.Param = clone(fdef.params[pi])
@@ -1199,7 +1195,6 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
     Ok(pid)
 }
 
-// ---- Statements ----
 fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
     refused_check(c)?
     let snode: ast.StmtNode = clone(c.tree.stmts[int.widen(sid)])
@@ -2011,7 +2006,6 @@ fn compile_switch_labeled(
     Ok(())
 }
 
-// ---- Pattern Binding ----
 // NamedEvaluation sets the display name but introduces no local binding.
 // Both expression forms reserve their own prototype before nested bodies.
 fn compile_initializer(
@@ -2542,7 +2536,6 @@ fn emit_store_lhs_expr(
     Ok(())
 }
 
-// ---- Classes ----
 fn read_private(mut c: Compiler, dst: u32, receiver: u32, key: u32, sp: val.Span) {
     let _ = emit(mut c, bc.enc_abc(bc.OP_CHECK_PRIVATE, receiver, key, 0u32), sp)
     let _ = emit(mut c, bc.enc_abc(bc.OP_GET_ELEM, dst, receiver, key), sp)
@@ -2602,7 +2595,6 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
             let _ = declare_local(mut c, field_key_slot(eid), true, sp)?
         }
     }
-    // Compile constructor proto (injecting instance field initializers at top of constructor!)
     let ctor_pid = compile_class_ctor(
         mut c,
         cdef.name,
@@ -2956,7 +2948,6 @@ fn compile_class_ctor(
     Ok(pid)
 }
 
-// ---- Expressions ----
 fn parse_js_num_lit(s: String) -> Result[f64, String] {
     let raw = string.as_bytes(s)
     let n = list.len(raw)

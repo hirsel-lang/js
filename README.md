@@ -200,9 +200,7 @@ spin-loop step costs 21.4 ns on the measuring host). An operation on an empty
 Map costs 11.4 steps more than a `Math.abs` call and is charged 31.4 more; the
 dearest work, an
 insert into a large Map with its share of migration, costs 35.8 steps against
-49.1, a margin of 37%, and a scattered lookup costs 21.5 against 34.3. Before
-this index, an insert scanned every entry: 50,000 inserts ran 4.8 s in a
-30-million-step poll.
+49.1, a margin of 37%, and a scattered lookup costs 21.5 against 34.3.
 
 The built-in prototypes, constructors and namespaces are ordinary objects with
 the standard property attributes, made for each cell when its VM starts
@@ -222,17 +220,13 @@ release build pinned to one CPU, with each call loop bracketed by spin loops
 measuring host). Over 5 runs a native call cost a median 5.4 to 8.8 steps
 more than its instruction, including its method lookup; the dearest,
 `Date.now()`, is charged 12 against 8.8, a margin of 36%. A closure call costs
-what its instructions charge. Before this, every method read allocated a
-48-byte function that was never freed, so 100,000 reads exhausted a 4 MiB
-cell. Property writes and `in` compare the interned key (`length`,
+what its instructions charge. Property writes and `in` compare the interned key (`length`,
 `prototype`, `lastIndex`, an array index) without copying it into a string.
-Re-measured the same way after that change (2,000,000 against 200,000
-iterations, 5 runs, a loop step 19.4 ns), a bare read such as `x = Math.abs`
+Timed the same way (2,000,000 against 200,000 iterations, 5 runs, a loop step 19.4 ns), a bare read such as `x = Math.abs`
 costs 21 to 23 ns per step it is charged, within the loop's own cost, so a read
 carries no extra charge.
 
-Use a Hirsel toolchain with package content v5 support for `hirsel check` and
-`hirsel test`. The release workflow pin tracks the published toolchain.
+Use Hirsel 0.6.0 or later.
 
 ### Garbage collection
 
@@ -282,9 +276,8 @@ ephemeron fixpoint pass (2 points per entry, 32 steps per 60-point unit) once
 marking finishes; unmarked keys are then cleared, sparse tables are compacted,
 and the freed entry and index bytes are returned to `heap_bytes` before sweep.
 
-A collector unit does at most 60 points of work and is charged 32 steps, the
-same charge as before closures, bound functions, strings and shapes were
-collected: one point to visit a live record, one for each value, handle or
+A collector unit does at most 60 points of work and is charged 32 steps:
+one point to visit a live record, one for each value, handle or
 root read, two for each Map or Set entry, three for each promise reaction and
 three for each record swept, plus one for every 32 bytes of a freed interned
 string. The work a record adds to a collection is paid from this charge and
@@ -298,21 +291,17 @@ K = 1 and the larger K by the units. The measuring host was under load (32
 to 55 runnable on 32 cores), so each figure is the least of three runs and
 runs differed by up to a factor of two. A spin-loop step cost 21.1 ns. The
 dearest unit was the root pass of an otherwise empty heap at 564 ns, 26.7
-steps against its 32-step charge, a margin of 17%. Per unit, before and after
-this collector: 100,000 empty objects 306 and 395 ns; objects with four
-properties 218 and 434; one-element arrays 277 and 284; 20,000-element arrays
-269 and 380; closures 281 and 326; bound functions 465 and 415; strings 159
-and 135; Map entries 182 and 316; Set entries 109 and 283. A collection of
-100,000 live closures takes 21,144 units where it took 9,733, because their
-upvalues are now traced and swept, and one of 100,000 live strings 7,194
-where it took 1,855.
+steps against its 32-step charge, a margin of 17%. Per unit:
+100,000 empty objects 395 ns; objects with four properties 434; one-element
+arrays 284; 20,000-element arrays 380; closures 326; bound functions 415;
+strings 135; Map entries 316; Set entries 283. A collection of 100,000 live
+closures takes 21,144 units, because their upvalues are traced and swept too,
+and one of 100,000 live strings 7,194.
 
-Throughput, in ns per step before and after: spin loop 22.3 and 21.1; add and
-property read 22.5 and 28.1; object churn 18.1 and 17.2; array churn 15.7 and
-20.1. These differences are inside the spread between runs. A loop that makes
+Throughput, in ns per step: spin loop 21.1; add and property read 28.1; object
+churn 17.2; array churn 20.1. A loop that makes
 a closure, a bound function and a fresh string each turn runs at 14.1 ns per
-step in a heap that stays under 100 KiB; before, it ran out of a 256 MiB cell
-within 130 million steps.
+step in a heap that stays under 100 KiB.
 
 ## Wasm compute export
 

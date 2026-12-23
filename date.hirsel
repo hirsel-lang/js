@@ -406,8 +406,6 @@ fn date_text(ms: i64, bid: u32) -> String {
     take out
 }
 
-// ---- Date.parse ----
-
 /// Reads `width` digits at `at`, or as many as there are, at least one, when `width` is 0.
 fn take_digits(raw: Bytes, mut at: u64, width: u64) -> Option[i64] {
     let start = at

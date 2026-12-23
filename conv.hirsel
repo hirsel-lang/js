@@ -829,7 +829,6 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     strict_eq(mut vm, a, b)
 }
 
-// ---- URLSearchParams encoding ----
 pkg fn encode_url_params(pairs: List[(String, String)]) -> String {
     let mut out = string.new()
     let mut i: u64 = 0u64

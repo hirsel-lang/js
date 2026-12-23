@@ -9,7 +9,6 @@
 // - Mark-and-sweep / free-list reclamation over flat arena slots triggered at explicit checkpoints
 pkg const NO_HANDLE: u32 = 0xffffffffu32
 
-// ---- Property keys (String id or Symbol id) ----
 // Top bit 0 -> str_id (in StrArena); top bit 1 -> sym_id (in JsHeap.symbols).
 pkg const SYM_KEY_BIT: u32 = 0x80000000u32
 
@@ -37,7 +36,6 @@ pkg fn private_key(k: u32) -> bool {
     k >= (SYM_KEY_BIT | PRIVATE_KEY_BIT)
 }
 
-// ---- Shapes (Hidden Classes) ----
 pkg const PROP_DATA: u8 = 0u8
 
 pkg const PROP_ACCESSOR: u8 = 1u8
@@ -77,14 +75,12 @@ pkg type Shape: send {
     read: bool // equal to the heap's `gc_bit` once a cycle has read every key
 }
 
-// ---- Side-table Inline Cache ----
 pkg type IcSlot: send {
     shape: u32,
     slot: u32,
     kind: u8
 }
 
-// ---- JsHeap Object Kinds ----
 pkg const SUB_PLAIN: u8 = 0u8
 
 pkg const SUB_ERROR: u8 = 1u8
@@ -216,7 +212,6 @@ pkg type JsBound: send {
     bound_args: List[u64]
 }
 
-// ---- Promises & Microtask Reactions ----
 pkg const PROM_PENDING: u8 = 0u8
 
 pkg const PROM_FULFILLED: u8 = 1u8
@@ -248,7 +243,6 @@ pkg type JsPromise: send {
     rejection: List[FrameSite]
 }
 
-// ---- Map & Set (ordered insertion, SameValueZero keys, hashed index) ----
 // `entries` keeps insertion order and is the only record of membership; a deleted entry stays as
 // `present: false`. `slots` is an open-addressing index over `entries` (entry index + 1, 0 is
 // empty, linear probing, capacity a power of two). While `migrated < split`, entries below
@@ -327,7 +321,6 @@ pkg type JsBytes: send {
     data: Bytes
 }
 
-// ---- Suspended Frames (for async/await AND generators / async generators!) ----
 pkg const GEN_SUSPENDED_START: u8 = 0u8
 
 pkg const GEN_EXECUTING: u8 = 1u8
@@ -364,7 +357,6 @@ pkg type JsGen: send {
     frame: SavedFrame
 }
 
-// ---- Well-known Symbol IDs ----
 pkg const SYM_ITERATOR: u32 = 0u32
 
 pkg const SYM_ASYNC_ITERATOR: u32 = 1u32
@@ -1061,7 +1053,6 @@ pkg fn charge_strs(mut h: JsHeap, before: u64) -> Result[(), String] {
     Ok(())
 }
 
-// ---- Shape transitions & property get/set ----
 pkg fn shape_lookup(h: JsHeap, shape_id: u32, key: u32) -> Option[ShapeProp] {
     let sh = view h.shapes[int.widen(shape_id)]
     let Some(idx) = map.get(sh.index, key) else {
@@ -2054,8 +2045,6 @@ pkg fn obj_find(h: JsHeap, start: u32, key: u32, hops: u64) -> ChainStep {
     Missing
 }
 
-// ---- Incremental mark and sweep over every heap arena ----
-//
 // A collection runs as charged chunks between the VM's units, and the program keeps running
 // between chunks while the heap is marked and swept. One mark phase reads every kind of record
 // through one gray list, and one sweep frees what it left unmarked: objects, arrays, closures,

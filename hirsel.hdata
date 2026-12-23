@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/js",
-    version: "1.0.3",
+    version: "1.0.4",
     min_hirsel: "0.6.0",
     description: Some("JavaScript and TypeScript bytecode VM written in Hirsel."),
     topics: Some(["javascript", "typescript", "vm", "bytecode", "interpreter"]),

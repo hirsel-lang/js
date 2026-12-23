@@ -194,7 +194,6 @@ pkg fn to_uint32(x: f64) -> u32 {
     int.truncate(to_int32(x))
 }
 
-// ---- Public sans-IO boundary types ----
 pkg type Span: codec + send + key {
     start: u32,
     end: u32

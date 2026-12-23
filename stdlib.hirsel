@@ -1,6 +1,5 @@
 // Module vm (part 3): Complete JS/TS standard library, iterators, Promise combinators,
 // host tool invocation and built-in method lookup.
-// ---- Builtin IDs ----
 const B_OBJ_KEYS: u32 = 1u32
 
 const B_OBJ_VALUES: u32 = 2u32
@@ -459,7 +458,6 @@ const B_ASYNC_GEN_RETURN: u32 = 286u32
 
 const B_ASYNC_GEN_THROW: u32 = 287u32
 
-// ---- Helpers for installing globals & static methods ----
 fn mk_native(mut vm: Vm, bid: u32, name: String) -> Result[u64, String] {
     if !builtin_registered(bid) {
         return Error(string.from("builtin id is not in the registry"))
@@ -644,7 +642,6 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     install_intrinsics(mut vm)
 }
 
-// ---- Iterators ----
 pkg fn make_iterator(mut vm: Vm, src: u64, is_async: bool) -> Result[u64, u64] {
     let _ = is_async
     if val.is_kind(src, val.KIND_GEN) {
@@ -1025,7 +1022,6 @@ fn arg_or(args: List[u64], idx: u64) -> u64 {
     }
 }
 
-// ---- Native Function Dispatch ----
 pkg fn invoke_native(
     mut vm: Vm,
     nid: u32,
@@ -1794,7 +1790,6 @@ fn invoke_builtin(
                 cur = str_concat(mut vm, cur, s)?
             }
             Ok(val.box_str(cur))
-            // ---- Number / BigInt / Boolean / Symbol ----
         }
     }
     if bid == B_NUM_CTOR {
@@ -2485,7 +2480,6 @@ fn invoke_builtin(
     if bid == B_MATH_RANDOM {
         return {
             Ok(val.box_f64(std.rand.float64(mut vm.h.rng)))
-            // ---- JSON ----
         }
     }
     if bid == B_MAP_GET
@@ -2517,7 +2511,6 @@ fn invoke_builtin(
             Ok(val.UNDEFINED)
         }
     }
-    // ---- Promise ----
     if bid == B_PROM_CAPABILITY {
         if get_prop_by_str(mut vm, recv, "resolve")? != val.UNDEFINED
             || get_prop_by_str(mut vm, recv, "reject")? != val.UNDEFINED {
@@ -2864,7 +2857,6 @@ fn invoke_builtin(
                 Error(take e) => return Err_range(mut vm, take e)
             }
             Ok(val.box_obj(val.KIND_ARR, aid))
-            // ---- Uint8Array, TextEncoder, TextDecoder, atob, btoa ----
         }
     }
     if bid == B_U8_CTOR || bid == B_U8_FROM {
@@ -3099,7 +3091,6 @@ fn invoke_builtin(
     Ok(val.UNDEFINED)
 }
 
-// ---- Helper implementations ----
 fn uri_reserved(b: u8) -> bool {
     b == b';'
         || b == b'/'
@@ -3476,7 +3467,6 @@ fn make_url_obj(mut vm: Vm, raw_url: String, base_opt: Option[String]) -> Result
     Ok(val.box_obj(val.KIND_OBJ, oid))
 }
 
-// ---- Promise.all / allSettled / race / any ----
 const B_COMB_ALL_OK: u32 = 290u32
 
 const B_COMB_ALL_ERR: u32 = 291u32

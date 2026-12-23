@@ -166,7 +166,13 @@ pkg const OP_ENTER_CATCH: u32 = 74u32 // ABC:  r[a] = pending_exception; clear p
 
 pkg const OP_INIT_PRIVATE: u32 = 75u32 // ABC: install instance methods from r[b] on r[a]
 
-pkg const OP_AWAIT: u32 = 76u32 // ABC:  r[a] = await r[b]
+// ABC: r[a] = await r[b]. With c = 3 nothing is awaited: r[a] is the constructor of the promise
+// r[b], or %Promise% for any other value. With c = 4 a promise whose constructor in r[a + 1] is
+// not %Promise% is awaited through a new one.
+pkg const OP_AWAIT: u32 = 76u32
+
+/// Instructions at the end of an async generator that await and return register 0.
+pkg const RETURN_STUB: u64 = 3
 
 pkg const OP_YIELD: u32 = 77u32 // ABC: r[a] = yield r[b], or initial suspension when c = 1
 

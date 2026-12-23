@@ -149,20 +149,11 @@ fn run_request(mut vm: Vm, gid: u32) -> Result[(), u64] {
         heap.gc_shade(mut vm.h, next)
         vm.h.gens[i].first_request = val.unbox_handle(next)
     }
-    if gen_is_completed(vm, gid) {
+    if gen_is_completed(vm, gid) && mode != 2 {
         if mode == 1 {
             reject_promise(mut vm, pid, value)
         } else {
-            let obj = iter_result(
-                mut vm,
-                if mode == 2 {
-                    value
-                } else {
-                    val.UNDEFINED
-                },
-                true,
-                false,
-            )?
+            let obj = iter_result(mut vm, val.UNDEFINED, true, false)?
             resolve_promise(mut vm, pid, obj)
         }
         schedule_request(mut vm, gid)
@@ -197,6 +188,9 @@ pkg fn gen_step(
             ) {
             return queue_request(mut vm, work)
         }
+        if work.returning && async_gen_reply(work.reply) {
+            return Ok(Resume(work.gid, work.send, false))
+        }
         if work.returning && vm.h.gens[index].state != heap.GEN_SUSPENDED_YIELD {
             if vm.h.gens[index].state == heap.GEN_EXECUTING {
                 return Err_type(mut vm, string.from("Generator is already running"))
@@ -206,7 +200,7 @@ pkg fn gen_step(
                 vm.regs[done_reg] = val.TRUE
                 return Ok(Complete(work.send))
             }
-            return Ok(Complete(iter_result(mut vm, work.send, true, async_gen_reply(work.reply))?))
+            return Ok(Complete(iter_result(mut vm, work.send, true, false)?))
         }
         if work.is_throw && vm.h.gens[index].state == heap.GEN_SUSPENDED_START {
             vm.h.gens[index].state = heap.GEN_COMPLETED

@@ -1534,6 +1534,8 @@ pkg fn resume_generator(
     let gidx: u64 = int.widen(gid)
     let st = vm.h.gens[gidx].state
     let delegate = delegating(vm, gid)
+    // Outside a yield, a return on an async generator only awaits its value.
+    let stub = request && returning && st != heap.GEN_SUSPENDED_YIELD
     if st == heap.GEN_EXECUTING {
         return Err_type(mut vm, string.from("Generator is already running"))
     }
@@ -1568,10 +1570,23 @@ pkg fn resume_generator(
     vm.regs[destination] = heap.promise_value(pid)
     let mut i: u64 = 0u64
     while i < list.len(sf.regs) {
-        vm.regs[new_base + i] = sf.regs[i]
+        vm.regs[new_base + i] = if stub {
+            val.UNDEFINED
+        } else {
+            sf.regs[i]
+        }
         i += 1u64
     }
+    let pc = if stub {
+        vm.regs[new_base] = send_val
+        list.len(vm.prog.protos[int.widen(sf.proto_idx)].code) - bc.RETURN_STUB
+    } else {
+        sf.pc
+    }
     for (reg_off, uid) in sf.saved_upvals {
+        if stub {
+            break
+        }
         let u_idx: u64 = int.widen(uid)
         vm.regs[new_base + reg_off] = vm.h.upvals[u_idx].closed_val
         vm.h.upvals[u_idx].is_open = true
@@ -1595,7 +1610,7 @@ pkg fn resume_generator(
         CallFrame(
             closure: sf.closure,
             proto_idx: sf.proto_idx,
-            pc: sf.pc,
+            pc: pc,
             base: new_base,
             ret_reg: destination,
             this_val: sf.this_val,
@@ -3305,6 +3320,16 @@ fn exec_op(
                 return Ok(None)
             }
             let operand = vm.regs[base + bc.dec_b(ins)]
+            if bc.dec_c(ins) == 3 {
+                if val.is_kind(operand, val.KIND_PROMISE) {
+                    let key = intern_or_throw(mut vm, "constructor")?
+                    let read = read_prop(mut vm, operand, key)?
+                    property_result(mut vm, operand, read, base + a)?
+                } else {
+                    vm.regs[base + a] = vm.promise_ctor
+                }
+                return Ok(None)
+            }
             let awaited = if bc.dec_c(ins) == 2 {
                 if val.is_kind(operand, val.KIND_GEN)
                     && vm.h.gens[int.widen(val.unbox_handle(operand))].is_async {
@@ -3321,7 +3346,9 @@ fn exec_op(
             // Await always suspends, including for primitives and settled
             // promises. Admit the snapshot before queuing any thenable job.
             admit_bulk(mut vm, suspend_cost(vm, fidx))?
-            let pid = if val.is_kind(awaited, val.KIND_PROMISE) {
+            let direct = val.is_kind(awaited, val.KIND_PROMISE)
+                && (bc.dec_c(ins) != 4 || vm.regs[base + a + 1] == vm.promise_ctor)
+            let pid = if direct {
                 val.unbox_handle(awaited)
             } else {
                 let id = match heap.alloc_promise(mut vm.h) {
@@ -3374,7 +3401,7 @@ fn exec_op(
             )
             // Install any getter continuation at the caller's depth, after
             // the awaiting frame has left the stack.
-            if !val.is_kind(awaited, val.KIND_PROMISE) {
+            if !direct {
                 resolve_promise(mut vm, pid, awaited)
             }
             vm.h.promises[int.widen(pid)].handled = true

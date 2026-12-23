@@ -1187,6 +1187,12 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
             let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), fdef.span)
         },
     }
+    if fdef.is_generator && fdef.is_async {
+        // RETURN_STUB: runs in place of the body for a return() before the start or after the end.
+        let _ = alloc_regs(mut c, 2u32, fdef.span)?
+        emit_await_returned(mut c, 0u32, fdef.span)
+        let _ = emit(mut c, bc.enc_abc(bc.OP_RET, 0u32, 0u32, 0u32), fdef.span)
+    }
     val.compile_refund(mut c.meter, bytes[FnCompiler])
     let fc = option.unwrap(list.pop(mut c.stack))
     c.protos[int.widen(pid)] = finish_proto(take fc)
@@ -3486,6 +3492,31 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 }
                 let j_done = emit_jmp(mut c, bc.OP_JMP_TRUE, vr + 1u32, sp)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, vr, vr, 2u32), sp)
+                if asynchronous {
+                    // The value of a return is awaited before the delegate sees it. A rejection
+                    // reaches the delegate as a throw.
+                    let other = emit_jmp(mut c, bc.OP_JMP_FALSE, vr + 2u32, sp)
+                    let start = cur_pc(c)
+                    emit_await_returned(mut c, vr, sp)
+                    let end = cur_pc(c)
+                    let awaited = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
+                    patch_jmp_to(mut c, awaited, loop_pc)
+                    let rejected = cur_pc(c)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_ENTER_CATCH, vr, 0u32, 0u32), sp)
+                    let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, vr + 2u32, 1u32), sp)
+                    let idx = cur_idx(c)
+                    list.push(
+                        mut c.stack[idx].handlers,
+                        bc.TryHandler(
+                            try_start: start,
+                            try_end: end,
+                            catch_pc: rejected,
+                            finally_pc: 0xffffffffu32,
+                            exc_reg: vr,
+                        ),
+                    )
+                    patch_jmp(mut c, other)
+                }
                 let jb = emit_jmp(mut c, bc.OP_JMP, 0u32, sp)
                 patch_jmp_to(mut c, jb, loop_pc)
                 patch_jmp(mut c, j_done)
@@ -3503,6 +3534,9 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 let pair = alloc_regs(mut c, 2u32, sp)?
                 let _ = emit(mut c, bc.enc_abc(bc.OP_YIELD, pair, dst, 0u32), sp)
                 let normal = emit_jmp(mut c, bc.OP_JMP_FALSE, pair + 1u32, sp)
+                if c.stack[cur_idx(c)].is_async {
+                    emit_await_returned(mut c, pair, sp)
+                }
                 emit_transfer(mut c, ReturnValue, pair, sp)?
                 patch_jmp(mut c, normal)
                 let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, dst, pair, 0u32), sp)
@@ -3516,6 +3550,12 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         },
     }
     Ok(())
+}
+
+// Awaits the value in `value` that a caller passed to return(). The next register is scratch.
+fn emit_await_returned(mut c: Compiler, value: u32, sp: val.Span) {
+    let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, value + 1u32, value, 3u32), sp)
+    let _ = emit(mut c, bc.enc_abc(bc.OP_AWAIT, value, value, 4u32), sp)
 }
 
 // Spread uses the same IteratorRecord as for-of. An abrupt step stops

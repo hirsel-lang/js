@@ -32,11 +32,9 @@ path	test/built-ins/DisposableStack/	resource
 path	test/built-ins/SuppressedError/	resource
 path	test/built-ins/Iterator/	iterator-api
 path	test/built-ins/AsyncIteratorPrototype/	iterator-api
-path	test/built-ins/AsyncGeneratorPrototype/	iterator-api
 path	test/built-ins/AsyncFromSyncIteratorPrototype/	iterator-api
 path	test/built-ins/MapIteratorPrototype/	iterator-api
 path	test/built-ins/SetIteratorPrototype/	iterator-api
-path	test/built-ins/RegExpStringIteratorPrototype/	iterator-api
 path	test/built-ins/StringIteratorPrototype/	iterator-api
 path	test/built-ins/ArrayIteratorPrototype/	iterator-api
 path	test/built-ins/NativeErrors/EvalError/	error-api

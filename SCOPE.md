@@ -139,7 +139,7 @@ limit never selects an exclusion.
 | weak | No weak collections, weak references or finalization callbacks. |
 | binary | No general typed-array hierarchy, shared buffers, DataView, atomics or byte-array base64 extensions. |
 | resource | No explicit resource management stacks, using declarations or SuppressedError. |
-| iterator-api | Iteration is supported without the helper library or separately exposed iterator prototypes. |
+| iterator-api | Iteration is supported without the helper library or a prototype of its own for each built-in iterator. Those of generators, async generators and matchAll are in scope. |
 | error-api | No EvalError, stack API or Error.isError. |
 | syntax | Static blocks, new.target and decorators are excluded. |
 | regex | No Unicode sets, match indices, modifier groups, duplicate named groups or RegExp.escape. |

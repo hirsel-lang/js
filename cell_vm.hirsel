@@ -480,6 +480,6 @@ pkg fn deliver(
     }
     let _ = map.remove(mut vm.pending_calls, id)
     vm.h.heap_bytes -= 40 + string.byte_len(name)
-    vm.now_ms = now_ms
+    vm.now_ms = Some(now_ms)
     Ok(())
 }

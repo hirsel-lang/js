@@ -365,7 +365,7 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         if k == val.KIND_OBJ {
             let sk = vm.h.objs[id].sub_kind
             if sk == heap.SUB_DATE {
-                return Ok(format_iso_date(vm.h.objs[id].aux_i64))
+                return Ok(date_text(vm.h.objs[id].aux_i64, B_DATE_TEXT))
             }
             if sk == heap.SUB_URL_PARAMS {
                 admit_bulk(mut vm, vm.h.objs[id].aux_charge / 16)?
@@ -829,69 +829,7 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     strict_eq(mut vm, a, b)
 }
 
-// ---- Date ISO formatting & URLSearchParams encoding ----
-// The Gregorian calendar repeats every 400 years. Translate the time
-// into 2000..2399 for the four-digit RFC formatter, then restore the
-// expanded year without dropping milliseconds at the TimeClip endpoints.
-const DATE_CYCLE_MS: i64 = 12622780800000i64
-
-fn date_cycles(offset: i64, size: i64) -> i64 {
-    if offset < 0 {
-        (offset - size + 1) / size
-    } else {
-        offset / size
-    }
-}
-
-fn iso_year(year: i64) -> String {
-    let expanded = year < 0 || year > 9999
-    let mut prefix = string.new()
-    if year < 0 {
-        string.push(mut prefix, "-")
-    } else if expanded {
-        string.push(mut prefix, "+")
-    }
-    let magnitude = if year < 0 {
-        -year
-    } else {
-        year
-    }
-    let digits = "\(magnitude)"
-    let width = if expanded {
-        6u64
-    } else {
-        4u64
-    }
-    for _ in string.byte_len(digits) .. width {
-        string.push(mut prefix, "0")
-    }
-    string.push(mut prefix, digits)
-    take prefix
-}
-
-pkg fn format_iso_date(ms: i64) -> String {
-    if ms == INVALID_DATE {
-        return string.from("Invalid Date")
-    }
-    let cycles = date_cycles(ms - 946684800000i64, DATE_CYCLE_MS)
-    let shifted = ms - cycles * DATE_CYCLE_MS
-    let secs = shifted / 1000i64
-    let rem_ms: u32 = int.narrow(shifted - secs * 1000i64)
-    let Some(ts) = std.time.from_unix(secs, rem_ms * 1000000u32) else {
-        return string.from("Invalid Date")
-    }
-    let mut out = string.new()
-    match std.time.push_rfc3339(mut out, ts, 0i32, 3u8) {
-        Ok(()) => {
-            let year = result.unwrap(std.int.parse_int(string.slice(out, 0, 4), 10u32))
-            let mut iso = iso_year(year + cycles * 400i64)
-            string.push(mut iso, string.slice(out, 4, string.byte_len(out)))
-            take iso
-        },
-        Error(_) => string.from("Invalid Date"),
-    }
-}
-
+// ---- URLSearchParams encoding ----
 pkg fn encode_url_params(pairs: List[(String, String)]) -> String {
     let mut out = string.new()
     let mut i: u64 = 0u64

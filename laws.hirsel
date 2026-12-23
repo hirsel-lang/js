@@ -521,11 +521,75 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
         ),
         string.from("[\"bar\",\"1\",true,false]"),
     )
-    // Date (logical clock), URL, URLSearchParams, Uint8Array, TextEncoder/Decoder, base64, URI
+    // Date (granted clock, UTC), URL, URLSearchParams, Uint8Array, TextEncoder/Decoder, base64, URI
     assert_js(
         string.from("return [Date.now(), new Date('2025-01-02T03:04:05.000Z').toISOString()]"),
         string.from("[1700000000000,\"2025-01-02T03:04:05.000Z\"]"),
     )
+    assert_js(
+        string.from(
+            "return [Date.UTC(1970,0,1,80063993375,29,1,-288230376151711740),Date.UTC(1970,0,213503982336,0,0,0,-18446744073709552000),Date.UTC(275760,8,13),Date.UTC(275760,8,13,0,0,0,1),Date.UTC(-271821,3,20),Date.UTC(-271821,3,20,0,0,0,-1),Date.UTC(99,0),Date.UTC(2024,13,0),Date.UTC(2023,1,29),Date.UTC(2024,undefined)].map(String)",
+        ),
+        string.from(
+            "[\"29312\",\"34447360\",\"8640000000000000\",\"NaN\",\"-8640000000000000\",\"NaN\",\"915148800000\",\"1738281600000\",\"1677628800000\",\"NaN\"]",
+        ),
+    )
+    assert_js(
+        string.from(
+            "return ['2024','2024-02','2024-02-29T12:34','2024-02-29T12:34:56.789+05:30','2024-02-29T24:00:00Z','2024-02-29T24:00:01Z','2023-02-29','2024-13-01','2024-01-01T23:60Z','-000000-01-01','+275760-09-13T00:00:00.000Z','+275760-09-13T00:00:00.001Z','2024-1-1','2024-01-01T'].map(s=>String(Date.parse(s)))",
+        ),
+        string.from(
+            "[\"1704067200000\",\"1706745600000\",\"1709210040000\",\"1709190296789\",\"1709251200000\",\"NaN\",\"NaN\",\"NaN\",\"NaN\",\"NaN\",\"8640000000000000\",\"NaN\",\"NaN\",\"NaN\"]",
+        ),
+    )
+    assert_js(
+        string.from(
+            "return [0,-1000,8.64e15,-8.64e15,-62198755200000,951782400000].every(t=>{const d=new Date(t);return [d.toString(),d.toUTCString(),d.toISOString()].every(s=>Date.parse(s)===t)})",
+        ),
+        string.from("true"),
+    )
+    assert_js(
+        string.from(
+            "const d=new Date(-62198755200000); return [d.toString(),d.toUTCString(),d.toISOString(),d.getDay(),String(new Date(NaN)),String(new Date(NaN).getHours()),new Date(NaN).toJSON()]",
+        ),
+        string.from(
+            "[\"Fri Jan 01 -0001 00:00:00 GMT+0000 (Coordinated Universal Time)\",\"Fri, 01 Jan -0001 00:00:00 GMT\",\"-000001-01-01T00:00:00.000Z\",5,\"Invalid Date\",\"NaN\",null]",
+        ),
+    )
+    assert_js(
+        string.from(
+            "const log=[]; const v=(n,x,f)=>({valueOf(){log.push(n);if(f)f();return x}}); const d=new Date(0); d.setHours(v('h',25,()=>d.setTime(1e12)),v('m',2),v('s',3),v('ms',4),v('no',5)); const e=new Date(NaN); const q=e.setMonth(v('mo',1,()=>e.setTime(7))); return [log.join(),+d,String(q),+e,e.setFullYear(2020,13),+structuredClone(e)-structuredClone(e).getTime()]",
+        ),
+        string.from("[\"h,m,s,ms,mo\",90123004,\"NaN\",7,1612137600007,0]"),
+    )
+    assert_js(
+        string.from(
+            "const d=new Date(2024,0,31); d.setMonth(1); const e=new Date(2024,0,1); e.setDate(0); return [d.toISOString(),e.toISOString(),Date(1,2)===new Date().toString(),new Date(1735787045000).toLocaleString()]",
+        ),
+        string.from(
+            "[\"2024-03-02T00:00:00.000Z\",\"2023-12-31T00:00:00.000Z\",true,\"1/2/2025, 3:04:05 AM\"]",
+        ),
+    )
+    assert_js(
+        string.from(
+            "const t=f=>{try{return f()}catch(e){return e.name}}; return [t(()=>new Date(0).toLocaleDateString('de-DE')),t(()=>new Date(0).toLocaleString('en-US',{month:'long'})),t(()=>new Date(NaN).toISOString()),t(()=>Date.prototype.setHours.call({},{valueOf(){throw new RangeError()}}))]",
+        ),
+        string.from("[\"TypeError\",\"TypeError\",\"RangeError\",\"TypeError\"]"),
+    )
+    // evaluate has no clock: only the current time is refused, and by name.
+    for (
+        call,
+        name,
+    ) in [("Date.now()", "Date.now()"), ("new Date()", "new Date()"), ("Date(0)", "Date()")] {
+        let outcome = js.evaluate("return \(call)", cell_limits())
+        let Some(error) = view outcome.error else {
+            fail("\(call) answered without a clock")
+        }
+        assert(error.name == "TypeError")
+        assert(error.message == "\(name) needs a clock, and this cell was given none")
+    }
+    let timeless = js.evaluate("return +new Date(2020, 0) - Date.UTC(2020)", cell_limits())
+    assert(timeless.value_json == Some(clone(b"0")))
     assert_js(
         string.from(
             "const u = new URL('https://example.com:8443/a/b?x=1&y=2'); return [u.protocol, u.hostname, u.port, u.pathname, u.searchParams.get('y')]",
@@ -2810,15 +2874,6 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
     list.push(
         mut table,
         (
-            225u32,
-            string.from(
-                "const a = []; for (let i = 0; i < 100; i++) a.push(i); function* g() { yield* a; } new Date(0).toLocaleString()",
-            ),
-        ),
-    )
-    list.push(
-        mut table,
-        (
             230u32,
             string.from(
                 "const a = []; for (let i = 0; i < 100; i++) a.push(i); let s = 'x'; for (let i = 0; i < 7; i++) s = s + s; new URL('https://a.b/?' + s)",
@@ -3201,6 +3256,31 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
         ),
     )
     list.push(mut table, (353u32, string.from("new RegExp('a'.repeat(4000)).toString()")))
+    list.push(mut table, (354u32, string.from("new Date(8.64e15).getFullYear()")))
+    list.push(mut table, (355u32, string.from("new Date(8.64e15).getMonth()")))
+    list.push(mut table, (356u32, string.from("new Date(8.64e15).getDate()")))
+    list.push(mut table, (357u32, string.from("new Date(8.64e15).getHours()")))
+    list.push(mut table, (358u32, string.from("new Date(8.64e15).getMinutes()")))
+    list.push(mut table, (359u32, string.from("new Date(8.64e15).getSeconds()")))
+    list.push(mut table, (360u32, string.from("new Date(8.64e15).getMilliseconds()")))
+    list.push(mut table, (361u32, string.from("new Date(8.64e15).getDay()")))
+    list.push(mut table, (362u32, string.from("new Date(8.64e15).getTimezoneOffset()")))
+    list.push(mut table, (363u32, string.from("new Date(8.64e15).setFullYear(1, 2, 3)")))
+    list.push(mut table, (364u32, string.from("new Date(8.64e15).setMonth(1, 2)")))
+    list.push(mut table, (365u32, string.from("new Date(8.64e15).setDate(1)")))
+    list.push(mut table, (366u32, string.from("new Date(8.64e15).setHours(1, 2, 3, 4)")))
+    list.push(mut table, (367u32, string.from("new Date(8.64e15).setMinutes(1, 2, 3)")))
+    list.push(mut table, (368u32, string.from("new Date(8.64e15).setSeconds(1, 2)")))
+    list.push(mut table, (369u32, string.from("new Date(8.64e15).setMilliseconds(1)")))
+    list.push(mut table, (370u32, string.from("new Date(8.64e15).setTime(1)")))
+    list.push(mut table, (371u32, string.from("new Date(8.64e15).toString()")))
+    list.push(mut table, (372u32, string.from("new Date(8.64e15).toDateString()")))
+    list.push(mut table, (373u32, string.from("new Date(8.64e15).toTimeString()")))
+    list.push(mut table, (374u32, string.from("new Date(8.64e15).toUTCString()")))
+    list.push(mut table, (375u32, string.from("new Date(8.64e15).toLocaleDateString()")))
+    list.push(mut table, (376u32, string.from("new Date(8.64e15).toLocaleTimeString()")))
+    list.push(mut table, (377u32, string.from("new Date(8.64e15).toLocaleString()")))
+    list.push(mut table, (378u32, string.from("Date.UTC(2024, 1, 2, 3, 4, 5, 6)")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0

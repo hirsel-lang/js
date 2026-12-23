@@ -367,8 +367,6 @@ const B_DATE_GET_TIME: u32 = 223u32
 
 const B_DATE_TO_ISO: u32 = 224u32
 
-const B_DATE_TO_LOCALE: u32 = 225u32
-
 const B_DATE_PRIMITIVE: u32 = 226u32
 
 const B_DATE_JSON: u32 = 227u32
@@ -552,7 +550,6 @@ pkg fn install_builtins(mut vm: Vm) -> Result[(), String] {
     def_global_native(mut vm, string.from("WeakMap"), B_WEAKMAP_CTOR)?
     def_global_native(mut vm, string.from("Promise"), B_PROM_CTOR)?
     def_global_native(mut vm, string.from("RegExp"), B_RE_CTOR)?
-    def_global_native(mut vm, string.from("Date"), B_DATE_CTOR)?
     def_global_native(mut vm, string.from("URL"), B_URL_CTOR)?
     def_global_native(mut vm, string.from("URLSearchParams"), B_URLP_CTOR)?
     def_global_native(mut vm, string.from("Uint8Array"), B_U8_CTOR)?
@@ -2661,15 +2658,18 @@ fn invoke_builtin(
             Ok(val.box_obj(val.KIND_REGEX, rid))
         }
     }
+    if bid >= B_DATE_YEAR && bid <= B_DATE_UTC {
+        return date_builtin(mut vm, bid, recv, args)
+    }
     if bid == B_DATE_NOW {
         return {
-            Ok(val.box_num(float.from_int(vm.now_ms)))
+            Ok(val.box_num(clock_time(mut vm, "Date.now()")?))
         }
     }
     if bid == B_DATE_PARSE {
         return {
             let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            Ok(parse_iso_ms(s))
+            Ok(val.box_num(date_number(parse_date_text(s))))
         }
     }
     if bid == B_DATE_CTOR {
@@ -2689,10 +2689,10 @@ fn invoke_builtin(
             Ok(val.box_num(date_number(vm.h.objs[int.widen(val.unbox_handle(recv))].aux_i64)))
         }
     }
-    if bid == B_DATE_TO_ISO || bid == B_DATE_TO_LOCALE {
+    if bid == B_DATE_TO_ISO {
         return {
             let ms = vm.h.objs[int.widen(val.unbox_handle(recv))].aux_i64
-            if bid == B_DATE_TO_ISO && ms == INVALID_DATE {
+            if ms == INVALID_DATE {
                 return Err_range(mut vm, "Invalid time value")
             }
             let iso = format_iso_date(ms)
@@ -3275,165 +3275,6 @@ fn format_en_us_number(s: String) -> String {
     result.unwrap(string.from_utf8(take out))
 }
 
-// Invalid is one millisecond beyond the inclusive TimeClip range.
-const INVALID_DATE: i64 = 8640000000000001i64
-
-fn date_number(ms: i64) -> f64 {
-    if ms == INVALID_DATE {
-        std.float.NAN
-    } else {
-        float.from_int(ms)
-    }
-}
-
-fn time_clip(value: f64) -> i64 {
-    if !float.le(float.abs(value), 8640000000000000.0) {
-        return INVALID_DATE
-    }
-    result.unwrap(float.to_int(float.trunc(value)))
-}
-
-fn date_value(mut vm: Vm, args: List[u64]) -> Result[i64, u64] {
-    let n = list.len(args)
-    if n == 0 {
-        return Ok(time_clip(float.from_int(vm.now_ms)))
-    }
-    if n == 1 {
-        let value = args[0]
-        if val.is_kind(value, val.KIND_OBJ) {
-            let id: u64 = int.widen(val.unbox_handle(value))
-            if vm.h.objs[id].sub_kind == heap.SUB_DATE {
-                return Ok(vm.h.objs[id].aux_i64)
-            }
-        }
-        if val.is_str(value) {
-            let parsed = parse_iso_ms(to_string_native(mut vm, value)?)
-            return Ok(time_clip(val.unbox_f64(parsed)))
-        }
-        return Ok(time_clip(to_number(mut vm, value)?))
-    }
-    // Code Mode has a fixed UTC clock. Keep MakeDay and MakeTime in
-    // floating point until TimeClip so extreme components cannot overflow.
-    let mut parts: List[f64] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
-    let mut valid = true
-    for i in 0 .. order.min(n, 7u64) {
-        let x = to_number(mut vm, args[i])?
-        valid = valid && std.float.is_finite(x)
-        parts[i] = float.trunc(x)
-    }
-    if !valid {
-        return Ok(INVALID_DATE)
-    }
-    let year = if float.ge(parts[0], 0.0) && float.le(parts[0], 99.0) {
-        parts[0] + 1900.0
-    } else {
-        parts[0]
-    }
-    let carry = float.floor(parts[1] / 12.0)
-    let month = parts[1] - carry * 12.0
-    if !float.ge(month, 0.0) || !float.lt(month, 12.0) {
-        return Ok(INVALID_DATE)
-    }
-    // March starts the arithmetic year, placing the leap day at its end.
-    let jan_feb = float.lt(month, 2.0)
-    let y = year
-        + carry -
-        (
-            if jan_feb {
-                1.0
-            } else {
-                0.0
-            }
-        )
-    let m = month
-        + (
-            if jan_feb {
-                10.0
-            } else {
-                -2.0
-            }
-        )
-    let days = y * 365.0
-        + float.floor(y / 4.0) -
-        float.floor(y / 100.0)
-        + float.floor(y / 400.0)
-        + float.floor((153.0 * m + 2.0) / 5.0)
-        + parts[2] -
-        719469.0
-    let time = ((parts[3] * 60.0 + parts[4]) * 60.0 + parts[5]) * 1000.0 + parts[6]
-    Ok(time_clip(days * 86400000.0 + time))
-}
-
-fn parse_iso_ms(s: String) -> u64 {
-    let raw = string.as_bytes(s)
-    let n = list.len(raw)
-    if n < 4 || n > 40 {
-        return val.NAN_CANON
-    }
-    let expanded = raw[0] == b'+' || raw[0] == b'-'
-    let start = if expanded {
-        1u64
-    } else {
-        0u64
-    }
-    let end = if expanded {
-        7u64
-    } else {
-        4u64
-    }
-    if n < end {
-        return val.NAN_CANON
-    }
-    for i in start .. end {
-        if raw[i] < b'0' || raw[i] > b'9' {
-            return val.NAN_CANON
-        }
-    }
-    let magnitude = result.unwrap(std.int.parse_int(string.slice(s, start, end), 10u32))
-    if raw[0] == b'-' && magnitude == 0 {
-        return val.NAN_CANON
-    }
-    let year = if raw[0] == b'-' {
-        -magnitude
-    } else {
-        magnitude
-    }
-    if year < -271821 || year > 275760 {
-        return val.NAN_CANON
-    }
-    let cycles = date_cycles(year - 2000, 400)
-    let mut normalized = iso_year(year - cycles * 400)
-    string.push(mut normalized, string.slice(s, end, n))
-    if n == end {
-        string.push(mut normalized, "-01-01")
-    } else if n == end + 3 && raw[end] == b'-' {
-        string.push(mut normalized, "-01")
-    }
-    let mut parsed = parse_normalized_date(normalized)
-    if parsed == val.NAN_CANON && n > end + 6 && raw[end + 6] == b'T' {
-        string.push(mut normalized, "Z")
-        parsed = parse_normalized_date(normalized)
-    }
-    let ms = val.unbox_f64(parsed) + float.from_int(cycles * DATE_CYCLE_MS)
-    val.box_num(date_number(time_clip(ms)))
-}
-
-fn parse_normalized_date(s: String) -> u64 {
-    match std.time.parse_rfc3339(s) {
-        Ok((ts, _)) => val.box_num(float.from_int(std.time.unix_ms(ts))),
-        Error(_) => match std.time.parse_date(s) {
-            Ok(d) => match std.time.at(d, 0u8, 0u8, 0u8, 0u32) {
-                Some(c) => match std.time.timestamp(c, 0i32) {
-                    Some(ts) => val.box_num(float.from_int(std.time.unix_ms(ts))),
-                    None => val.NAN_CANON,
-                },
-                None => val.NAN_CANON,
-            },
-            Error(_) => val.NAN_CANON,
-        },
-    }
-}
-
 /// The URLSearchParams behind `recv`, once a pass over its pairs is admitted.
 fn params_id(mut vm: Vm, recv: u64) -> Result[u64, u64] {
     if val.is_kind(recv, val.KIND_OBJ) {
@@ -3721,7 +3562,57 @@ const B_ARR_TEXT: u32 = 352u32
 
 const B_RE_TEXT: u32 = 353u32
 
-pkg const BUILTIN_END: u32 = 354u32
+const B_DATE_YEAR: u32 = 354u32
+
+const B_DATE_MONTH: u32 = 355u32
+
+const B_DATE_DAY: u32 = 356u32
+
+const B_DATE_HOURS: u32 = 357u32
+
+const B_DATE_MINUTES: u32 = 358u32
+
+const B_DATE_SECONDS: u32 = 359u32
+
+const B_DATE_MS: u32 = 360u32
+
+const B_DATE_WEEKDAY: u32 = 361u32
+
+const B_DATE_ZONE: u32 = 362u32
+
+const B_DATE_SET_YEAR: u32 = 363u32
+
+const B_DATE_SET_MONTH: u32 = 364u32
+
+const B_DATE_SET_DAY: u32 = 365u32
+
+const B_DATE_SET_HOURS: u32 = 366u32
+
+const B_DATE_SET_MINUTES: u32 = 367u32
+
+const B_DATE_SET_SECONDS: u32 = 368u32
+
+const B_DATE_SET_MS: u32 = 369u32
+
+const B_DATE_SET_TIME: u32 = 370u32
+
+const B_DATE_TEXT: u32 = 371u32
+
+const B_DATE_DAY_TEXT: u32 = 372u32
+
+const B_DATE_TIME_TEXT: u32 = 373u32
+
+const B_DATE_UTC_TEXT: u32 = 374u32
+
+const B_DATE_LOCALE_DAY: u32 = 375u32
+
+const B_DATE_LOCALE_TIME: u32 = 376u32
+
+const B_DATE_LOCALE: u32 = 377u32
+
+const B_DATE_UTC: u32 = 378u32
+
+pkg const BUILTIN_END: u32 = 379u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.
@@ -3777,7 +3668,8 @@ pkg fn builtin_registered(bid: u32) -> bool {
         || (bid >= 185u32 && bid <= 195u32)
         || (bid >= 200u32 && bid <= 210u32)
         || (bid >= 215u32 && bid <= 217u32)
-        || (bid >= 220u32 && bid <= B_DATE_JSON)
+        || (bid >= 220u32 && bid <= B_DATE_TO_ISO)
+        || (bid >= B_DATE_PRIMITIVE && bid <= B_DATE_JSON)
         || (bid >= 230u32 && bid <= 248u32)
         || (bid >= 255u32 && bid <= 260u32)
         || (bid >= 265u32 && bid <= 271u32)

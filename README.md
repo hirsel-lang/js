@@ -33,9 +33,9 @@ string operations, which match with the built-in one.
 ## Code Mode
 
 Compile the source and its exact-name tool bindings with `codemode_compile`.
-Start a fresh VM with `codemode_start`, a seed, and an initial logical time.
+Start a fresh VM with `codemode_start`, a seed, and the time of the clock you grant.
 Call `codemode_poll` until it yields, issues tool requests, waits, or finishes.
-Send each reply once with `codemode_deliver` and the logical time of delivery.
+Send each reply once with `codemode_deliver` and the time of delivery.
 Tool functions are own properties of the frozen `tools` object. A cell can
 return plain JSON and bounded console output. Console arguments that are not
 strings print as plain JSON when they are plain data, and otherwise as a fixed
@@ -305,7 +305,8 @@ within 130 million steps.
 Build the TypeScript bindings and wasm32 module with
 `hirsel sdk ts . --target wasm32-unknown-unknown --entry hirsel.ai/js@1/js/evaluate --frozen --package-store vendor --output js-sdk`. The binding
 exposes `call.modules.js.entries.evaluate(source, cellLimits, invocationLimits)`. It runs
-the Code Mode profile with seed and logical time zero and an empty tool list.
+the Code Mode profile with seed zero, no clock and an empty tool list, so
+`Date.now()` and `new Date()` throw a `TypeError`.
 It returns a cell outcome with JSON value bytes or a typed error, leveled
 console entries, truncation flags, and usage.
 

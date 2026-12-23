@@ -134,7 +134,6 @@ path	test/built-ins/Set/prototype/symmetricDifference/	extensions
 path	test/built-ins/Promise/try/	extensions
 path	test/built-ins/BigInt/asIntN/	extensions
 path	test/built-ins/BigInt/asUintN/	extensions
-path	test/built-ins/Date/UTC/	extensions
 path	test/built-ins/Function/prototype/toString/	extensions
 path	test/built-ins/Symbol/for/	extensions
 path	test/built-ins/Symbol/keyFor/	extensions
@@ -145,19 +144,3 @@ path	test/built-ins/Math/asinh/	extensions
 path	test/built-ins/Math/atanh/	extensions
 path	test/built-ins/Math/sumPrecise/	extensions
 path	test/built-ins/Math/f16round/	extensions
-path	test/built-ins/Date/prototype/getDate	calendar
-path	test/built-ins/Date/prototype/getDay	calendar
-path	test/built-ins/Date/prototype/getFullYear	calendar
-path	test/built-ins/Date/prototype/getHours	calendar
-path	test/built-ins/Date/prototype/getMilliseconds	calendar
-path	test/built-ins/Date/prototype/getMinutes	calendar
-path	test/built-ins/Date/prototype/getMonth	calendar
-path	test/built-ins/Date/prototype/getSeconds	calendar
-path	test/built-ins/Date/prototype/getTimezoneOffset	calendar
-path	test/built-ins/Date/prototype/getUTC	calendar
-path	test/built-ins/Date/prototype/set	calendar
-path	test/built-ins/Date/prototype/toDateString	calendar
-path	test/built-ins/Date/prototype/toTimeString	calendar
-path	test/built-ins/Date/prototype/toString	calendar
-path	test/built-ins/Date/prototype/toUTCString	calendar
-path	test/built-ins/Date/prototype/toLocaleTimeString	calendar

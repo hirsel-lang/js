@@ -12,6 +12,8 @@ pkg type ArgsWork: send {
     constructs: bool,
     args: List[u64],
     search_size: Option[u64],
+    // The time value of a setter's date before any argument converted.
+    date_before: Option[i64],
     index: u64,
     // A source list (`NumberElements`) as it stood when its conversion began, the primitives
     // converted so far, and the next element to convert.
@@ -39,7 +41,9 @@ fn arg_hint(
     args: List[u64],
     index: u64,
 ) -> Result[ArgHint, u64] {
-    if bid == B_DATE_CTOR && list.len(args) > 1 && index < 7 {
+    if (bid == B_DATE_CTOR && list.len(args) > 1 && index < 7)
+        || (bid == B_DATE_UTC && index < 7)
+        || (is_date_setter(bid) && index < date_setter_width(bid)) {
         return Ok(NumberArg)
     }
     if (bid >= B_MATH_ABS && bid <= B_MATH_FROUND)
@@ -319,6 +323,11 @@ fn start_args_work(
     } else {
         None
     }
+    let date_before = if is_date_setter(bid) {
+        date_ms(vm, receiver)
+    } else {
+        None
+    }
     ArgsWork(
         callee: callee,
         this_arg: this_arg,
@@ -327,6 +336,7 @@ fn start_args_work(
         constructs: constructs,
         args: take args,
         search_size,
+        date_before,
         index: 0,
         source: list.new(),
         record: None,
@@ -504,6 +514,9 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
                 return Ok(SearchArray(box.new(
                     start_bulk_array(mut vm, bid, receiver, work.args, size)?,
                 )))
+            }
+            if let Some(before) = work.date_before {
+                return Ok(Complete(set_date(mut vm, bid, receiver, before, work.args)?))
             }
             work.called = true
             let args = replace(mut work.args, list.new())

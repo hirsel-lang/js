@@ -169,6 +169,15 @@ pub fn codemode_start(
     seed: u64,
     now_ms: u64,
 ) -> Result[CellVm, CellFailure] {
+    start_with_clock(take program, seed, Some(now_ms))
+}
+
+/// Without a clock, asking for the current time is a TypeError that names the request.
+fn start_with_clock(
+    take program: CellProgram,
+    seed: u64,
+    now_ms: Option[u64],
+) -> Result[CellVm, CellFailure] {
     let CellProgram(
         program: take compiled,
         limits: limits,
@@ -238,17 +247,20 @@ fn failed_outcome(take failure: CellFailure) -> CellOutcome {
     )
 }
 
-/// Closed compute export. Evaluates a pure snippet with seed and logical time zero.
+/// Closed compute export. Evaluates a pure snippet with seed zero and no clock.
 pub fn evaluate(source: String, limits: CellLimits) -> CellOutcome {
-    evaluate_compiled(codemode_compile(source, list.new(), limits))
+    evaluate_compiled(codemode_compile(source, list.new(), limits), None)
 }
 
-pkg fn evaluate_compiled(take compiled: Result[CellProgram, CellFailure]) -> CellOutcome {
+pkg fn evaluate_compiled(
+    take compiled: Result[CellProgram, CellFailure],
+    now_ms: Option[u64],
+) -> CellOutcome {
     let program = match take compiled {
         Ok(take p) => take p,
         Error(take error) => return failed_outcome(take error),
     }
-    let started = codemode_start(take program, 0, 0)
+    let started = start_with_clock(take program, 0, now_ms)
     let mut cell = match take started {
         Ok(take v) => take v,
         Error(take error) => return failed_outcome(take error),

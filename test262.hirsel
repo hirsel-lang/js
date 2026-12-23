@@ -27,5 +27,8 @@ pub fn prepare(source: String) -> Option[Harness] {
 }
 
 pub fn evaluate(harness: Harness, source: String, limits: js.CellLimits) -> js.CellOutcome {
-    js.evaluate_compiled(js.compile_cell(source, list.new(), limits, Some(clone(harness.prefix))))
+    js.evaluate_compiled(
+        js.compile_cell(source, list.new(), limits, Some(clone(harness.prefix))),
+        Some(1700000000000),
+    )
 }

@@ -4,7 +4,7 @@ This document defines the target for hirsel.ai/js@1. A failure inside the
 target is a defect even if the current interpreter rejects the program.
 The profile runs one strict, implicitly async cell in a fresh VM. A cell can
 return explicitly, use top-level await or produce its final expression.
-Trailing declarations preserve that value. The host supplies a seed, logical
+Trailing declarations preserve that value. The host supplies a seed, the
 time, bounded console output and a frozen object of named tools. There is no
 ambient I/O, timer queue, module resolver, browser or Node environment.
 
@@ -69,8 +69,14 @@ the reflection it would need to be observed fully is outside the surface.
 - Math constants and abs, floor, ceil, round, trunc, sqrt, cbrt, pow, min,
   max, sign, exp, expm1, log, log2, log10, log1p, sin, cos, tan, asin,
   acos, atan, atan2, sinh, cosh, tanh, hypot, clz32, imul, fround and
-  seeded random. Date supports now, parse, getTime, valueOf, toISOString,
-  toJSON, toLocaleString and toLocaleDateString using logical time.
+  seeded random. Date has all of ECMA-262's constructor forms,
+  statics, component getters and setters, and text forms. UTC is its only time
+  zone, so getHours equals getUTCHours and getTimezoneOffset is 0. The current
+  time comes from the clock the host grants; without one, Date.now(), new Date()
+  and Date() throw a TypeError that names them. Date.parse reads the standard's
+  format, with UTC when no offset is given, and the output of toString,
+  toUTCString and toDateString; other text is NaN. The three locale forms write
+  en-US and refuse other locales and any options.
 - JSON parse and stringify, including revivers and toJSON. RegExp source,
   lastIndex, exec, test, flags g i m s y u, groups, lookarounds and
   backreferences, subject to the regex budgets in README.md. A Unicode
@@ -124,7 +130,6 @@ limit never selects an exclusion.
 | --- | --- |
 | internationalization | No ECMA-402 constructors, locale database or Intl test host. |
 | temporal | The cell exposes Date only, without Temporal. |
-| calendar | Calendar components, their setters and civil-time formatting exceed the Date surface above. |
 | legacy | Annex B web compatibility and sloppy-only scripts require a different execution mode. |
 | nonstandard | Engine staging experiments and tests of the Test262 harness itself are outside ECMA-262 cells. |
 | modules | No module linking, import, export, resolution or imported fixtures. |
@@ -150,6 +155,6 @@ where Psychoscript lists exclusions. Hirsel rejects import and provides no
 require aliases. It has no WeakMap, WeakSet, iterator helpers, Headers,
 Buffer, crypto helpers or Effect adapter. Its tool delivery protocol has no
 host constructor or argument translation options. Randomness is seeded,
-the clock is logical, and VM admission uses the explicit CellLimits and poll
+the time comes only from a granted clock, and VM admission uses the explicit CellLimits and poll
 budgets described in README.md. Psychoscript's counts at Test262 250f204f
 and its known-gap list do not define this package's pass criteria.

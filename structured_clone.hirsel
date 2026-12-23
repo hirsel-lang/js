@@ -193,7 +193,12 @@ fn clone_open(mut vm: Vm, mut work: CloneWork, source: u64) -> Result[CallbackNe
         && vm.h.objs[id].sub_kind != heap.SUB_URL
         && vm.h.objs[id].sub_kind != heap.SUB_URL_PARAMS {
         shape = heap.snapshot_shape(mut vm.h, int.narrow(id))
-        heap.alloc_obj(mut vm.h, vm.h.proto_object)
+        let proto = if vm.h.objs[id].sub_kind == heap.SUB_DATE {
+            vm.h.proto_date
+        } else {
+            vm.h.proto_object
+        }
+        heap.alloc_obj(mut vm.h, proto)
     } else if kind == val.KIND_MAP {
         heap.alloc_map(mut vm.h)
     } else if kind == val.KIND_SET {

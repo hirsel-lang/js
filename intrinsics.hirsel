@@ -567,27 +567,9 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     )?
     install_class(mut vm, "RegExp", vm.h.proto_regex, take p, heap.object_members())?
 
-    let object = heap.alloc_obj(mut vm.h, proto_object)?
-    vm.h.proto_date = object
-    let mut p = heap.object_members()
-    method_members(
-        mut vm,
-        mut p,
-        [
-            ("getTime", B_DATE_GET_TIME),
-            ("valueOf", B_DATE_GET_TIME),
-            ("toISOString", B_DATE_TO_ISO),
-            ("toJSON", B_DATE_JSON),
-            ("toString", B_OBJ_PROTO_TO_STR),
-            ("toLocaleString", B_DATE_TO_LOCALE),
-            ("toLocaleDateString", B_DATE_TO_LOCALE),
-        ],
-    )?
-    let primitive = mk_native(mut vm, B_DATE_PRIMITIVE, "[Symbol.toPrimitive]")?
-    member(mut vm, mut p, to_primitive, primitive, false, true)?
-    let mut s = heap.object_members()
-    method_members(mut vm, mut s, [("now", B_DATE_NOW), ("parse", B_DATE_PARSE)])?
-    install_class(mut vm, "Date", vm.h.proto_date, take p, take s)?
+    if names_date(vm.prog) {
+        install_date(mut vm)?
+    }
 
     let object = heap.alloc_obj(mut vm.h, proto_object)?
     vm.h.proto_url_params = object
@@ -699,12 +681,96 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     Ok(())
 }
 
+/// Whether the program mentions `Date`. Only its global name leads to a date, so a program
+/// without one starts without the class.
+fn names_date(program: bc.CompiledProgram) -> bool {
+    for proto in program.protos {
+        for constant in proto.consts {
+            if let CStr(raw) = constant {
+                if raw == b"Date" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn install_date(mut vm: Vm) -> Result[(), String] {
+    def_global_native(mut vm, string.from("Date"), B_DATE_CTOR)?
+    let proto_object = vm.h.proto_object
+    let object = heap.alloc_obj(mut vm.h, proto_object)?
+    vm.h.proto_date = object
+    let mut p = heap.object_members()
+    method_members(
+        mut vm,
+        mut p,
+        [
+            ("getTime", B_DATE_GET_TIME),
+            ("valueOf", B_DATE_GET_TIME),
+            ("toISOString", B_DATE_TO_ISO),
+            ("toJSON", B_DATE_JSON),
+            ("toString", B_DATE_TEXT),
+            ("toDateString", B_DATE_DAY_TEXT),
+            ("toTimeString", B_DATE_TIME_TEXT),
+            ("toUTCString", B_DATE_UTC_TEXT),
+            ("toLocaleString", B_DATE_LOCALE),
+            ("toLocaleDateString", B_DATE_LOCALE_DAY),
+            ("toLocaleTimeString", B_DATE_LOCALE_TIME),
+            ("getTimezoneOffset", B_DATE_ZONE),
+            ("setTime", B_DATE_SET_TIME),
+            ("getFullYear", B_DATE_YEAR),
+            ("getUTCFullYear", B_DATE_YEAR),
+            ("setFullYear", B_DATE_SET_YEAR),
+            ("setUTCFullYear", B_DATE_SET_YEAR),
+            ("getMonth", B_DATE_MONTH),
+            ("getUTCMonth", B_DATE_MONTH),
+            ("setMonth", B_DATE_SET_MONTH),
+            ("setUTCMonth", B_DATE_SET_MONTH),
+            ("getDate", B_DATE_DAY),
+            ("getUTCDate", B_DATE_DAY),
+            ("setDate", B_DATE_SET_DAY),
+            ("setUTCDate", B_DATE_SET_DAY),
+            ("getDay", B_DATE_WEEKDAY),
+            ("getUTCDay", B_DATE_WEEKDAY),
+            ("getHours", B_DATE_HOURS),
+            ("getUTCHours", B_DATE_HOURS),
+            ("setHours", B_DATE_SET_HOURS),
+            ("setUTCHours", B_DATE_SET_HOURS),
+            ("getMinutes", B_DATE_MINUTES),
+            ("getUTCMinutes", B_DATE_MINUTES),
+            ("setMinutes", B_DATE_SET_MINUTES),
+            ("setUTCMinutes", B_DATE_SET_MINUTES),
+            ("getSeconds", B_DATE_SECONDS),
+            ("getUTCSeconds", B_DATE_SECONDS),
+            ("setSeconds", B_DATE_SET_SECONDS),
+            ("setUTCSeconds", B_DATE_SET_SECONDS),
+            ("getMilliseconds", B_DATE_MS),
+            ("getUTCMilliseconds", B_DATE_MS),
+            ("setMilliseconds", B_DATE_SET_MS),
+            ("setUTCMilliseconds", B_DATE_SET_MS),
+        ],
+    )?
+    let primitive = mk_native(mut vm, B_DATE_PRIMITIVE, "[Symbol.toPrimitive]")?
+    member(mut vm, mut p, heap.key_from_sym(heap.SYM_TO_PRIMITIVE), primitive, false, true)?
+    let mut s = heap.object_members()
+    method_members(
+        mut vm,
+        mut s,
+        [("now", B_DATE_NOW), ("parse", B_DATE_PARSE), ("UTC", B_DATE_UTC)],
+    )?
+    install_class(mut vm, "Date", vm.h.proto_date, take p, take s)
+}
+
 fn native_arity(native: heap.JsNative) -> u64 {
     let NBuiltin(bid) = native.id else {
         return 1
     }
-    if bid == B_DATE_CTOR {
+    if bid == B_DATE_CTOR || bid == B_DATE_UTC {
         return 7
+    }
+    if is_date_setter(bid) {
+        return date_setter_width(bid)
     }
     if bid == B_JSON_STRINGIFY || bid == B_U8_CTOR || bid == B_DEFINE_PROPERTY {
         return 3
@@ -791,7 +857,8 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || (bid >= B_MAP_SIZE && bid <= B_U8_BYTE_LENGTH)
         || (bid >= B_RE_GLOBAL && bid <= B_RE_FLAGS)
         || bid == B_DATE_GET_TIME
-        || bid == B_DATE_TO_LOCALE
+        || (bid >= B_DATE_YEAR && bid <= B_DATE_ZONE)
+        || (bid >= B_DATE_TEXT && bid <= B_DATE_LOCALE)
         || bid == B_URLP_CTOR
         || bid == B_URLP_TO_STR
         || bid == B_URLP_ENTRIES

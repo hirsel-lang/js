@@ -861,20 +861,31 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     if nullish(target) {
         return Ok(take out)
     }
+    // How many objects of the chain to read: none after them has a name to add, so what those
+    // hold neither adds nor hides anything.
+    let mut depth = 0u64
+    let mut passed = 0u64
+    let mut indexed_holders = 0u64
+    let mut holder = target
+    while holder != val.NULL {
+        let named = list.len(vm.h.shapes[own_shape(vm, holder)].props)
+        let count = index_extent(vm, holder)
+        admit_bulk(mut vm, 1 + (count + named) * (1 + indexed_holders))?
+        passed += 1
+        if count != 0 || names_enumerable(vm.h.shapes[own_shape(vm, holder)]) {
+            depth = passed
+        }
+        if count != 0 {
+            indexed_holders += 1
+        }
+        holder = parent_value(vm, holder)
+    }
     let mut seen: Map[u32, bool] = map.new()
     // The holders passed so far whose indices are not in `seen`.
     let mut indexed: List[u64] = list.new()
-    let mut holder = target
-    while holder != val.NULL {
-        let own = own_props(vm, holder)
-        let shape = if own == heap.NO_HANDLE {
-            0u32
-        } else {
-            vm.h.objs[int.widen(own)].shape
-        }
-        let named = list.len(vm.h.shapes[int.widen(shape)].props)
+    holder = target
+    for left in 0u64 .. depth {
         let count = index_extent(vm, holder)
-        admit_bulk(mut vm, 1 + (count + named) * (1 + list.len(indexed)))?
         for i in 0u64 .. count {
             if val.is_kind(holder, val.KIND_ARR)
                 && vm.h.arrs[int.widen(val.unbox_handle(holder))].elems[i] == val.HOLE {
@@ -886,18 +897,18 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
                 list.push(mut out, text)
             }
         }
-        if named != 0 {
-            let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(shape)].props)
-            for pr in props {
-                if heap.key_is_sym(pr.key)
-                    || map.contains(seen, pr.key)
-                    || owned_by_any(vm, indexed, pr.key) {
-                    continue
-                }
+        let props = view vm.h.shapes[own_shape(vm, holder)].props
+        for pr in props {
+            if heap.key_is_sym(pr.key)
+                || map.contains(seen, pr.key)
+                || owned_by_any(vm, indexed, pr.key) {
+                continue
+            }
+            if left + 1 < depth {
                 map.insert(mut seen, pr.key, true)
-                if pr.enumerable {
-                    list.push(mut out, val.box_str(pr.key))
-                }
+            }
+            if pr.enumerable {
+                list.push(mut out, val.box_str(pr.key))
             }
         }
         if count != 0 {
@@ -906,6 +917,25 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
         holder = parent_value(vm, holder)
     }
     Ok(take out)
+}
+
+/// The shape of `target`'s own properties, the empty shape when it stores none.
+fn own_shape(vm: Vm, target: u64) -> u64 {
+    let own = own_props(vm, target)
+    if own == heap.NO_HANDLE {
+        0
+    } else {
+        int.widen(vm.h.objs[int.widen(own)].shape)
+    }
+}
+
+fn names_enumerable(shape: heap.Shape) -> bool {
+    for pr in shape.props {
+        if pr.enumerable && !heap.key_is_sym(pr.key) {
+            return true
+        }
+    }
+    false
 }
 
 fn owned_by_any(vm: Vm, holders: List[u64], key: u32) -> bool {
@@ -1004,9 +1034,11 @@ fn forward_call(mut vm: Vm, args: List[u64]) -> Result[(u64, List[u64]), u64] {
 }
 
 fn has_own_key(vm: Vm, receiver: u64, key: u32) -> bool {
-    if option.is_some(own_prop(vm, receiver, key)) {
-        return true
-    }
+    option.is_some(own_prop(vm, receiver, key)) || has_unstored_key(vm, receiver, key)
+}
+
+/// Whether `receiver` has `key` without storing it as a property.
+fn has_unstored_key(vm: Vm, receiver: u64, key: u32) -> bool {
     if val.is_str(receiver) {
         if key == vm.key_length {
             return true

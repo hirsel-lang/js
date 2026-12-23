@@ -102,7 +102,7 @@ fn own_enumerable(vm: Vm, target: u64, key: u32) -> Option[bool] {
     if let Some(prop) = own_prop(vm, target, key) {
         return Some(prop.enumerable)
     }
-    if has_own_key(vm, target, key) {
+    if has_unstored_key(vm, target, key) {
         Some(option.is_some(key_index(vm, key)))
     } else {
         None

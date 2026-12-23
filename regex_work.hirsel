@@ -70,13 +70,14 @@ fn text_left(vm: Vm) -> u64 {
 
 /// The steps to compile one byte of a pattern, and the memory a long pattern needs for each byte
 /// while it is compiled.
-pkg const PATTERN_STEPS: u64 = 16
+const PATTERN_STEPS: u64 = 16
 
 const PATTERN_MEMORY: u64 = 256
 
 const SHORT_PATTERN: u64 = 1024
 
 pkg fn compile_pattern(mut vm: Vm, pattern: String, flags: String) -> Result[re_js.Compiled, u64] {
+    admit_bulk(mut vm, string.byte_len(pattern) * PATTERN_STEPS)?
     let reserved = int.saturating_sub(string.byte_len(pattern), SHORT_PATTERN) * PATTERN_MEMORY
     if let Error(_) = heap.charge(mut vm.h, reserved) {
         return Error(val.UNDEFINED)
@@ -84,7 +85,10 @@ pkg fn compile_pattern(mut vm: Vm, pattern: String, flags: String) -> Result[re_
     let compiled = re_js.compile(pattern, flags)
     vm.h.heap_bytes -= reserved
     match take compiled {
-        Ok(take done) => Ok(take done),
+        Ok(take done) => {
+            vm.h.owed += re_js.compile_steps(done)
+            Ok(take done)
+        },
         Error(take e) => Err_syntax(mut vm, take e),
     }
 }
@@ -757,10 +761,7 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
             }
         },
         RegexCompile => {
-            let sid = val.unbox_str(work.regex)
-            let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
-            admit_bulk(mut vm, size * PATTERN_STEPS)?
-            let text = str_js.to_utf8_string(vm.h.strs, sid)
+            let text = str_js.to_utf8_string(vm.h.strs, val.unbox_str(work.regex))
             let flags = if work.bid == B_STR_MATCH_ALL {
                 string.from("g")
             } else {

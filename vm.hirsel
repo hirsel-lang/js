@@ -66,6 +66,8 @@ pkg opaque type Vm: send {
     // What the unit that gave up its turn asked for, and the answers kept for it.
     wanted: Option[Ask],
     answers: List[Answer],
+    // Counts what units have asked for, to tell which answers the last attempt of one has read.
+    asked: u64,
     callback_work: List[CallbackWork],
     result_writer: Option[WireWriter],
     stop: Option[js.CellError],
@@ -276,6 +278,7 @@ pkg fn start(
         unit_spends: 0,
         wanted: None,
         answers: list.new(),
+        asked: 1,
         callback_work: list.new(),
         result_writer: None,
         stop: None,
@@ -390,6 +393,9 @@ fn debit(mut vm: Vm, amount: u64) -> bool {
 /// indivisible native work is chunked to at most this many units, so no slice exceeds
 /// `quantum + SLICE_OVERRUN`.
 pkg const SLICE_OVERRUN: u64 = 64
+
+/// Work on a BigInt of up to this many steps runs in one go, which takes less than stopping.
+pkg const SHORT_WORK: u64 = 1024
 
 /// Fixed work of one native call beyond its instruction: builtin dispatch, argument checks and
 /// receiver handling, measured with its method lookup (README).
@@ -2124,7 +2130,14 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
             Ok(val.box_str(sid))
         },
         CBigInt(take s) => {
-            parse_big(mut vm, s)
+            if string.byte_len(s) > str_js.SHORT_TEXT {
+                let text = program_text(mut vm, p_idx, cid * 2)?
+                return parse_big(mut vm, text)
+            }
+            match bigint_js.parse(s) {
+                Ok(take value) => alloc_big(mut vm, take value),
+                Error(_) => fail("a literal is an integer"),
+            }
         },
         CRegex(_, _) | CPattern(_) => fail("a pattern is not a plain constant"),
     }
@@ -4454,8 +4467,8 @@ fn big_binary(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result
         return Err_type(mut vm, "BigInts have no unsigned right shift")
     }
     let cost = {
-        let a = view vm.h.bigints[int.widen(val.unbox_handle(vb))].value
-        let b = view vm.h.bigints[int.widen(val.unbox_handle(vc))].value
+        let a = big_of(vm, vb)
+        let b = big_of(vm, vc)
         match op {
             15u32 => bigint_js.product_steps(a, b),
             16u32 | 17u32 => bigint_js.quotient_steps(a, b),
@@ -4463,24 +4476,37 @@ fn big_binary(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result
             _ => bigint_js.linear_steps(list.len(a.limbs) + list.len(b.limbs)),
         }
     }
+    let long = match op {
+        15u32 | 18u32 => cost > SHORT_WORK,
+        16u32
+            | 17u32 => cost > SHORT_WORK
+            && list.len(big_of(vm, vb).limbs) >= list.len(big_of(vm, vc).limbs),
+        _ => false,
+    }
+    if long {
+        // The two are copied in one go.
+        admit_limbs(mut vm, vb)?
+        admit_limbs(mut vm, vc)?
+        let ask = Ask(kind: AskArith, x: vb, y: vc, a: int.widen(op), b: 0)
+        let value = await_answer(mut vm, ask)?
+        if value == val.UNDEFINED {
+            return Err_range(mut vm, bigint_js.bad_number_text(TooBig(false)))
+        }
+        vm.regs[destination] = value
+        return Ok(None)
+    }
     if cost != 0 {
         admit_bulk(mut vm, cost)?
     }
     let made: Result[bigint_js.BigInt, String] = {
-        let a = view vm.h.bigints[int.widen(val.unbox_handle(vb))].value
-        let b = view vm.h.bigints[int.widen(val.unbox_handle(vc))].value
+        let a = big_of(vm, vb)
+        let b = big_of(vm, vc)
         match op {
             13u32 => bigint_js.add(a, b),
             14u32 => bigint_js.sub(a, b),
             15u32 => bigint_js.mul(a, b),
-            16u32 => match bigint_js.div_rem(a, b) {
-                Ok((take q, _)) => Ok(take q),
-                Error(take e) => Error(take e),
-            },
-            17u32 => match bigint_js.div_rem(a, b) {
-                Ok((_, take r)) => Ok(take r),
-                Error(take e) => Error(take e),
-            },
+            16u32 => bigint_js.divide(a, b, false),
+            17u32 => bigint_js.divide(a, b, true),
             18u32 => bigint_js.pow(a, b),
             20u32 => bigint_js.bit_and(a, b),
             21u32 => bigint_js.bit_or(a, b),
@@ -4507,13 +4533,40 @@ pkg fn alloc_big(mut vm: Vm, take value: bigint_js.BigInt) -> Result[u64, u64] {
     }
 }
 
+fn big_of(vm: Vm, value: u64) -> View[bigint_js.BigInt] in vm {
+    vm.h.bigints[int.widen(val.unbox_handle(value))].value
+}
+
+/// StringToBigInt of a string, which gives a new BigInt.
+fn read_big(mut vm: Vm, text: u64) -> Result[Result[u64, bigint_js.BadNumber], u64] {
+    let sid = val.unbox_str(text)
+    let cost = bigint_js.parse_steps(str_js.byte_len(vm.h.strs, sid))
+    if cost > SHORT_WORK {
+        let ask = Ask(kind: AskInteger, x: text, y: val.UNDEFINED, a: 0, b: 0)
+        let value = await_answer(mut vm, ask)?
+        return Ok(
+            if value == val.UNDEFINED {
+                Error(NotInteger)
+            } else if val.is_bool(value) {
+                Error(TooBig(value == val.TRUE))
+            } else {
+                Ok(value)
+            },
+        )
+    }
+    admit_bulk(mut vm, cost)?
+    match bigint_js.parse(str_js.to_utf8_string(vm.h.strs, sid)) {
+        Ok(take value) => Ok(Ok(alloc_big(mut vm, take value)?)),
+        Error(bad) => Ok(Error(bad)),
+    }
+}
+
 /// StringToBigInt as an operation: SyntaxError for other text, RangeError past the size limit.
-pkg fn parse_big(mut vm: Vm, text: String) -> Result[u64, u64] {
-    admit_bulk(mut vm, bigint_js.parse_steps(string.byte_len(text)))?
-    match bigint_js.parse(text) {
-        Ok(take value) => alloc_big(mut vm, take value),
+pkg fn parse_big(mut vm: Vm, text: u64) -> Result[u64, u64] {
+    match read_big(mut vm, text)? {
+        Ok(value) => Ok(value),
         Error(NotInteger) => Err_syntax(mut vm, bigint_js.bad_number_text(NotInteger)),
-        Error(take bad) => Err_range(mut vm, bigint_js.bad_number_text(bad)),
+        Error(bad) => Err_range(mut vm, bigint_js.bad_number_text(bad)),
     }
 }
 

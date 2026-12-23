@@ -24,7 +24,7 @@ jobs:
       paths: |-
         .
       tests: |-
-        .
+        . --grant Clock
       required: |-
         hirsel.ai/js@1/laws/law_arithmetic_math_bigint
         hirsel.ai/js@1/laws/law_classes_typescript_accessors
@@ -39,6 +39,7 @@ jobs:
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_2
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_3
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_4
+        hirsel.ai/js@1/laws/law_long_bigint_text_leaves_turns
         hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
@@ -51,9 +52,9 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      floors: '{".":25}'
+      floors: '{". --grant Clock":26}'
       corpus: |-
-        .
+        . --grant Clock
       corpus-required: |-
         hirsel.ai/js@1/laws/law_arithmetic_math_bigint
         hirsel.ai/js@1/laws/law_classes_typescript_accessors
@@ -68,6 +69,7 @@ jobs:
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_2
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_3
         hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_4
+        hirsel.ai/js@1/laws/law_long_bigint_text_leaves_turns
         hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
@@ -80,7 +82,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      corpus-floors: '{".":25}'
+      corpus-floors: '{". --grant Clock":26}'
       package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04

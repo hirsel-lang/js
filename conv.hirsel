@@ -300,7 +300,10 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         let k = val.obj_kind(v)
         let id: u64 = int.widen(val.unbox_handle(v))
         if k == val.KIND_BIGINT {
-            return big_text(mut vm, v, 10)
+            if let Some(text) = long_digits(mut vm, v, 10)? {
+                return to_string_native(mut vm, text)
+            }
+            return Ok(bigint_js.to_string(vm.h.bigints[id].value, 10))
         }
         if k == val.KIND_SYMBOL {
             admit_symbol(mut vm, val.unbox_handle(v))?
@@ -467,18 +470,34 @@ fn admit_limbs(mut vm: Vm, big: u64) -> Result[(), u64] {
     admit_bulk(mut vm, bigint_js.linear_steps(count))
 }
 
-fn big_text(mut vm: Vm, big: u64, radix: u32) -> Result[String, u64] {
-    let id: u64 = int.widen(val.unbox_handle(big))
-    let cost = bigint_js.text_steps(vm.h.bigints[id].value, radix)
-    if cost != 0 {
-        admit_bulk(mut vm, cost)?
+/// The text of a BigInt that is long to write, or None after admitting the work on a short one.
+fn long_digits(mut vm: Vm, big: u64, radix: u32) -> Result[Option[u64], u64] {
+    let cost = bigint_js.text_steps(big_of(vm, big), radix)
+    if cost <= SHORT_WORK {
+        if cost != 0 {
+            admit_bulk(mut vm, cost)?
+        }
+        return Ok(None)
     }
-    Ok(bigint_js.to_string(vm.h.bigints[id].value, radix))
+    admit_limbs(mut vm, big)?
+    let ask = Ask(kind: AskDigits, x: big, y: val.UNDEFINED, a: int.widen(radix), b: 0)
+    Ok(Some(await_answer(mut vm, ask)?))
+}
+
+fn big_digits(mut vm: Vm, big: u64, radix: u32) -> Result[u64, u64] {
+    if let Some(text) = long_digits(mut vm, big, radix)? {
+        return Ok(text)
+    }
+    let text = bigint_js.to_string(big_of(vm, big), radix)
+    alloc_str_val(mut vm, take text)
 }
 
 pkg fn to_str_val(mut vm: Vm, v: u64) -> Result[u64, u64] {
     if val.is_str(v) {
         return Ok(v)
+    }
+    if val.is_kind(v, val.KIND_BIGINT) {
+        return big_digits(mut vm, v, 10)
     }
     let s = to_string_native(mut vm, v)?
     text_value(mut vm, take s)
@@ -522,7 +541,7 @@ pkg fn str_to_number(s: String) -> f64 {
             let sub = result.unwrap(string.from_utf8(clone(list.slice(raw, pos0 + 2u64, n))))
             return match std.int.parse_uint(sub, rad) {
                 Ok(v) => float.from_int(v),
-                Error(_) => match bigint_js.parse(trimmed) {
+                Error(_) => match bigint_js.parse_short(trimmed) {
                     Ok(v) => bigint_js.to_f64(v),
                     Error(TooBig(_)) => std.float.INFINITY,
                     Error(NotInteger) => std.float.NAN,
@@ -702,10 +721,8 @@ fn compare_big(mut vm: Vm, big: u64, other: u64) -> Result[Option[i32], u64] {
         )))
     }
     if val.is_str(other) {
-        let text = to_string_native(mut vm, other)?
-        admit_bulk(mut vm, bigint_js.parse_steps(string.byte_len(text)))?
-        return match bigint_js.parse(text) {
-            Ok(value) => Ok(Some(bigint_js.cmp(vm.h.bigints[i].value, value))),
+        return match read_big(mut vm, other)? {
+            Ok(value) => Ok(Some(bigint_js.cmp(vm.h.bigints[i].value, big_of(vm, value)))),
             Error(TooBig(low)) => Ok(Some(
                 if low {
                     1

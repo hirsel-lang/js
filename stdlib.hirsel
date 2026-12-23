@@ -2124,8 +2124,8 @@ fn invoke_builtin(
                 }
                 bigint_js.from_finite(f)
             } else {
-                let s = to_string_native(mut vm, a)?
-                return parse_big(mut vm, s)
+                let text = to_str_val(mut vm, a)?
+                return parse_big(mut vm, text)
             }
             alloc_big(mut vm, take bi)
         }
@@ -2144,8 +2144,7 @@ fn invoke_builtin(
             if rad < 2u32 || rad > 36u32 {
                 return Err_range(mut vm, string.from("radix must be between 2 and 36"))
             }
-            let s = big_text(mut vm, value, rad)?
-            alloc_str_val(mut vm, take s)
+            big_digits(mut vm, value, rad)
         }
     }
     if bid == B_SYM_CTOR {
@@ -2606,7 +2605,6 @@ fn invoke_builtin(
             } else {
                 string.new()
             }
-            admit_bulk(mut vm, string.byte_len(p) * PATTERN_STEPS)?
             let comp = compile_pattern(mut vm, p, fl)?
             let rid = match heap.alloc_regex(mut vm.h, take comp) {
                 Ok(x) => x,

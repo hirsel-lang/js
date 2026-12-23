@@ -1,5 +1,5 @@
-// Work on long text that an operation needs before it can go on: comparing, joining, cutting,
-// searching and recoding it. The operation asks for the result and gives up its turn; the driver
+// Work on long text and BigInts that an operation needs before it can go on: comparing, joining,
+// cutting, searching and recoding text, and multiplying, dividing, writing and reading BigInts. The operation asks for the result and gives up its turn; the driver
 // works it out in steps of TEXT_STEP bytes and runs the operation again, which then finds the
 // answer. An operation must ask before it changes any state.
 pkg type AskKind: key + send =
@@ -20,6 +20,9 @@ pkg type AskKind: key + send =
     | AskPaid
     | AskText
     | AskHash
+    | AskArith
+    | AskDigits
+    | AskInteger
 
 pkg type Ask: send {
     kind: AskKind,
@@ -32,10 +35,11 @@ pkg type Ask: send {
 pkg type Answer: send {
     ask: Ask,
     value: u64,
-    used: bool
+    // `asked` when it was last read, or 0.
+    read: u64
 }
 
-/// No operation needs more answers than this at once.
+/// Above this number only the answers that the asking operation has read are kept.
 const ANSWERS: u64 = 8
 
 /// How far a place in text is looked up in one go, in UTF-16 units.
@@ -54,8 +58,19 @@ pkg type PrepareWork: send {
     digits: u64,
     bits: u32,
     pads: u64,
-    text: StringFinishWork
+    text: StringFinishWork,
+    asked: u64,
+    big: Option[Box[BigWork]],
+    // The memory charged for `big`.
+    big_bytes: u64
 }
+
+type BigWork: send =
+    BigProduct(bigint_js.Product)
+    | BigDivision(bigint_js.Division)
+    | BigPower(bigint_js.Power)
+    | BigDigits(bigint_js.Digits)
+    | BigReading(bigint_js.Reading)
 
 fn same_ask(p: Ask, q: Ask) -> bool {
     p.kind == q.kind && p.x == q.x && p.y == q.y && p.a == q.a && p.b == q.b
@@ -71,12 +86,20 @@ fn text_bytes(vm: Vm, value: u64) -> u64 {
 
 /// The answer to `ask`, or an error that makes the driver work it out and repeat the unit.
 fn await_answer(mut vm: Vm, ask: Ask) -> Result[u64, u64] {
+    if list.len(vm.answers) > ANSWERS {
+        admit_bulk(mut vm, list.len(vm.answers) / ANSWERS)?
+    }
     for i in 0 .. list.len(vm.answers) {
         if same_ask(vm.answers[i].ask, ask) {
             let value = vm.answers[i].value
-            vm.answers[i].used = true
-            if ask.kind == AskEncode || ask.kind == AskDecode || ask.kind == AskCut {
-                // Its input can change later, or its result is an object of its own.
+            vm.answers[i].read = vm.asked
+            if ask.kind == AskEncode
+                || ask.kind == AskDecode
+                || ask.kind == AskCut
+                || ask.kind == AskArith
+                || ask.kind == AskInteger {
+                // Its input can change later, its result is an object of its own, or nothing asks
+                // for it again.
                 let _ = list.remove(mut vm.answers, i)
             }
             return Ok(value)
@@ -87,13 +110,19 @@ fn await_answer(mut vm: Vm, ask: Ask) -> Result[u64, u64] {
     Error(val.UNDEFINED)
 }
 
-fn add_answer(mut vm: Vm, ask: Ask, value: u64) {
-    if list.len(vm.answers) == ANSWERS {
-        let _ = list.remove(mut vm.answers, 0)
+/// Keeps an answer for the unit whose attempt had the number `asked`.
+fn add_answer(mut vm: Vm, ask: Ask, value: u64, asked: u64) {
+    let mut i = 0u64
+    while list.len(vm.answers) >= ANSWERS && i < list.len(vm.answers) {
+        if vm.answers[i].read == asked {
+            i += 1
+        } else {
+            let _ = list.remove(mut vm.answers, i)
+        }
     }
     shade_ask(mut vm, ask)
     heap.gc_shade(mut vm.h, value)
-    list.push(mut vm.answers, Answer(ask: ask, value: value, used: false))
+    list.push(mut vm.answers, Answer(ask: ask, value: value, read: 0))
 }
 
 fn shade_ask(mut vm: Vm, ask: Ask) {
@@ -120,7 +149,7 @@ fn drop_used_answers(mut vm: Vm) {
     list.retain(
         mut vm.answers,
         scoped fn(answer: Answer) -> bool {
-            !answer.used
+            answer.read == 0
         },
     )
 }
@@ -132,6 +161,7 @@ fn launch_wanted(mut vm: Vm) -> Result[(), u64] {
     }
     shade_ask(mut vm, ask)
     let mut work = prepare_start(vm, ask)
+    vm.asked += 1
     if ask.kind == AskPaid {
         // What the unit has paid already goes with the rest, out of reach of the units in between.
         work.at = replace(mut vm.unit_paid, 0)
@@ -166,6 +196,9 @@ fn prepare_start(vm: Vm, ask: Ask) -> PrepareWork {
         bits: 0,
         pads: 0,
         text: string_finish_start(list.new()),
+        asked: vm.asked,
+        big: None,
+        big_bytes: 0,
     )
 }
 
@@ -181,10 +214,13 @@ fn prepare_step(mut vm: Vm, mut work: PrepareWork) -> Result[CallbackNext, u64] 
         vm.unit_paid = work.ask.b
         return Ok(Answered)
     }
+    if work.part == 0 && is_big_work(work.ask.kind) {
+        return big_step(mut vm, mut work)
+    }
     loop {
         if let Some(value) = prepare_run(mut vm, mut work)? {
             if work.ask.kind != AskHash {
-                add_answer(mut vm, work.ask, value)
+                add_answer(mut vm, work.ask, value, work.asked)
             }
             return Ok(Answered)
         }
@@ -219,7 +255,7 @@ fn prepare_now(mut vm: Vm, ask: Ask) -> Result[u64, u64] {
 }
 
 fn prepare_reservation(work: PrepareWork) -> u64 {
-    list.len(work.text.raw)
+    list.len(work.text.raw) + work.big_bytes
 }
 
 fn prepare_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
@@ -327,6 +363,8 @@ fn prepare_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
             str_js.set_hash(mut vm.h.strs, val.unbox_str(ask.x), hash)
             Ok(Some(val.TRUE))
         },
+        AskDigits => finish_run(mut vm, mut work),
+        AskArith | AskInteger => fail("a BigInt is worked out by `big_step`"),
         AskPaid => fail("a payment is taken, not worked out"),
         AskText => fail("a converted text is remembered, not worked out"),
     }
@@ -340,6 +378,7 @@ fn named_bytes(vm: Vm, ask: Ask) -> View[Bytes] in vm {
     }
     match view proto.consts[ask.b / 2] {
         CStr(raw) => raw,
+        CBigInt(text) => string.as_bytes(text),
         _ => fail("the constant is not a string"),
     }
 }
@@ -695,7 +734,12 @@ fn text_value(mut vm: Vm, take text: String) -> Result[u64, u64] {
         }
     }
     let made = alloc_str_val(mut vm, take text)?
-    add_answer(mut vm, Ask(kind: AskText, x: val.UNDEFINED, y: val.UNDEFINED, a: 0, b: 0), made)
+    add_answer(
+        mut vm,
+        Ask(kind: AskText, x: val.UNDEFINED, y: val.UNDEFINED, a: 0, b: 0),
+        made,
+        vm.asked,
+    )
     Ok(made)
 }
 
@@ -925,6 +969,148 @@ fn start_concat(mut vm: Vm, recv: u64, args: List[u64]) -> Result[JoinWork, u64]
         Error(take e) => return Err_range(mut vm, take e),
     }
     start_join_work(mut vm, made, [val.box_str(0)], false)
+}
+
+fn is_big_work(kind: AskKind) -> bool {
+    kind == AskArith || kind == AskDigits || kind == AskInteger
+}
+
+/// The most memory the work on BigInts takes, except for the text it writes.
+fn big_room(vm: Vm, ask: Ask) -> u64 {
+    match ask.kind {
+        AskInteger => bigint_js.read_bytes(text_bytes(vm, ask.x)),
+        AskDigits => bigint_js.digits_bytes(big_of(vm, ask.x), int.narrow(ask.a)),
+        _ => {
+            let x = big_of(vm, ask.x)
+            let y = big_of(vm, ask.y)
+            if ask.a == 18 {
+                bigint_js.power_bytes(x, y)
+            } else {
+                (list.len(x.limbs) + list.len(y.limbs) + 2) * 8
+            }
+        },
+    }
+}
+
+fn big_start(vm: Vm, ask: Ask) -> BigWork {
+    match ask.kind {
+        AskInteger => BigReading(bigint_js.begin_reading(text_bytes(vm, ask.x))),
+        AskDigits => BigDigits(bigint_js.begin_digits(big_of(vm, ask.x), int.narrow(ask.a))),
+        _ => {
+            let x = big_of(vm, ask.x)
+            let y = big_of(vm, ask.y)
+            match ask.a {
+                15 => BigProduct(bigint_js.begin_product(x, y)),
+                18 => BigPower(bigint_js.begin_power(x, y)),
+                _ => BigDivision(bigint_js.begin_division(x, y)),
+            }
+        },
+    }
+}
+
+/// The limbs or digits that a step pays for.
+fn big_run_size(vm: Vm, ask: Ask) -> u64 {
+    match ask.kind {
+        AskInteger => bigint_js.READ_RUN,
+        AskDigits => bigint_js.DIVISION_RUN,
+        _ => if ask.a == 15 || ask.a == 18 {
+            bigint_js.PRODUCT_RUN
+        } else if list.len(big_of(vm, ask.y).limbs) == 1 {
+            bigint_js.DIVISION_RUN
+        } else {
+            bigint_js.QUOTIENT_RUN
+        },
+    }
+}
+
+/// Goes on with work on BigInts as far as the slice has room.
+fn big_step(mut vm: Vm, mut work: PrepareWork) -> Result[CallbackNext, u64] {
+    let ask = work.ask
+    if option.is_none(work.big) {
+        let room = big_room(vm, ask)
+        if let Error(_) = heap.charge(mut vm.h, room) {
+            return Error(val.UNDEFINED)
+        }
+        work.big_bytes = room
+        work.big = Some(box.new(big_start(vm, ask)))
+    }
+    let run = big_run_size(vm, ask)
+    let budget = order.max(steps_left(vm), 1) * run
+    let mut left = budget
+    let done = match work.big {
+        Some(mut big) => big_run(mut vm, ask, mut big, mut work.text.raw, mut left)?,
+        None => fail("missing work on a BigInt"),
+    }
+    take_work(mut vm, int.div_ceil(budget - left, run))?
+    let Some(value) = done else {
+        return Ok(Continue)
+    }
+    work.big = None
+    vm.h.heap_bytes -= replace(mut work.big_bytes, 0)
+    if ask.kind == AskDigits {
+        work.part = 1
+        return Ok(Continue)
+    }
+    add_answer(mut vm, ask, value, work.asked)
+    Ok(Answered)
+}
+
+/// The answer when it is done. That is undefined for text that is not an integer and for a result
+/// that is too big, and for text that is too big whether it is negative.
+fn big_run(
+    mut vm: Vm,
+    ask: Ask,
+    mut big: BigWork,
+    mut text: Bytes,
+    mut left: u64,
+) -> Result[Option[u64], u64] {
+    let made: Result[bigint_js.BigInt, String] = match big {
+        BigProduct(mut w) => {
+            let x = big_of(vm, ask.x)
+            let y = big_of(vm, ask.y)
+            if !bigint_js.run_product(mut w, x, y, mut left) {
+                return Ok(None)
+            }
+            bigint_js.end_product(mut w, x, y)
+        },
+        BigDivision(mut w) => {
+            if !bigint_js.run_division(mut w, mut left) {
+                return Ok(None)
+            }
+            Ok(bigint_js.end_division(mut w, big_of(vm, ask.x), big_of(vm, ask.y), ask.a == 17))
+        },
+        BigPower(mut w) => match bigint_js.run_power(mut w, mut left) {
+            Ok(false) => return Ok(None),
+            Ok(true) => bigint_js.end_power(mut w, big_of(vm, ask.x), big_of(vm, ask.y)),
+            Error(take e) => Error(take e),
+        },
+        BigDigits(mut w) => {
+            let room = bigint_js.digits_written(w, left)
+            if let Error(_) = heap.charge(mut vm.h, room) {
+                return Error(val.UNDEFINED)
+            }
+            let before = list.len(text)
+            let done = bigint_js.run_digits(mut w, mut text, mut left)
+            vm.h.heap_bytes -= room - (list.len(text) - before)
+            return Ok(
+                if done {
+                    Some(val.UNDEFINED)
+                } else {
+                    None
+                },
+            )
+        },
+        BigReading(mut w) => match bigint_js.run_reading(mut w, string_of(vm, ask.x), mut left) {
+            Ok(false) => return Ok(None),
+            Ok(true) => Ok(bigint_js.end_reading(mut w)),
+            Error(TooBig(low)) => return Ok(Some(val.box_bool(low))),
+            Error(NotInteger) => return Ok(Some(val.UNDEFINED)),
+        },
+    }
+    match take made {
+        Ok(take value) => Ok(Some(alloc_big(mut vm, take value)?)),
+        Error(_) => Ok(Some(val.UNDEFINED)),
+    }
 }
 
 fn prepare_roots(work: PrepareWork, mut roots: heap.RootWindow) {

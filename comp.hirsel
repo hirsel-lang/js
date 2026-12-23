@@ -2842,7 +2842,7 @@ fn parse_js_num_lit(s: String) -> Result[f64, String] {
             let sub = result.unwrap(string.from_utf8(clone(list.slice(raw, 2u64, n))))
             return match std.int.parse_uint(sub, radix) {
                 Ok(v) => Ok(float.from_int(v)),
-                Error(_) => match bigint_js.parse(s) {
+                Error(_) => match bigint_js.parse_short(s) {
                     Ok(bi) => Ok(bigint_js.to_f64(bi)),
                     Error(TooBig(_)) => Ok(std.float.INFINITY),
                     Error(take bad) => Error(string.from(bigint_js.bad_number_text(bad))),

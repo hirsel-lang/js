@@ -109,8 +109,10 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
         string.from("[\"14\",\"2\",\"18446744073709551616\",\"1099511627776\",\"15\",\"-3\"]"),
     )
     assert_js(
-        string.from("return [BigInt('0xff').toString(16), 10n > 5n, 10n === 10n, typeof 1n]"),
-        string.from("[\"ff\",true,true,\"bigint\"]"),
+        string.from(
+            "return [BigInt('0xff').toString(16), 0xffffffffn.toString(8), 10n > 5n, 10n === 10n, typeof 1n]",
+        ),
+        string.from("[\"ff\",\"37777777777\",true,true,\"bigint\"]"),
     )
     // ECMA-262 13.15.4: ToNumeric finishes on the left operand before the right one converts, but
     // addition and comparison convert both to primitives first.
@@ -799,6 +801,18 @@ fn law_long_values_across_polls() -> Result[(), ()] {
             "[encodeURIComponent((e+'/').repeat(n))==='%F0%9F%98%80%2F'.repeat(n),decodeURI('%F0%9F%98%80%2F'.repeat(n))===(e+'%2F').repeat(n),t(()=>encodeURI(a+h)),t(()=>decodeURIComponent(a+'%F0%9F'))]",
             "[true,true,\"URIError\",\"URIError\"]",
         ),
+        // Long operations on BigInts against the same worked out from short ones, which never stop.
+        (
+            "(()=>{let s=7n;const m=(1n<<64n)-1n,R=k=>{let v=1n;while(k--)v=v<<64n|(s=s*6364136223846793005n+1442695040888963407n&m);return v},x=R(60),y=R(41);let p=0n,w=1n;for(let i=0n;i<61n;i++)p+=(x>>i*64n&m)*y<<i*64n;const H=(t,b,k)=>{let v=0n;for(let i=0;i<t.length;i+=k){const c=t.slice(i,i+k);v=v*b**BigInt(c.length)+BigInt(parseInt(c,Number(b)))}return v};for(let i=0;i<1500;i++)w*=-3n;return[x*y===p,x/y*y+x%y===x&&x%y<y&&x%y>=0n,(1n-x*y)/x===1n-y,-x%y===-(x%y),H(String(x),10n,9)===x,H(p.toString(7),7n,9)===p,H(p.toString(8),8n,7)===p,H(p.toString(32),32n,6)===p,BigInt(' \\t'.repeat(99)+'-00'+p+'\\n'.repeat(99))===-p,BigInt('0b'+p.toString(2))===p,(-3n)**1500n===w,(-3n)**1501n===w*-3n]})()",
+            "[true,true,true,true,true,true,true,true,true,true,true,true]",
+        ),
+        // The limit is 2^20 bits.
+        (
+            "[(1n<<1048575n).toString(16).length,...[()=>1n<<1048576n,()=>(1n<<524288n)*(1n<<524288n),()=>2n**1048576n,()=>BigInt('0x1'+'0'.repeat(262144)),()=>BigInt('0x1'+'0'.repeat(9000)+'g')].map(t),5n<'0x1'+'0'.repeat(262144),5n>'1'+a,5n<a]",
+            "[262144,\"RangeError\",\"RangeError\",\"RangeError\",\"RangeError\",\"SyntaxError\",true,false,false]",
+        ),
+        // One call that writes more long BigInts than are kept for others.
+        ("(console.log(...Array.from({length:20},(_,i)=>(1n<<700n)+BigInt(i))),1)", "1"),
         // A BigInt operation is paid for before it starts, however many polls that takes.
         (
             "(x=>{const y=x/7n,z=(x*3n).toString();return[z.length,z.slice(0,9),(y*7n+x%7n)===x,BigInt(z)===x*3n,(x*x-1n)/(x-1n)===x+1n,x<z,(x<<999n)>>999n===x,((x^5n)&-x)===((x^5n)&(~x+1n)),x.toString(16).length]})((1n<<90000n)-1n)",
@@ -860,19 +874,69 @@ fn law_long_values_across_polls() -> Result[(), ()] {
         "return new RegExp('a'.repeat(100000)).source.length",
         "return 'a'.match('a|'.repeat(50000)).length",
         "const u=new URLSearchParams();for(let i=0;i<20;i++)u.append('k'+i,'x'.repeat(200000));return u.size",
+        "const k='x'.repeat(1000000);return [((1n<<1048500n)-1n).toString(2).length,k.length]",
     ] {
-        for quantum in [1u32, 2048u32, 4294967295u32] {
-            let mut cell = start_cell(source, list.new(), limits)
-            let stopped = check_slices(mut cell, quantum)
-            let Some(error) = view stopped.error else {
-                fail("\(source) went past the memory limit")
-            }
-            if error.limit != Some(ChargedBytes) {
-                fail("\(source) reported another limit")
+        check_stops(source, limits, ChargedBytes)
+    }
+    limits = cell_limits()
+    limits.steps = 1000000
+    for source in [
+        "return String((1n<<1048500n)-1n).length",
+        "return ((1n<<524000n)-1n)*((1n<<524000n)-3n)>0n",
+        "return ((1n<<1048500n)-1n)/((1n<<524000n)-3n)>0n",
+        "return 3n**661000n>0n",
+        "return BigInt('7'.repeat(300000))>0n",
+        // The size of a pattern is what it stands for, not its text.
+        "for(let i=0;i<20;i++)new RegExp('(?:ab|cd|[^x]){5000}');return 1",
+        "for(let i=0;i<20;i++)new RegExp('\\\\p{L}','u');return 1",
+    ] {
+        check_stops(source, limits, Steps)
+    }
+    Ok(())
+}
+
+fn check_stops(source: String, limits: js.CellLimits, limit: js.LimitKind) {
+    for quantum in [1u32, 2048u32, 4294967295u32] {
+        let mut cell = start_cell(source, list.new(), limits)
+        let stopped = check_slices(mut cell, quantum)
+        let Some(error) = view stopped.error else {
+            fail("\(source) went past its limit")
+        }
+        if error.limit != Some(limit) {
+            fail("\(source) reported another limit")
+        }
+    }
+}
+
+// The text of a BigInt of 2^20 bits takes seconds. Another cell runs from start to end meanwhile,
+// and never waits long for its turn.
+@test
+fn law_long_bigint_text_leaves_turns(mono: Clock) {
+    let mut limits = cell_limits()
+    limits.steps = 400000000
+    let mut long = start_cell("return String((1n<<1048575n)+1n).length", list.new(), limits)
+    let mut other = start_cell("let n=0;for(let i=0;i<100000;i++)n+=i;return n", list.new(), limits)
+    let mut done = false
+    let mut longest = 0u64
+    loop {
+        let start = host.mono_ns(mono)
+        let event = js.codemode_poll(mut long, 2048)
+        longest = order.max(longest, host.mono_ns(mono) - start)
+        if let Finished(take outcome) = take event {
+            // One more than the whole part of 1048575 log10 2.
+            assert(outcome.value_json == Some(clone(string.as_bytes("315653"))))
+            break
+        }
+        if !done {
+            if let Finished(take outcome) = js.codemode_poll(mut other, 2048) {
+                assert(outcome.value_json == Some(clone(string.as_bytes("4999950000"))))
+                done = true
             }
         }
     }
-    Ok(())
+    assert(done)
+    // Far above a turn on a busy machine and far below the seconds of the whole work.
+    assert(longest < 250000000)
 }
 
 // Work on text costs a step for every 64 bytes, and gives the same answer whatever the quantum.

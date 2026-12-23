@@ -126,7 +126,8 @@ pkg opaque type Compiled: send {
     info: PatternInfo,
     prog: Program,
     avoid: u8,
-    linear: Option[regex.Regex]
+    linear: Option[regex.Regex],
+    steps: u64
 }
 
 type Frame: send =
@@ -172,6 +173,11 @@ pkg type Progress: send = Matched(ExecResult) | Missed | Paused | Cramped
 // The backtracker runs a pattern whose linear program is larger than this.
 const LINEAR_BYTES: u64 = 131072
 
+/// The bytes of a linear program, and of its working space, that a step makes.
+const COMPILED_BYTES: u64 = 16
+
+const SCRATCH_BYTES: u64 = 32
+
 const CACHE_BUDGET: u64 = 16384
 
 const UNSET: u64 = 0xffffffffffffffff
@@ -208,6 +214,11 @@ pkg fn retained_size(c: Compiled) -> u64 {
     size
 }
 
+/// The work of compiling `c` beyond reading the pattern.
+pkg fn compile_steps(c: Compiled) -> u64 {
+    c.steps
+}
+
 /// A pattern with no program: what the slot of a freed regular expression holds.
 pkg fn vacant() -> Compiled {
     Compiled(
@@ -223,6 +234,7 @@ pkg fn vacant() -> Compiled {
         prog: Program(ops: list.new(), loops: list.new(), sets: list.new(), groups: 0, regs: 0),
         avoid: 0,
         linear: None,
+        steps: 0,
     )
 }
 
@@ -243,11 +255,14 @@ pkg fn compile(pat: String, flags: String) -> Result[Compiled, String] {
     let links = replace(mut parsed.links, map.new())
     let mut tree = read_tree(pat, parsed.flags, parsed.groups, take links)?
     let mut linear: Option[regex.Regex] = None
+    let mut steps = tree.work
     if tree.shapes[int.widen(tree.root)].exact {
         let mut text = string.new()
         if print_item(tree, tree.root, mut text) {
             if let Ok(take re) = regex.new(text) {
+                steps += regex.size(re) / COMPILED_BYTES
                 if regex.size(re) <= LINEAR_BYTES {
+                    steps += regex.cache_bytes_with_budget(re, CACHE_BUDGET) / SCRATCH_BYTES
                     linear = Some(take re)
                 }
             }
@@ -271,6 +286,7 @@ pkg fn compile(pat: String, flags: String) -> Result[Compiled, String] {
         prog: take prog,
         avoid: tree.avoid,
         linear: take linear,
+        steps: steps,
     ))
 }
 

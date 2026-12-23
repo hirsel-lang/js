@@ -45,6 +45,11 @@ const NESTING: u32 = 200
 
 const SET_WORK: u64 = 262144
 
+/// The steps to make a range of a set, in both engines.
+const ASCII_RANGE_STEPS: u64 = 16
+
+const RANGE_STEPS: u64 = 80
+
 type Tree: send {
     unicode: bool,
     items: List[Item],
@@ -52,7 +57,9 @@ type Tree: send {
     sets: List[Set],
     root: u32,
     groups: u32,
-    avoid: u8
+    avoid: u8,
+    // The steps that making the sets took.
+    work: u64
 }
 
 type Reader {
@@ -274,6 +281,11 @@ fn add_set(mut p: Reader, take pairs: List[u32]) -> u32 {
             && (pairs[i] <= 0xdfff || pairs[i + 1] > 0xffff) {
             p.tree.avoid |= ASTRAL
         }
+        p.tree.work += if pairs[i + 1] < 128 {
+            ASCII_RANGE_STEPS
+        } else {
+            RANGE_STEPS
+        }
         i += 2
     }
     let id: u32 = int.narrow(list.len(p.tree.sets))
@@ -304,6 +316,7 @@ fn add_char(mut p: Reader, cp: u32) -> Result[u32, String] {
             }
         } else {
             add_pair(mut pairs, cp, cp)
+            p.tree.work += fold_steps(pairs)
             pairs = fold_set(pairs, p.flags.unicode)
         }
         if list.len(pairs) != 2 || pairs[0] != pairs[1] {
@@ -360,6 +373,7 @@ fn add_members(
     }
     settle(mut pairs)
     if p.flags.ignore_case {
+        p.tree.work += fold_steps(pairs)
         pairs = fold_set(pairs, p.flags.unicode)
         spend_sets(mut p, list.len(pairs))?
     }
@@ -700,6 +714,7 @@ fn new_tree(unicode: bool) -> Tree {
         root: 0,
         groups: 0,
         avoid: LONE_HALF,
+        work: 0,
     )
 }
 

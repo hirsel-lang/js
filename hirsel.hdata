@@ -26,6 +26,6 @@ pkg_v1.Package(
         locator: Git(url: "https://github.com/hirsel-lang/unicode", rev: "15a2dd48c0bdefc72803aca0ba40c834f2398c19", reference: None, dir: None),
         authority: []))],
     compute_exports: Some(["js.evaluate"]),
-    tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(268435456), grants: [],
+    tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(268435456), grants: [Clock],
         runs: [])),
 )

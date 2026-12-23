@@ -55,6 +55,21 @@ for each 64 bytes. So do trimming, padding, splitting on a string, and URI encod
 and decoding once the text is over 64 bytes, and joining, comparing, slicing and
 searching strings, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `slice` of a byte
 array, a long string used as a key, and finding an index in text that is not ASCII.
+
+The product, quotient, remainder and power of long `BigInt`s, their text, and reading one from
+text also stop between pieces, so another cell can run in the middle. A `BigInt` is made of
+limbs of 32 bits:
+
+| `BigInt` operation | Work debit |
+| --- | --- |
+| Product and power | Pairs of limbs / 8 |
+| Quotient and remainder | Limbs of the quotient times limbs of the divisor / 5 |
+| Text in a radix that is a power of two | Digits / 4 |
+| Text in another radix | Limbs squared / 8 |
+| Reading | Digits / 2, and limbs squared / 16 |
+
+Work of up to 1,024 steps on them runs in one go.
+
 Once `s` holds 2,048 bytes, `s += x` and `s = x + s` add to the text in place: a loop
 that adds at either end pays for what it adds, not for `s` each time. Adding copies `s`
 where another string already continues the same text at that end, and where the right
@@ -74,16 +89,22 @@ that admits the operation (with a minimum of one step). Text is free up to 64 by
 | `Number`, `parseInt` and `parseFloat` of text | 8 for each 64 bytes |
 | Text parsed by `new URL`; by `new URLSearchParams` | Bytes / 8; bytes |
 | `URLSearchParams` lookup | Pairs, and their bytes / 64 |
-| Compiling a RegExp made from a string | 16 for each byte |
-| `BigInt` product, quotient, and power | Pairs of 32-bit limbs / 16 |
-| `BigInt` to decimal text | Limbs squared / 4 |
-| Other `BigInt` operations | Limbs / 32 |
+| Compiling a RegExp | 16 for each byte, and the sets and program it makes |
+| Adding, comparing, shifting and bitwise operations on `BigInt`s | Limbs / 32 |
 | A new property on an object with 64 to 128, or on a larger one whose keys were just listed | 2 for each property |
 | The first deletion or redefinition on an object with 64 or more whose shape is shared or was just listed | 2 for each property |
 | Listing the keys of an object with 64 or more after a deletion | 4 for each property |
 
-A `BigInt` holds at most 2^18 bits; a larger result, literal or text is a
-`RangeError`. While a RegExp pattern longer than 1,024 bytes is compiled, it takes
+A `BigInt` holds at most 2^20 bits; a larger result, literal or text is a
+`RangeError`. The operations on it that run atomically take about 0.3 ms at that size. An
+integer in a host reply is read exactly up to 2^18 bits.
+
+Compiling a RegExp runs in one piece, however long the pattern is. A set costs 16 steps for each
+ASCII range and 80 for each other range, and ignoring case 80 for each character it folds, up to
+3,000 characters; the program for the linear engine costs a step for each 16 bytes, and its
+working space one for each 32. These steps are debited just after the pattern is compiled. On
+the measuring host `\p{L}` takes about 1 ms and 5 ms with the `i` flag, most patterns of 2 KB
+take 1 to 10 ms, and one of 64 KB up to 30 ms. While a RegExp pattern longer than 1,024 bytes is compiled, it takes
 256 bytes of the memory limit for each byte past that.
 
 A regular expression runs on text of any length: every part of the work can stop
@@ -128,8 +149,8 @@ before it changes any state. A unit whose bound does not fit the rest of the
 poll waits for the next poll; a unit whose bound exceeds a fresh poll is paid
 for in advance. A poll at quantum `q` therefore debits at most
 `q + SLICE_OVERRUN` (64) steps, or returns that limit. A change to an object with
-64 or more properties and a console call are debited just after them, before
-anything else runs. A
+64 or more properties, a console call, and what compiling a RegExp makes are debited just
+after them, before anything else runs. A
 unit that has to pay twice pays at least double, and gets back what it does not
 use; `codemode_usage` reports steps that never go down.
 

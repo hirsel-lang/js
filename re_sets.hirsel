@@ -134,6 +134,22 @@ fn without(pairs: List[u32], holes: List[u32]) -> List[u32] {
     take out
 }
 
+/// The steps to fold a character, and about how many characters have another case.
+const FOLD_STEPS: u64 = 80
+
+const CASED: u64 = 3000
+
+/// The steps of `fold_set`.
+fn fold_steps(pairs: List[u32]) -> u64 {
+    let mut points = 0u64
+    let mut i = 0u64
+    while i < list.len(pairs) && points < CASED {
+        points += int.widen(pairs[i + 1] - pairs[i]) + 1
+        i += 2
+    }
+    order.min(points, CASED) * FOLD_STEPS
+}
+
 /// Every character that ignoring case makes equal to a member of the settled `pairs`.
 fn fold_set(pairs: List[u32], unicode: bool) -> List[u32] {
     let mut apart: List[u32] = list.new()

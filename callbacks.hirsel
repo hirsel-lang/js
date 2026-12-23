@@ -102,6 +102,7 @@ pkg type CallbackOp: send =
     | Spread(SpreadWork)
     | ErrorText(ErrorTextWork)
     | ToKey(CoerceWork)
+    | Prepare(PrepareWork)
 
 pkg type CallbackWork: send {
     // Out of line: the driver moves a continuation at every step, and the operation is large.
@@ -121,6 +122,8 @@ pkg type CallbackNext: send =
     | Construct(u64, List[u64])
     | Resume(u32, u64, bool)
     | Complete(u64)
+    // The answer a repeated unit reads; it has no register.
+    | Answered
     | PublishString(Box[StringFinishWork])
     | SearchArray(Box[BulkArrayWork])
     | SortCopy(Box[SortWork])
@@ -276,25 +279,25 @@ fn array_length(mut vm: Vm, mut work: ArrayWork, value: u64) -> Result[CallbackN
     Ok(Continue)
 }
 
-fn array_visit(vm: Vm, mut work: ArrayWork, item: u64) -> CallbackNext {
+fn array_visit(mut vm: Vm, mut work: ArrayWork, item: u64) -> Result[CallbackNext, u64] {
     if work.bid == B_FN_APPLY || work.bid == B_ARR_SLICE {
         work.current = item
         work.phase = ApplyItem
-        return Continue
+        return Ok(Continue)
     }
     if is_array_search(work.bid) {
         if work.bid == B_ARR_INCLUDES {
-            if same_value_zero(vm, item, work.callback) {
-                return Complete(val.TRUE)
+            if same_value_zero(mut vm, item, work.callback)? {
+                return Ok(Complete(val.TRUE))
             }
-        } else if strict_eq(vm, item, work.callback) {
-            return Complete(array_index(work.index))
+        } else if strict_eq(mut vm, item, work.callback)? {
+            return Ok(Complete(array_index(work.index)))
         }
         if !reverse_walk(work.bid) {
             work.index += 1
         }
         work.phase = ArrayRead
-        return Continue
+        return Ok(Continue)
     }
     if work.needs_initial {
         work.acc = item
@@ -303,7 +306,7 @@ fn array_visit(vm: Vm, mut work: ArrayWork, item: u64) -> CallbackNext {
             work.index += 1
         }
         work.phase = ArrayRead
-        return Continue
+        return Ok(Continue)
     }
     work.current = item
     work.phase = CallbackReply
@@ -314,7 +317,7 @@ fn array_visit(vm: Vm, mut work: ArrayWork, item: u64) -> CallbackNext {
     list.push(mut args, item)
     list.push(mut args, array_index(work.index))
     list.push(mut args, work.recv)
-    Invoke(work.callback, work.this_arg, take args)
+    Ok(Invoke(work.callback, work.this_arg, take args))
 }
 
 fn array_index(i: u64) -> u64 {
@@ -376,7 +379,7 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             work.phase = ArrayRead
             return Ok(Continue)
         },
-        ElementReply => return Ok(array_visit(vm, mut work, option.unwrap(reply))),
+        ElementReply => return array_visit(mut vm, mut work, option.unwrap(reply)),
         SliceStart | SliceEnd => {
             let value = match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(v) => v,
@@ -532,8 +535,14 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
                 work.phase = ElementReply
                 return Ok(Invoke(g, recv, list.new()))
             },
-            Some(Value(v)) => return Ok(array_visit(vm, mut work, v)),
-            None if visit_missing => return Ok(array_visit(vm, mut work, val.UNDEFINED)),
+            Some(Value(v)) => {
+                let next = array_visit(mut vm, mut work, v)
+                if vm.deferred_unit && reverse_walk(bid) {
+                    work.index += 1
+                }
+                return take next
+            },
+            None if visit_missing => return array_visit(mut vm, mut work, val.UNDEFINED),
             None => {
                 if bid == B_ARR_MAP || bid == B_ARR_SLICE {
                     charge_out(mut vm, mut work, 1)?
@@ -850,6 +859,9 @@ fn prepare_callback_op(
     if uses_byte_work(vm, bid, args) {
         return Ok(ByteBlock(start_byte_work(mut vm, bid, args)?))
     }
+    if bid == B_STR_CONCAT {
+        return Ok(Join(start_concat(mut vm, recv, args)?))
+    }
     if bid == B_STR_RAW {
         return Ok(StringRaw(start_string_raw(mut vm, args)?))
     }
@@ -967,6 +979,7 @@ fn callback_step(mut vm: Vm, mut op: CallbackOp, reply: Option[u64]) -> Result[C
         Join(mut work) => join_step(mut vm, mut work, reply),
         Flat(mut work) => flat_step(mut vm, mut work, reply),
         Repeat(mut work) => repeat_step(mut vm, mut work, reply),
+        Prepare(mut work) => prepare_step(mut vm, mut work),
         Case(mut work) => case_step(mut vm, mut work),
         Text(mut work) => text_step(mut vm, mut work),
         ByteBlock(mut work) => byte_step(mut vm, mut work),
@@ -1050,6 +1063,7 @@ fn callback_reservation(op: CallbackOp) -> u64 {
         Spread(w) => w.reserved,
         ErrorText(_) => 0,
         ToKey(_) => 0,
+        Prepare(w) => prepare_reservation(w),
     }
 }
 
@@ -1080,6 +1094,7 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
         _ => (),
     }
     match work.op {
+        Prepare(w) => prepare_roots(w, mut roots),
         Array(w) => {
             heap.root(mut roots, w.recv)
             heap.root(mut roots, w.callback)
@@ -1533,6 +1548,7 @@ fn launch_call(mut vm: Vm, take issuing: CallbackWork, take next: CallbackNext) 
             }
             await_call(mut vm, take resumed, Resume(gid, send, is_throw))?
         },
+        Answered => release_callback_work(mut vm, work),
         Complete(value) => {
             release_callback_work(mut vm, work)
             vm.regs[work.destination] = value

@@ -284,7 +284,7 @@ pkg fn entries_next(
     }
     if work.guest {
         if let Error(reason) = outcome {
-            if !engine_stopped(vm) && !vm.slice_deferred {
+            if !engine_stopped(vm) && !vm.deferred_unit {
                 work.reason = reason
                 work.iter.phase = ReadReturn
                 work.closing = true

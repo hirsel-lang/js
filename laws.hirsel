@@ -827,6 +827,151 @@ fn law_long_values_across_polls() -> Result[(), ()] {
     Ok(())
 }
 
+// Work on text costs a step for every 64 bytes, and gives the same answer whatever the quantum.
+// The expected values follow the UTF-16 units of ECMA-262, the WHATWG Encoding decoder and the
+// forgiving base64 decoder of WHATWG Infra.
+@test
+fn law_text_across_polls() -> Result[(), ()] {
+    let setup =
+        "const n=2100,a='a'.repeat(n),w='é'.repeat(n),e='😀',h='\\ud83d',l='\\ude00',t=f=>{try{return f()}catch(x){return x.name}},d=u=>new TextDecoder().decode(u);"
+    let mut long = string.new()
+    std.string.push_repeat(mut long, "v", 1100)
+    for (given, expected) in [
+        // Short results give back the bytes they were charged once.
+        ("(()=>{for(let i=0;i<10000;i++)'é'.repeat(9);return 1})()", "1"),
+        (
+            "[a+'b'===a+'b',a+'b'===a+'c',a+'b'!=a+'b',a+'b'<a+'c',a+'b'>a+'c',a+'\\ue000'<a+e]",
+            "[true,false,false,true,false,false]",
+        ),
+        (
+            "[(a+'b').localeCompare(a+'c'),(a+'c').localeCompare(a+'b'),(a+'b').localeCompare(a+'b')]",
+            "[-1,1,0]",
+        ),
+        ("[(a+h)+(l+a)===a+e+a,((a+h)+(l+a)).length]", "[true,4202]"),
+        (
+            "(s=>[s.slice(n+1,n+3)===l+'é',s.slice(1,-1).length,s.charCodeAt(n+1),s.codePointAt(n),s.codePointAt(n+1),s.substring(n+2)===w,s[1200]])(w+e+w)",
+            "[true,4200,56832,128512,56832,true,\"é\"]",
+        ),
+        (
+            "(s=>[s.indexOf(e),s.indexOf(l),s.lastIndexOf('é'),s.lastIndexOf(w),s.indexOf(w,1),s.indexOf(l+'é'),s.lastIndexOf(h),s.indexOf(w+'a')])(w+e+w)",
+            "[2100,2101,4201,2102,2102,2101,2100,-1]",
+        ),
+        (
+            "(s=>[s.includes(e+w),s.startsWith(w),s.startsWith(l,n+1),s.endsWith(l+w),s.endsWith(w,n),s.endsWith(e)])(w+e+w)",
+            "[true,true,true,true,true,false]",
+        ),
+        (
+            "(o=>[o[a+'b'],o[a+'c'],Object.keys(o).length,(a+'b') in o,(a+'d') in o])({[a+'b']:1,[a+'b']:2,[a+'c']:3})",
+            "[2,3,2,true,false]",
+        ),
+        (
+            "(m=>[m.get(a+'b'),m.size,m.delete(a+'b'),m.has(a+'b'),new Set([a+'b',a+'b',a+'c']).size])(new Map([[a+'b',1],[a+'b',2],[a+'c',3]]))",
+            "[2,2,true,false,2]",
+        ),
+        ("(o=>[o[a],Object.keys(o).length])(JSON.parse('{\"'+a+'\":1,\"'+a+'\":2}'))", "[2,1]"),
+        ("Object.keys(Object.groupBy([1,2,3],x=>a+x%2)).map(x=>x.slice(-1))", "[\"1\",\"0\"]"),
+        (
+            "[[a+'b',a+'c'].indexOf(a+'c'),[a+'b',a+'c'].lastIndexOf(a+'b'),[a+'b'].includes(a+'c'),[].lastIndexOf.call({length:3,0:a+'b',1:a+'c',2:a+'b'},a+'c')]",
+            "[1,0,false,1]",
+        ),
+        (
+            "(o=>[o('b')<a+'c',o('b')==a+'b',o('c')<o('b')])(x=>({valueOf:()=>a+x}))",
+            "[true,true,false]",
+        ),
+        (
+            "JSON.stringify({[a]:1,[a+'b']:2},[a,new String(a+'b')])==='{\"'+a+'\":1,\"'+a+'b\":2}'",
+            "true",
+        ),
+        (
+            "(o=>[t(()=>Object.defineProperties(o,{p:{value:a+'b'},q:{value:a+'d'}})),Object.keys(Object.defineProperties(o,{p:{value:a+'b'},q:{value:a+'c'}}))])(Object.freeze({p:a+'b',q:a+'c'}))",
+            "[\"TypeError\",[\"p\",\"q\"]]",
+        ),
+        ("[({[a](){}})[a].name===a,String(new Error(a)).length]", "[true,2107]"),
+        (
+            "(o=>(o.LONG=1,o.LONG+=1,[o.LONG,'LONG'.length,typeof LONG,t(()=>LONG)]))({})",
+            "[2,1100,\"undefined\",\"ReferenceError\"]",
+        ),
+        (
+            "(u=>[u.length,u[0],u[2*n],u[2*n+1],u[2*n+2]])(new TextEncoder().encode(w+h+w))",
+            "[8403,195,239,191,189]",
+        ),
+        ("(s=>new TextDecoder().decode(new TextEncoder().encode(s))===s)(w+e+w)", "true"),
+        (
+            "(u=>{for(let i=0;i<3000;i++)u[i]=[240,159,65][i%3];return d(u)==='\\ufffdA'.repeat(1000)})(new Uint8Array(3000))",
+            "true",
+        ),
+        (
+            "[[239,187,191,65],[192,128],[237,160,128],[230,188],[240,159,152,128]].map(x=>[...d(new Uint8Array(x))].map(c=>c.codePointAt(0)))",
+            "[[65],[65533,65533],[65533,65533,65533],[65533],[128512]]",
+        ),
+        (
+            "[btoa(a)==='YWFh'.repeat(700),btoa('ÿ'.repeat(n))==='////'.repeat(700),btoa('é'),t(()=>btoa(a+'Ā'))]",
+            "[true,true,\"6Q==\",\"InvalidCharacterError\"]",
+        ),
+        (
+            "[atob('YWFh\\n'.repeat(700))===a,atob('////'.repeat(700))==='ÿ'.repeat(n),atob(a+'aa==').length,atob(' YW E= ')]",
+            "[true,true,1576,\"aa\"]",
+        ),
+        (
+            "[a+'a',a+'*',a+'aa=','=','ab=c'].map(x=>t(()=>atob(x))).join()",
+            "\"InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,InvalidCharacterError\"",
+        ),
+        (
+            "(u=>{const v=u.slice(1,4000);u[1]=9;return[v.length,v[0],u.slice(-1).length]})(new Uint8Array(5000))",
+            "[3999,0,1]",
+        ),
+    ] {
+        let mut source = string.new()
+        std.string.push_replaced(mut source, given, "LONG", long)
+        for quantum in [1u32, 7u32, 32u32, 2048u32, 4294967295u32] {
+            let mut cell = start_cell("\(setup)return \(source);", list.new(), cell_limits())
+            let outcome = check_slices(mut cell, quantum)
+            if outcome.value_json != Some(clone(string.as_bytes(expected))) {
+                fail("\(given) differs at quantum \(quantum)")
+            }
+        }
+    }
+    let large =
+        "const s='a'.repeat(65536),u='a'.repeat(65536),w='é'.repeat(32768),b=new Uint8Array(65536);"
+    let base = text_steps("\(large)return 0;")
+    for (
+        source,
+        least,
+    ) in [
+        ("s===u", 1024u64),
+        ("s<u", 1024u64),
+        ("s.localeCompare(u)", 1024u64),
+        ("(s+u).length", 2048u64),
+        ("w.slice(1).length", 1024u64),
+        ("w.indexOf('z')", 1024u64),
+        ("w.lastIndexOf('z')", 1024u64),
+        ("w.charCodeAt(16000)", 500u64),
+        ("({[u]:1})[s]", 1024u64),
+        ("new Map([[u,1]]).get(s)", 1024u64),
+        ("[s].indexOf(u)", 1024u64),
+        ("new TextEncoder().encode(w).length", 1024u64),
+        ("new TextDecoder().decode(b).length", 1024u64),
+        ("b.slice(1).length", 1023u64),
+        ("btoa(s).length", 1024u64),
+        ("atob(s).length", 1024u64),
+    ] {
+        let used = text_steps("\(large)return \(source);") - base
+        if used < least {
+            fail("\(source) costs \(used) steps")
+        }
+    }
+    Ok(())
+}
+
+fn text_steps(source: String) -> u64 {
+    let mut cell = start_cell(source, list.new(), cell_limits())
+    let outcome = check_slices(mut cell, 2048)
+    if option.is_none(outcome.value_json) {
+        fail("\(source) gave no value")
+    }
+    js.codemode_usage(cell).steps
+}
+
 @test
 fn law_tool_delivery_and_replay() -> Result[(), ()] {
     let mut bindings: List[String] = list.new()

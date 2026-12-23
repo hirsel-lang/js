@@ -58,6 +58,9 @@ pkg opaque type Vm: send {
     // microtask) started; a deferred unit is refunded to it and runs again on the next poll.
     unit_base: u64,
     deferred_unit: bool,
+    // What the unit that gave up its turn asked for, and the answers kept for it.
+    wanted: Option[Ask],
+    answers: List[Answer],
     callback_work: List[CallbackWork],
     result_writer: Option[WireWriter],
     stop: Option[js.CellError],
@@ -118,25 +121,11 @@ fn charge_strs(mut vm: Vm, before: u64) -> Result[(), u64] {
     }
 }
 
-pkg fn str_slice(mut vm: Vm, sid: u32, from: u32, end: u32) -> Result[u64, u64] {
-    let before = vm.h.strs.bytes_used
-    let sub = str_js.slice_u16(mut vm.h.strs, sid, from, end)
-    charge_strs(mut vm, before)?
-    Ok(val.box_str(sub))
-}
-
 pkg fn str_from_utf16(mut vm: Vm, take units: List[u16]) -> Result[u64, u64] {
     let before = vm.h.strs.bytes_used
     let made = str_js.from_utf16(mut vm.h.strs, take units)
     charge_strs(mut vm, before)?
     Ok(val.box_str(made))
-}
-
-pkg fn str_concat(mut vm: Vm, left: u32, right: u32) -> Result[u32, u64] {
-    let before = vm.h.strs.bytes_used
-    let joined = str_js.concat(mut vm.h.strs, left, right)
-    charge_strs(mut vm, before)?
-    Ok(joined)
 }
 
 pkg fn make_error_obj(mut vm: Vm, kind: String, msg: String) -> u64 {
@@ -192,12 +181,6 @@ fn make_tool_error(mut vm: Vm, child: js.ChildError, status: String) -> Result[u
         true,
     )?
     Ok(value)
-}
-
-fn intern_bytes(mut vm: Vm, take raw: Bytes) -> Result[u32, u64] {
-    take_work(mut vm, list.len(raw))?
-    let id = (heap.intern_bytes(mut vm.h, take raw)) ?=> |_| val.UNDEFINED
-    Ok(id)
 }
 
 pkg fn Err_type[T](mut vm: Vm, take msg: String) -> Result[T, u64] {
@@ -282,6 +265,8 @@ pkg fn start(
         slice_deferred: false,
         unit_base: 0,
         deferred_unit: false,
+        wanted: None,
+        answers: list.new(),
         callback_work: list.new(),
         result_writer: None,
         stop: None,
@@ -444,14 +429,16 @@ pkg fn admit_bulk(mut vm: Vm, amount: u64) -> Result[(), u64] {
     take_work(mut vm, amount)
 }
 
-/// Clears a deferral raised by `admit_bulk`, refunding the unit's charges; the caller then runs
-/// the unit again on the next poll.
+/// Clears a deferral, refunding the unit's charges; the caller then runs the unit again on the next
+/// poll. A unit that asked for an answer keeps its charges and runs again once it is there.
 fn take_deferral(mut vm: Vm) -> bool {
     if !vm.deferred_unit {
         return false
     }
     vm.deferred_unit = false
-    vm.fuel = vm.unit_base
+    if option.is_none(vm.wanted) {
+        vm.fuel = vm.unit_base
+    }
     true
 }
 
@@ -1640,6 +1627,7 @@ const GC_ROOT_CACHES: u8 = 10u8
 const GC_ROOT_DONE: u8 = 11u8
 
 fn gc_start(mut vm: Vm) {
+    drop_used_answers(mut vm)
     heap.gc_begin(mut vm.h)
     vm.gc_stage = GC_ROOT_GLOBALS
     vm.gc_at = 0
@@ -1867,8 +1855,9 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
         }
         heap.gc_shade(mut vm.h, thrown)
         heap.gc_shade(mut vm.h, heap.promise_value(vm.root_prom))
+        let answers = shade_answers(mut vm)
         gc_next_root(mut vm)
-        return 3
+        return 3 + answers
     }
     if stage == GC_ROOT_CALLS {
         // Call ids run from 1 to `next_call_id`; a settled call has left the map.
@@ -1947,6 +1936,9 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
                 drop_unwound_callback_work(mut vm)
                 unwind_exception(mut vm, exc, target_depth)?
             }
+            if option.is_some(vm.wanted) {
+                launch_wanted(mut vm)?
+            }
             continue
         }
         if list.len(vm.frames) <= target_depth {
@@ -2014,6 +2006,10 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
                     // Admission precedes every frame and register change, so the instruction
                     // runs again unchanged on the next poll.
                     vm.frames[fidx].pc = pc
+                    if option.is_some(vm.wanted) {
+                        launch_wanted(mut vm)?
+                        continue
+                    }
                     return Ok(val.UNDEFINED)
                 }
                 if engine_stopped(vm) {
@@ -2031,6 +2027,14 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
         CI32(n) => return Ok(val.box_i32(n)),
         _ => (),
     }
+    let size = match view vm.prog.protos[p_idx].consts[cid] {
+        CStr(raw) => list.len(raw),
+        _ => 0,
+    }
+    if size > str_js.SHORT_TEXT {
+        return program_text(mut vm, p_idx, cid * 2)
+    }
+    take_text(mut vm, size)?
     let k: bc.Const = clone(vm.prog.protos[p_idx].consts[cid])
     match take k {
         CF64(f) => Ok(val.box_num(f)),
@@ -2413,6 +2417,7 @@ fn exec_op(
                 return Ok(None)
             }
             let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
+            pay_text(mut vm, val.unbox_str(kv))?
             let mut msg = string.from("Cannot access '")
             string.push(mut msg, str_js.to_utf8_string(vm.h.strs, val.unbox_str(kv)))
             string.push(mut msg, "' before initialization")
@@ -2551,8 +2556,7 @@ fn exec_op(
         },
         8u32 => {
             let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
-            let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
-            let sid = intern_bytes(mut vm, take kbs)?
+            let sid = intern_text(mut vm, val.unbox_str(kv))?
             let got = global_get(vm, sid)
             match got {
                 Some(gv) => {
@@ -2560,6 +2564,7 @@ fn exec_op(
                     Ok(None)
                 },
                 None => {
+                    pay_text(mut vm, sid)?
                     let mut msg = string.from("ReferenceError: ")
                     string.push(mut msg, str_js.to_utf8_string(vm.h.strs, sid))
                     string.push(mut msg, " is not defined")
@@ -2571,8 +2576,7 @@ fn exec_op(
         10u32 => exec_set_global(mut vm, p_idx, base, a, ins),
         11u32 => {
             let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
-            let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
-            let sid = intern_bytes(mut vm, take kbs)?
+            let sid = intern_text(mut vm, val.unbox_str(kv))?
             let ts = match global_get(vm, sid) {
                 Some(gv) => typeof_str(gv),
                 None => string.from("undefined"),
@@ -2600,22 +2604,21 @@ fn exec_op(
             Ok(None)
         },
         34u32 => {
-            vm.regs[
-                base + a
-            ] = val
-                .box_bool(strict_eq(
-                vm,
+            let same = strict_eq(
+                mut vm,
                 vm.regs[base + bc.dec_b(ins)],
                 vm.regs[base + bc.dec_c(ins)],
-            ))
+            )?
+            vm.regs[base + a] = val.box_bool(same)
             Ok(None)
         },
         35u32 => {
-            vm.regs[
-                base + a
-            ] = val.box_bool(
-                !strict_eq(vm, vm.regs[base + bc.dec_b(ins)], vm.regs[base + bc.dec_c(ins)]),
-            )
+            let same = strict_eq(
+                mut vm,
+                vm.regs[base + bc.dec_b(ins)],
+                vm.regs[base + bc.dec_c(ins)],
+            )?
+            vm.regs[base + a] = val.box_bool(!same)
             Ok(None)
         },
         32u32 | 33u32 => {
@@ -2832,6 +2835,7 @@ fn exec_op(
             if option.is_some(heap.shape_lookup(vm.h, shape, key)) {
                 return Ok(None)
             }
+            pay_text(mut vm, key)?
             let name = str_js.to_utf8_string(vm.h.strs, key)
             let sym = match heap.alloc_symbol(mut vm.h, Some(take name)) {
                 Ok(id) => id,
@@ -2918,8 +2922,7 @@ fn exec_op(
                     vm.regs[base + a] = vm.h.objs[oid].slots[int.widen(ic.slot)]
                     return Ok(None)
                 }
-                let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
-                let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+                let key = heap.key_from_str(cache_name(mut vm, p_idx, ic_idx)?)
                 if let Some(sp) = heap.shape_lookup(vm.h, sh, key) {
                     if sp.kind == heap.PROP_DATA {
                         vm.ics[p_idx][
@@ -2933,8 +2936,7 @@ fn exec_op(
                 property_result(mut vm, target, read, base + a)?
                 return Ok(None)
             }
-            let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
-            let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+            let key = heap.key_from_str(cache_name(mut vm, p_idx, ic_idx)?)
             let read = read_prop(mut vm, target, key)?
             property_result(mut vm, target, read, base + a)?
             Ok(None)
@@ -2955,8 +2957,7 @@ fn exec_op(
                     return Ok(None)
                 }
             }
-            let pbytes: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
-            let key = heap.key_from_str(intern_bytes(mut vm, take pbytes)?)
+            let key = heap.key_from_str(cache_name(mut vm, p_idx, ic_idx)?)
             let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
             if store_converts_value(vm, target, v) {
                 let name = val.box_str(key)
@@ -3845,6 +3846,7 @@ fn dispatch_call(
                 || ((bid == B_STR_TO_LOWER || bid == B_STR_TO_UPPER) && is_long_text(vm, target))
                 || uses_text_work(vm, bid, target, args)
                 || uses_byte_work(vm, bid, args)
+                || uses_concat_work(vm, bid, target, args)
                 || (
                     bid == B_ARR_OF
                         && (val.is_kind(target, val.KIND_BOUND) || custom_array_factory(vm, target))
@@ -4407,8 +4409,7 @@ fn exec_set_global(
     ins: u32,
 ) -> Result[Option[u64], u64] {
     let kv = load_const_val(mut vm, p_idx, bc.dec_bx(ins))?
-    let kbs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(kv)))
-    let sid = intern_bytes(mut vm, take kbs)?
+    let sid = intern_text(mut vm, val.unbox_str(kv))?
     if option.is_none(global_get(vm, sid)) {
         return Err_ref(mut vm, string.from("assignment to an unresolvable reference"))
     }
@@ -4528,7 +4529,7 @@ fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[O
             _ => ib >= ic
         }
     } else if val.is_str(vb) && val.is_str(vc) {
-        let c = str_js.cmp(vm.h.strs, val.unbox_str(vb), val.unbox_str(vc))
+        let c = str_order(mut vm, val.unbox_str(vb), val.unbox_str(vc))?
         match op {
             36u32 => c < 0i32,
             37u32 => c <= 0i32,
@@ -4646,6 +4647,9 @@ fn nullish(value: u64) -> bool {
 fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> Result[(), u64] {
     if !val.is_kind(fn_v, val.KIND_CLOSURE) {
         return Ok(())
+    }
+    if !heap.key_is_sym(key) {
+        pay_text(mut vm, key)?
     }
     let id: u64 = int.widen(val.unbox_handle(fn_v))
     let mut name = string.from(prefix)

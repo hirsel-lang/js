@@ -687,7 +687,7 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
         if i < size && val.is_str(src) {
             let sid = val.unbox_str(src)
             let start: u32 = int.narrow(i)
-            let end = string_iter_end(vm, sid, start)
+            let end = string_iter_end(mut vm, sid, start)?
             let value = str_slice(mut vm, sid, start, end)?
             vm.h.objs[oid].aux_i64 = int.widen(end)
             return Ok((value, false))
@@ -738,13 +738,14 @@ pkg fn step_iterator(mut vm: Vm, it: u64) -> Result[(u64, bool), u64] {
     Ok((val.UNDEFINED, true))
 }
 
-fn string_iter_end(vm: Vm, sid: u32, at: u32) -> u32 {
-    let cp = option.unwrap(str_js.code_point_at(vm.h.strs, sid, at))
-    if cp > 0xffffu32 {
-        at + 2u32
-    } else {
-        at + 1u32
-    }
+fn string_iter_end(mut vm: Vm, sid: u32, at: u32) -> Result[u32, u64] {
+    Ok(
+        if str_point(mut vm, sid, at)? > 0xffffu32 {
+            at + 2u32
+        } else {
+            at + 1u32
+        },
+    )
 }
 
 /// Elements an iterable builtin copies from `src` (zero for a value that is not iterable).
@@ -787,7 +788,7 @@ pkg fn collect_iterable(mut vm: Vm, src: u64) -> Result[List[u64], u64] {
         let mut out: List[u64] = list.with_capacity(int.widen(len))
         let mut i: u32 = 0u32
         while i < len {
-            let end = string_iter_end(vm, sid, i)
+            let end = string_iter_end(mut vm, sid, i)?
             list.push(mut out, str_slice(mut vm, sid, i, end)?)
             i = end
         }
@@ -1358,7 +1359,7 @@ fn invoke_builtin(
     }
     if bid == B_OBJ_IS {
         return {
-            Ok(val.box_bool(same_value(vm, arg_or(args, 0u64), arg_or(args, 1u64))))
+            Ok(val.box_bool(same_value(mut vm, arg_or(args, 0u64), arg_or(args, 1u64))?))
         }
     }
     if bid == B_OBJ_CTOR {
@@ -1489,10 +1490,7 @@ fn invoke_builtin(
             if i < 0 || i >= len {
                 return Ok(val.NAN_CANON)
             }
-            match str_js.char_code_at(vm.h.strs, sid, int.truncate(i)) {
-                Some(u) => Ok(val.box_i32(int.widen(u))),
-                None => Ok(val.NAN_CANON),
-            }
+            Ok(val.box_i32(int.narrow(str_unit(mut vm, sid, int.truncate(i))?)))
         }
     }
     if bid == B_STR_CODE_POINT_AT {
@@ -1503,10 +1501,7 @@ fn invoke_builtin(
             if i < 0 || i >= len {
                 return Ok(val.UNDEFINED)
             }
-            match str_js.code_point_at(vm.h.strs, sid, int.truncate(i)) {
-                Some(cp) => Ok(val.box_i32(int.truncate(cp))),
-                None => Ok(val.UNDEFINED),
-            }
+            Ok(val.box_i32(int.narrow(str_point(mut vm, sid, int.truncate(i))?)))
         }
     }
     if bid == B_STR_SLICE || bid == B_STR_SUBSTRING {
@@ -1555,12 +1550,12 @@ fn invoke_builtin(
             let needle = val.unbox_str(to_str_val(mut vm, arg_or(args, 0u64))?)
             let len: i64 = int.widen(str_js.utf16_len(vm.h.strs, hay))
             let from: u32 = int.narrow(order.max(0, search_start(mut vm, arg_or(args, 1), len)?))
-            let idx = str_js.index_of(vm.h.strs, hay, needle, from)
+            let found = str_find(mut vm, hay, needle, from, SearchOn)?
             Ok(
                 if bid == B_STR_INCLUDES {
-                    val.box_bool(idx >= 0i32)
+                    val.box_bool(option.is_some(found))
                 } else {
-                    val.box_i32(idx)
+                    found_index(found)
                 },
             )
         }
@@ -1582,7 +1577,7 @@ fn invoke_builtin(
             } else {
                 len
             }
-            Ok(val.box_i32(str_js.last_index_of(vm.h.strs, hay, needle, from)))
+            Ok(found_index(str_find(mut vm, hay, needle, from, SearchBack)?))
         }
     }
     if bid == B_STR_STARTS_WITH || bid == B_STR_ENDS_WITH {
@@ -1613,7 +1608,8 @@ fn invoke_builtin(
             } else {
                 at
             }
-            Ok(val.box_bool(str_js.matches_at(vm.h.strs, hay, needle, match_start)))
+            Ok(val
+                .box_bool(option.is_some(str_find(mut vm, hay, needle, match_start, SearchHere)?)))
         }
     }
     if bid == B_STR_TRIM || bid == B_STR_TRIM_START || bid == B_STR_TRIM_END {
@@ -1725,7 +1721,7 @@ fn invoke_builtin(
         return {
             let a = val.unbox_str(recv)
             let b = val.unbox_str(to_str_val(mut vm, arg_or(args, 0u64))?)
-            Ok(val.box_i32(str_js.cmp(vm.h.strs, a, b)))
+            Ok(val.box_i32(str_order(mut vm, a, b)?))
         }
     }
     if bid == B_STR_CONCAT {
@@ -2806,8 +2802,8 @@ fn invoke_builtin(
     }
     if bid == B_U8_SLICE {
         return {
-            let data: Bytes = clone(vm.h.bytes_list[int.widen(val.unbox_handle(recv))].data)
-            let len: i64 = int.narrow(list.len(data))
+            let len: i64 = int
+                .narrow(list.len(vm.h.bytes_list[int.widen(val.unbox_handle(recv))].data))
             let mut s: i64 = if list.len(args) >= 1u64 && args[0u64] != val.UNDEFINED {
                 val.widen_i64(val.to_int32(to_number(mut vm, args[0u64])?))
             } else {
@@ -2828,16 +2824,7 @@ fn invoke_builtin(
             } else {
                 e = order.min(e, len)
             }
-            let sub: Bytes = if s < e {
-                clone(list.slice(data, int.narrow(s), int.narrow(e)))
-            } else {
-                list.new()
-            }
-            let bid_h = match heap.alloc_bytes(mut vm.h, take sub) {
-                Ok(x) => x,
-                Error(take er) => return Err_range(mut vm, take er)
-            }
-            Ok(val.box_obj(val.KIND_BYTES, bid_h))
+            str_recode(mut vm, AskCut, recv, int.narrow(s), int.narrow(order.max(s, e)))
         }
     }
     if bid == B_TEXT_ENC_CTOR {
@@ -2856,12 +2843,13 @@ fn invoke_builtin(
     }
     if bid == B_TEXT_ENC_ENCODE {
         return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let bid_h = match heap.alloc_bytes(mut vm.h, string.into_bytes(take s)) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
+            let given = arg_or(args, 0u64)
+            let text = if given == val.UNDEFINED {
+                val.box_str(0)
+            } else {
+                to_str_val(mut vm, given)?
             }
-            Ok(val.box_obj(val.KIND_BYTES, bid_h))
+            str_recode(mut vm, AskEncode, text, 0, text_bytes(vm, text))
         }
     }
     if bid == B_TEXT_DEC_CTOR {
@@ -2884,38 +2872,30 @@ fn invoke_builtin(
             if !val.is_kind(a, val.KIND_BYTES) {
                 return alloc_str_val(mut vm, string.new())
             }
-            let bs: Bytes = clone(vm.h.bytes_list[int.widen(val.unbox_handle(a))].data)
-            let sid = match heap.alloc_str_bytes(mut vm.h, take bs) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_str(sid))
+            let size = list.len(vm.h.bytes_list[int.widen(val.unbox_handle(a))].data)
+            str_recode(mut vm, AskDecode, a, 0, size)
         }
     }
-    if bid == B_BTOA {
-        return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let mut encoded = string.new()
-            std.base64.encode(mut encoded, string.as_bytes(s))
-            alloc_str_val(mut vm, take encoded)
+    if bid == B_BTOA || bid == B_ATOB {
+        let text = to_str_val(mut vm, arg_or(args, 0u64))?
+        let kind = if bid == B_BTOA {
+            AskBtoa
+        } else {
+            AskAtob
         }
-    }
-    if bid == B_ATOB {
-        return {
-            let s = to_string_native(mut vm, arg_or(args, 0u64))?
-            let mut decoded: Bytes = list.new()
-            if !std.base64.decode(mut decoded, string.as_bytes(s)) {
-                return Err_syntax(
-                    mut vm,
-                    string.from("InvalidCharacterError: invalid base64 string"),
-                )
-            }
-            let sid = match heap.alloc_str_bytes(mut vm.h, take decoded) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            Ok(val.box_str(sid))
+        let made = str_recode(mut vm, kind, text, 0, text_bytes(vm, text))?
+        if made != val.UNDEFINED {
+            return Ok(made)
         }
+        return Error(make_error_obj(
+            mut vm,
+            "InvalidCharacterError",
+            if bid == B_BTOA {
+                "Invalid character"
+            } else {
+                "The string to be decoded is not correctly encoded."
+            },
+        ))
     }
     if bid == B_ERR_CTOR
         || bid == B_TYPE_ERR_CTOR

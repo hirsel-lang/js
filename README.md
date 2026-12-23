@@ -52,7 +52,10 @@ key, and 64 bytes of a string or number. Comparing two strings in the default
 sort, copying a byte array or a URL parameter pair in `structuredClone`, building
 a `Uint8Array` from a length or another byte array, and `String.raw` debit one step
 for each 64 bytes. So do trimming, padding, splitting on a string, and URI encoding
-and decoding once the text is over 64 bytes.
+and decoding once the text is over 64 bytes, and joining, comparing, slicing and
+searching strings, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `slice` of a byte
+array, a long string used as a key, and finding an index in text that is not ASCII.
+`s += x` copies `s`, so it debits steps for the whole new string.
 
 Some native operations run atomically. The work debit includes the step
 that admits the operation (with a minimum of one step):

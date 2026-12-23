@@ -26,7 +26,7 @@ fn string_finish_step(mut vm: Vm, mut work: StringFinishWork) -> Result[Callback
     }
     let size = list.len(work.raw)
     if size <= 48 {
-        let raw = str_js.join_halves(work.raw)
+        let raw = str_js.join_halves(replace(mut work.raw, list.new()))
         vm.h.heap_bytes -= size
         return match heap.alloc_str_bytes(mut vm.h, take raw) {
             Ok(id) => Ok(Complete(val.box_str(id))),

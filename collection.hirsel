@@ -136,7 +136,7 @@ fn coll_probe(
         let e = c.entries[at]
         if e.present && e.hash == h {
             points += coll_compare_points(vm, e.key, key)
-            if same_value_zero(vm, e.key, key) {
+            if both_nan(e.key, key) || equal_now(vm, e.key, key) {
                 return (Some(at), points)
             }
         }
@@ -163,7 +163,8 @@ fn coll_lookup(
 }
 
 /// Finds the entry index holding `key`, after admitting the lookup.
-pkg fn coll_find(mut vm: Vm, is_map: bool, id: u64, key: u64) -> Result[Option[u64], u64] {
+pkg fn coll_find(mut vm: Vm, is_map: bool, id: u64, given: u64) -> Result[Option[u64], u64] {
+    let key = canonical_key(mut vm, given)?
     let (h, hashing) = coll_hash(vm, key)
     let limit = coll_allowance(vm)
     let (
@@ -203,6 +204,8 @@ pkg fn coll_clear(mut vm: Vm, is_map: bool, id: u64) {
 /// entries migration moves go.
 pkg type CollPut: send {
     found: Option[u64],
+    // The key as it is kept.
+    key: u64,
     hash: u64,
     // The new index size, or 0 when the index keeps its size.
     grow: u64,
@@ -247,6 +250,7 @@ fn coll_plan(
     let (found, looked) = coll_lookup(vm, c, key, h, from, limit)
     let mut plan = CollPut(
         found: found,
+        key: key,
         hash: h,
         grow: 0,
         moved: list.new(),
@@ -297,7 +301,8 @@ fn coll_plan(
 }
 
 /// Plans putting `key`, admitting the plan's work before anything changes.
-pkg fn coll_plan_put(mut vm: Vm, is_map: bool, id: u64, key: u64) -> Result[CollPut, u64] {
+pkg fn coll_plan_put(mut vm: Vm, is_map: bool, id: u64, given: u64) -> Result[CollPut, u64] {
+    let key = canonical_key(mut vm, given)?
     let (h, hashing) = coll_hash(vm, key)
     let limit = coll_allowance(vm)
     let (
@@ -342,9 +347,14 @@ pkg fn coll_commit_put(
     is_map: bool,
     id: u64,
     take plan: CollPut,
-    key: u64,
+    given: u64,
     value: u64,
 ) -> Result[(), u64] {
+    let key = if val.is_str(given) {
+        plan.key
+    } else {
+        given
+    }
     if let Some(at) = plan.found {
         if is_map {
             heap.gc_shade(mut vm.h, value)

@@ -352,10 +352,11 @@ pkg fn json_write_step(
                     Getter(g) => return Ok(Invoke(g, work.replacer, list.new())),
                 }
             }
-            work.next_name += 1
             if val.is_number(item) || val.is_str(item) {
                 json_name(mut vm, mut work, item)?
-            } else if val.is_kind(item, val.KIND_OBJ) {
+            }
+            work.next_name += 1
+            if val.is_kind(item, val.KIND_OBJ) {
                 let kind = vm.h.objs[int.widen(val.unbox_handle(item))].sub_kind
                 if kind == heap.SUB_NUMBER || kind == heap.SUB_STRING_PROTO {
                     work.phase = ConvertName
@@ -372,9 +373,11 @@ pkg fn json_write_step(
                 return Err_type(mut vm, "cannot convert a Symbol")
             }
             let text = work.convert.string_hint
-            work.convert = coerce_start(val.UNDEFINED, false)
             if let ConvertName = work.phase {
                 json_name(mut vm, mut work, value)?
+            }
+            work.convert = coerce_start(val.UNDEFINED, false)
+            if let ConvertName = work.phase {
                 work.phase = ReadNames
             } else {
                 work.value = if text {

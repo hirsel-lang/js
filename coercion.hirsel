@@ -82,22 +82,24 @@ fn primitive_op_step(
     let op = work.op
     match coerce_step(mut vm, mut work.convert, reply)? {
         Complete(value) => {
+            let mut left = work.left
+            let mut right = value
             if !work.have_left {
-                work.left = value
-                work.have_left = true
+                left = value
+                right = work.right
                 if val.is_kind(value, val.KIND_SYMBOL) && numeric_operator(op) {
                     let _ = to_number(mut vm, value)?
                 }
-                if op != bc.OP_IN && converts_on_driver(vm, work.right) {
-                    work.convert = coerce_start(work.right, false)
+                if op != bc.OP_IN && converts_on_driver(vm, right) {
+                    work.left = value
+                    work.have_left = true
+                    work.convert = coerce_start(right, false)
                     work.convert.default_hint = op == bc.OP_ADD || op == bc.OP_EQ || op == bc.OP_NEQ
                     return Ok(Continue)
                 }
-            } else {
-                work.right = value
             }
             let destination = work.destination
-            let _ = prim_op(mut vm, op, destination, work.left, work.right)?
+            let _ = prim_op(mut vm, op, destination, left, right)?
             Ok(Complete(vm.regs[destination]))
         },
         take pending => Ok(take pending),
@@ -223,8 +225,7 @@ fn error_text_step(
         return Ok(Complete(work.name))
     }
     let sep = intern_or_throw(mut vm, ": ")?
-    let prefix = str_concat(mut vm, name, sep)?
-    Ok(Complete(val.box_str(str_concat(mut vm, prefix, message)?)))
+    Ok(Complete(val.box_str(str_join(mut vm, name, sep, message)?)))
 }
 
 fn coerce_primitive(value: u64) -> bool {
@@ -369,15 +370,18 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
     match work.phase {
         KeyedGetter => return Ok(Complete(option.unwrap(reply))),
         KeyedKey => {
-            match coerce_step(mut vm, mut work.convert, reply)? {
-                Complete(primitive) => {
-                    work.key = primitive
-                },
+            let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
+                Complete(value) => value,
                 take pending => return Ok(take pending),
             }
+            let name = if let ElemSet = work.op {
+                Some(to_prop_key(mut vm, primitive)?)
+            } else {
+                None
+            }
+            work.key = primitive
             work.phase = KeyedApply
-            if let ElemSet = work.op {
-                let key = to_prop_key(mut vm, work.key)?
+            if let Some(key) = name {
                 if keyed_converts_value(vm, work, key) {
                     work.convert = coerce_start(work.value, false)
                     work.phase = KeyedValue

@@ -424,7 +424,7 @@ pkg fn to_str_val(mut vm: Vm, v: u64) -> Result[u64, u64] {
         return Ok(v)
     }
     let s = to_string_native(mut vm, v)?
-    alloc_str_val(mut vm, take s)
+    text_value(mut vm, take s)
 }
 
 pkg fn str_to_number(s: String) -> f64 {
@@ -559,16 +559,21 @@ pkg fn to_prop_key(mut vm: Vm, v: u64) -> Result[u32, u64] {
         return Ok(heap.key_from_sym(val.unbox_handle(v)))
     }
     if val.is_str(v) {
-        let bs: Bytes = clone(str_js.raw_bytes(vm.h.strs, val.unbox_str(v)))
-        let id = intern_bytes(mut vm, take bs)?
-        return Ok(heap.key_from_str(id))
+        return Ok(heap.key_from_str(intern_text(mut vm, val.unbox_str(v))?))
     }
-    let s = to_string_native(mut vm, v)?
-    let id = intern_or_throw(mut vm, take s)?
-    Ok(heap.key_from_str(id))
+    let text = to_str_val(mut vm, v)?
+    Ok(heap.key_from_str(intern_text(mut vm, val.unbox_str(text))?))
 }
 
-pkg fn strict_eq(vm: Vm, a: u64, b: u64) -> bool {
+pkg fn strict_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
+    if val.is_str(a) && val.is_str(b) {
+        return str_same(mut vm, val.unbox_str(a), val.unbox_str(b))
+    }
+    Ok(equal_now(vm, a, b))
+}
+
+/// Strict equality without the charge for long strings, for callers that count it themselves.
+fn equal_now(vm: Vm, a: u64, b: u64) -> bool {
     if val.is_number(a) && val.is_number(b) {
         if val.is_i32(a) && val.is_i32(b) {
             return val.unbox_i32(a) == val.unbox_i32(b)
@@ -590,28 +595,33 @@ pkg fn strict_eq(vm: Vm, a: u64, b: u64) -> bool {
     false
 }
 
-pkg fn same_value_zero(vm: Vm, a: u64, b: u64) -> bool {
-    if val.is_f64(a) && val.is_f64(b) {
-        if std.float.is_nan(float.from_bits64(a)) && std.float.is_nan(float.from_bits64(b)) {
-            return true
-        }
-    }
-    strict_eq(vm, a, b)
+fn both_nan(a: u64, b: u64) -> bool {
+    val.is_f64(a)
+        && val.is_f64(b)
+        && std.float.is_nan(float.from_bits64(a))
+        && std.float.is_nan(float.from_bits64(b))
 }
 
-pkg fn same_value(vm: Vm, a: u64, b: u64) -> bool {
+pkg fn same_value_zero(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
+    if both_nan(a, b) {
+        return Ok(true)
+    }
+    strict_eq(mut vm, a, b)
+}
+
+pkg fn same_value(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     if val.is_number(a) && val.is_number(b) {
         let fa = val.unbox_f64(a)
         let fb = val.unbox_f64(b)
         if std.float.is_nan(fa) && std.float.is_nan(fb) {
-            return true
+            return Ok(true)
         }
         if float.eq(fa, 0.0) && float.eq(fb, 0.0) {
-            return (float.to_bits64(fa) >> 63u64) == (float.to_bits64(fb) >> 63u64)
+            return Ok((float.to_bits64(fa) >> 63u64) == (float.to_bits64(fb) >> 63u64))
         }
-        return float.eq(fa, fb)
+        return Ok(float.eq(fa, fb))
     }
-    strict_eq(vm, a, b)
+    strict_eq(mut vm, a, b)
 }
 
 // Compare a BigInt on the left with a primitive on the right. Invalid
@@ -655,10 +665,10 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
         return Ok(true)
     }
     if val.is_number(a) && val.is_number(b) {
-        return Ok(strict_eq(vm, a, b))
+        return strict_eq(mut vm, a, b)
     }
     if val.is_str(a) && val.is_str(b) {
-        return Ok(strict_eq(vm, a, b))
+        return strict_eq(mut vm, a, b)
     }
     if val.is_bool(a) && val.is_bool(b) {
         return Ok(a == b)
@@ -703,7 +713,7 @@ pkg fn abstract_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     if (val.is_number(a) || val.is_str(a)) && val.is_kind(b, val.KIND_BIGINT) {
         return Ok(compare_big(mut vm, b, a)? == Some(0i32))
     }
-    Ok(strict_eq(vm, a, b))
+    strict_eq(mut vm, a, b)
 }
 
 // ---- Date ISO formatting & URLSearchParams encoding ----

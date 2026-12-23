@@ -550,8 +550,14 @@ fn define_descriptor(mut vm: Vm, w: CreateWork) -> Result[(), u64] {
         if configurable
             || enumerable != old.enumerable
             || pair != was_pair
-            || (pair && (!same_value(vm, previous, first) || !same_value(vm, setter, second)))
-            || (!pair && !old_writable && (writable || !same_value(vm, previous, first))) {
+            || (
+                pair
+                    && (
+                        !same_value(mut vm, previous, first)?
+                            || !same_value(mut vm, setter, second)?
+                    )
+            )
+            || (!pair && !old_writable && (writable || !same_value(mut vm, previous, first)?)) {
             return Err_type(mut vm, "Cannot redefine non-configurable property")
         }
         if frozen {
@@ -597,7 +603,11 @@ fn install_descriptor(mut vm: Vm, mut w: CreateWork) -> Result[CallbackNext, u64
             || w.fields[4] != val.HOLE
             || w.fields[5] != val.HOLE
             || (
-                fixed && (!same_value(vm, value, before) || descriptor_flag(vm, w.fields[3], false))
+                fixed
+                    && (
+                        !same_value(mut vm, value, before)?
+                            || descriptor_flag(vm, w.fields[3], false)
+                    )
             ) {
             return Err_type(mut vm, "Cannot redefine RegExp lastIndex")
         }
@@ -758,7 +768,11 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
                 w.fields[i] = w.pending[w.cursor + 1 + i]
             }
             w.cursor += 7
-            install_descriptor(mut vm, mut w)
+            let next = install_descriptor(mut vm, mut w)
+            if vm.deferred_unit {
+                w.cursor -= 7
+            }
+            take next
         },
         NextDescriptor => {
             if w.cursor == w.count {

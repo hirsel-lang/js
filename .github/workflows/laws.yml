@@ -36,6 +36,7 @@ jobs:
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
         hirsel.ai/js@1/laws/law_long_values_across_polls
+        hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
@@ -60,6 +61,7 @@ jobs:
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
         hirsel.ai/js@1/laws/law_long_values_across_polls
+        hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile

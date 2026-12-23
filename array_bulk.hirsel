@@ -171,14 +171,21 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         return bulk_result(mut vm, mut work)
     }
     let at: u64 = int.narrow(work.cursor)
+    // Index coercion may have changed the receiver after length was read.
+    let present = at < list.len(vm.h.arrs[aid].elems)
+    let value = array_property(vm, aid, at)
+    let found = if bid == B_ARR_INCLUDES {
+        same_value_zero(mut vm, element_value(value), work.value)?
+    } else if bid == B_ARR_INDEX_OF || descending {
+        value != val.HOLE && strict_eq(mut vm, value, work.value)?
+    } else {
+        false
+    }
     if descending {
         work.cursor -= 1
     } else {
         work.cursor += 1
     }
-    // Index coercion may have changed the receiver after length was read.
-    let present = at < list.len(vm.h.arrs[aid].elems)
-    let value = array_property(vm, aid, at)
     if bid == B_ARR_FILL {
         if is_frozen(vm, work.recv) {
             return Err_type(mut vm, "cannot fill a frozen array")
@@ -213,21 +220,14 @@ pkg fn bulk_array_step(mut vm: Vm, mut work: BulkArrayWork) -> Result[CallbackNe
         vm.h.arrs[aid].elems[opposite] = value
         return Ok(Continue)
     }
-    if bid == B_ARR_INCLUDES {
+    if bid == B_ARR_INCLUDES || bid == B_ARR_INDEX_OF || descending {
         return Ok(
-            if same_value_zero(vm, element_value(value), work.value) {
+            if !found {
+                Continue
+            } else if bid == B_ARR_INCLUDES {
                 Complete(val.TRUE)
             } else {
-                Continue
-            },
-        )
-    }
-    if bid == B_ARR_INDEX_OF || descending {
-        return Ok(
-            if value != val.HOLE && strict_eq(vm, value, work.value) {
                 Complete(array_index(at))
-            } else {
-                Continue
             },
         )
     }

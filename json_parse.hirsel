@@ -15,7 +15,8 @@ pkg type JpPhase: key + send =
     | JpKey
     | JpColon
     | JpText(bool)
-    | JpPublish
+    | JpPublish(bool)
+    | JpNameKey
     | JpNumber
     | JpDigits
     | JpAfter
@@ -50,6 +51,9 @@ pkg type JsonParse: send {
     text: StringFinishWork,
     text_bytes: u64,
     halves: bool,
+    // How many equal strings a long key was compared with, and how far with the next.
+    others: u64,
+    same: u64,
     numeral: JpNumeral,
     result: u64,
     preserve_bigint: bool,
@@ -89,6 +93,8 @@ fn json_parse_start(preserve_bigint: bool) -> JsonParse {
         text: string_finish_start(list.new()),
         text_bytes: 0,
         halves: false,
+        others: 0,
+        same: 0,
         numeral: jp_numeral(0),
         result: val.UNDEFINED,
         preserve_bigint: preserve_bigint,
@@ -412,7 +418,7 @@ fn json_read(mut p: JsonParse, raw: Bytes) -> Result[JpToken, String] {
                 return Ok(JpPending)
             },
             JpDigits => return jp_digits(mut p, raw),
-            JpPublish => return Ok(JpPublishing),
+            JpPublish(_) | JpNameKey => return Ok(JpPublishing),
             _ => (),
         }
         while p.at < stop
@@ -520,6 +526,35 @@ fn jp_intern(mut vm: Vm, mut p: JsonParse) -> Result[u32, String] {
     Ok(id)
 }
 
+/// One step of replacing a long key by the interned string equal to it, if there is one.
+fn jp_name_key(mut vm: Vm, mut p: JsonParse) -> Result[(), String] {
+    let top = list.len(p.frames) - 1
+    let key = p.frames[top].key
+    let Some(
+        other,
+    ) = str_js.long_with_hash(vm.h.strs, str_js.hash_of(vm.h.strs, key), p.others) else {
+        heap.charge(mut vm.h, str_js.ENTRY_BYTES)?
+        str_js.promote(mut vm.h.strs, key)
+        p.phase = JpColon
+        return Ok(())
+    }
+    let size = str_js.byte_len(vm.h.strs, key)
+    let end = order.min(p.same + TEXT_STEP, size)
+    if size != str_js.byte_len(vm.h.strs, other)
+        || !str_js.same_slice(vm.h.strs, key, other, p.same, end) {
+        p.others += 1
+        p.same = 0
+        return Ok(())
+    }
+    p.same = end
+    if end == size {
+        str_js.keep(mut vm.h.strs, other)
+        p.frames[top].key = other
+        p.phase = JpColon
+    }
+    Ok(())
+}
+
 fn jp_place(mut vm: Vm, mut p: JsonParse, value: u64) -> Result[(), String] {
     p.phase = JpAfter
     let depth = list.len(p.frames)
@@ -599,7 +634,9 @@ fn json_apply(mut vm: Vm, mut p: JsonParse, take token: JpToken) -> Result[bool,
         JpShut => jp_shut(mut vm, mut p)?,
         JpTextEnd(is_key) => {
             jp_charge_text(mut vm, mut p)?
-            if is_key {
+            if list.len(p.text.raw) > str_js.SHORT_TEXT {
+                p.phase = JpPublish(is_key)
+            } else if is_key {
                 let key = jp_intern(mut vm, mut p)?
                 let top = list.len(p.frames) - 1
                 p.frames[top].key = key
@@ -608,15 +645,24 @@ fn json_apply(mut vm: Vm, mut p: JsonParse, take token: JpToken) -> Result[bool,
                 let text = jp_intern(mut vm, mut p)?
                 jp_place(mut vm, mut p, val.box_str(text))?
             } else {
-                p.phase = JpPublish
+                p.phase = JpPublish(false)
             }
         },
+        JpPublishing if p.phase == JpNameKey => jp_name_key(mut vm, mut p)?,
         JpPublishing => match string_finish_step(mut vm, mut p.text) {
             Ok(Complete(value)) => {
                 p.text = string_finish_start(list.new())
                 p.text_bytes = 0
                 p.halves = false
-                jp_place(mut vm, mut p, value)?
+                if p.phase == JpPublish(true) {
+                    let top = list.len(p.frames) - 1
+                    p.frames[top].key = val.unbox_str(value)
+                    p.others = 0
+                    p.same = 0
+                    p.phase = JpNameKey
+                } else {
+                    jp_place(mut vm, mut p, value)?
+                }
             },
             Ok(_) => {
                 p.text_bytes = list.len(p.text.raw)

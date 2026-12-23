@@ -102,6 +102,7 @@ pkg opaque type Vm: send {
     key_prototype: u32,
     key_name: u32,
     key_last_index: u32,
+    key_exec: u32,
     done: Option[js.CellOutcome]
 }
 
@@ -309,6 +310,7 @@ pkg fn start(
         key_prototype: 0,
         key_name: 0,
         key_last_index: 0,
+        key_exec: 0,
         done: None,
     )
     if let Error(_) = install_builtins(mut vm) {
@@ -972,7 +974,7 @@ fn ordinary_prototype(mut vm: Vm, fn_v: u64) -> Result[u32, u64] {
         return Ok(current)
     }
     let pid: u64 = int.widen(vm.h.closures[cid].proto_idx)
-    if vm.h.closures[cid].home != val.UNDEFINED
+    if (vm.h.closures[cid].home != val.UNDEFINED && !vm.prog.protos[pid].is_generator)
         || vm.prog.protos[pid].is_arrow
         || vm.prog.protos[pid].is_async {
         return Ok(heap.NO_HANDLE)
@@ -2528,7 +2530,16 @@ fn exec_op(
             } else {
                 home
             }
-            let parent = parent_value(vm, owner)
+            let held = if op == bc.OP_SUPER_INDEX {
+                bc.dec_c(ins)
+            } else {
+                0
+            }
+            let parent = if held == 0 {
+                parent_value(vm, owner)
+            } else {
+                vm.regs[base + held]
+            }
             let key = if op == bc.OP_SUPER_INDEX {
                 let kv = vm.regs[base + bc.dec_b(ins)]
                 if converts_on_driver(vm, kv) {
@@ -2548,14 +2559,8 @@ fn exec_op(
             Ok(None)
         },
         107u32 => {
-            let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
             let receiver = vm.regs[base + a]
-            let owner = if home == val.UNDEFINED {
-                receiver
-            } else {
-                home
-            }
-            let parent = parent_value(vm, owner)
+            let parent = vm.regs[base + a + 1]
             let key = to_prop_key(mut vm, vm.regs[base + bc.dec_b(ins)])?
             let value = vm.regs[base + bc.dec_c(ins)]
             let scratch = base + int.widen(vm.prog.protos[p_idx].max_regs)
@@ -2563,6 +2568,16 @@ fn exec_op(
             Ok(None)
         },
         79u32 => {
+            if bc.dec_b(ins) == 1 {
+                let home = vm.h.closures[int.widen(vm.frames[fidx].closure)].home
+                let owner = if home == val.UNDEFINED {
+                    vm.regs[base + a - 1]
+                } else {
+                    home
+                }
+                vm.regs[base + a] = parent_value(vm, owner)
+                return Ok(None)
+            }
             let binding = vm.frames[fidx].this_val
             let active = if this_binding(vm, binding) {
                 get_prop_by_str(mut vm, binding, "active")?
@@ -3920,14 +3935,15 @@ fn dispatch_call(
         return Ok(())
     }
     let cid = val.unbox_handle(fn_v)
+    let pr_idx = vm.h.closures[int.widen(cid)].proto_idx
+    let generator = vm.prog.protos[int.widen(pr_idx)].is_generator
     if !is_new
         && vm.h.closures[int.widen(cid)].home != val.UNDEFINED
         && vm.h.closures[int.widen(cid)].class_proto != heap.NO_HANDLE
+        && !generator
         && !is_super_call(vm, this_v) {
         return Err_type(mut vm, string.from("Class constructor cannot be invoked without 'new'"))
     }
-    let pr_idx = vm.h.closures[int.widen(cid)].proto_idx
-    let generator = vm.prog.protos[int.widen(pr_idx)].is_generator
     if is_new
         && (
             generator

@@ -122,6 +122,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     vm.key_prototype = heap.key_from_str(heap.intern_str(mut vm.h, "prototype")?)
     vm.key_name = heap.key_from_str(heap.intern_str(mut vm.h, "name")?)
     vm.key_last_index = heap.key_from_str(heap.intern_str(mut vm.h, "lastIndex")?)
+    vm.key_exec = heap.key_from_str(heap.intern_str(mut vm.h, "exec")?)
     let empty = val.box_str(heap.intern_str(mut vm.h, "")?)
     let iterator = heap.key_from_sym(heap.SYM_ITERATOR)
     let to_primitive = heap.key_from_sym(heap.SYM_TO_PRIMITIVE)
@@ -143,12 +144,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(
         mut vm,
         mut p,
-        [
-            ("call", B_FN_CALL),
-            ("apply", B_FN_APPLY),
-            ("bind", B_FN_BIND),
-            ("toString", B_OBJ_PROTO_TO_STR),
-        ],
+        [("call", B_FN_CALL), ("apply", B_FN_APPLY), ("bind", B_FN_BIND), ("toString", B_FN_TEXT)],
     )?
     heap.object_members_finish(mut vm.h, methods, take p)
     let thrower = mk_native(mut vm, B_THROW_TYPE_ERROR, "")?
@@ -255,7 +251,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
             ("keys", B_ARR_KEYS),
             ("with", B_ARR_WITH),
             ("toSpliced", B_ARR_TO_SPLICED),
-            ("toString", B_ARR_JOIN),
+            ("toString", B_ARR_TEXT),
             ("toLocaleString", B_ARR_TO_LOCALE),
         ],
     )?
@@ -567,7 +563,7 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     method_members(
         mut vm,
         mut p,
-        [("test", B_RE_TEST), ("exec", B_RE_EXEC), ("toString", B_OBJ_PROTO_TO_STR)],
+        [("test", B_RE_TEST), ("exec", B_RE_EXEC), ("toString", B_RE_TEXT)],
     )?
     install_class(mut vm, "RegExp", vm.h.proto_regex, take p, heap.object_members())?
 
@@ -614,7 +610,16 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
 
     let typed_array_proto = heap.alloc_obj(mut vm.h, proto_object)?
     let mut tp = heap.object_members()
-    method_members(mut vm, mut tp, [("slice", B_U8_SLICE), ("subarray", B_U8_SLICE)])?
+    method_members(
+        mut vm,
+        mut tp,
+        [
+            ("slice", B_U8_SLICE),
+            ("subarray", B_U8_SLICE),
+            ("join", B_ARR_JOIN),
+            ("toString", B_ARR_TEXT),
+        ],
+    )?
     getter_member(mut vm, mut tp, "length", B_U8_LENGTH)?
     getter_member(mut vm, mut tp, "byteLength", B_U8_BYTE_LENGTH)?
     heap.object_members_finish(mut vm.h, typed_array_proto, take tp)
@@ -635,7 +640,11 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
 
     let object = heap.alloc_obj(mut vm.h, vm.h.proto_iterator)?
     vm.h.proto_generator = object
+    let generator_functions = heap.alloc_obj(mut vm.h, vm.h.proto_function)?
+    vm.h.proto_gen_fn = generator_functions
     let mut p = heap.object_members()
+    let constructor = heap.key_from_str(heap.intern_str(mut vm.h, "constructor")?)
+    member(mut vm, mut p, constructor, val.box_obj(val.KIND_OBJ, generator_functions), false, true)?
     method_members(
         mut vm,
         mut p,
@@ -645,8 +654,6 @@ pkg fn install_intrinsics(mut vm: Vm) -> Result[(), String] {
     member(mut vm, mut p, to_string_tag, gen_tag, false, true)?
     heap.object_members_finish(mut vm.h, vm.h.proto_generator, take p)
 
-    let object = heap.alloc_obj(mut vm.h, vm.h.proto_function)?
-    vm.h.proto_gen_fn = object
     let mut p = heap.object_members()
     member(
         mut vm,
@@ -790,7 +797,10 @@ fn native_arity(native: heap.JsNative) -> u64 {
         || bid == B_URLP_ENTRIES
         || (bid >= B_TEXT_ENC_CTOR && bid <= B_TEXT_DEC_DECODE)
         || (bid >= B_CONSOLE_LOG && bid <= B_CONSOLE_INFO)
-        || native.name == "toString" && bid == B_ARR_JOIN
+        || bid == B_FN_TEXT
+        || bid == B_RE_TEXT
+        || bid == B_ARR_TEXT
+        || bid == B_BIGINT_TO_STR
         || native.name == "toISOString"
         || native.name == "toLocaleString" {
         return 0

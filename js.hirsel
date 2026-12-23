@@ -40,7 +40,7 @@ fn retained_program_bytes(program: bc.CompiledProgram) -> u64 {
         total += 24 + string.byte_len(name)
     }
     for proto in program.protos {
-        total += 192
+        total += 200
             + string.byte_len(proto.name)
             + list.len(proto.code) * 4
             + list.len(proto.spans) * 8

@@ -81,14 +81,16 @@ pkg type FnDef: send {
     is_async: bool,
     is_generator: bool,
     is_arrow: bool,
-    span: val.Span
+    span: val.Span,
+    text: val.Span // the whole definition in the source
 }
 
 pkg type ClassDef: send {
     name: Option[String],
     super_expr: Option[u32],
     members: List[ClassMember],
-    span: val.Span
+    span: val.Span,
+    text: val.Span
 }
 
 pkg type PatProp: send =

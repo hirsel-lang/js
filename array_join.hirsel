@@ -52,6 +52,19 @@ fn join_push(
     Ok(())
 }
 
+/// Whether an array inside another one still has the built-in `toString` and `join`, so its
+/// elements can go straight into the same text.
+fn joins_natively(mut vm: Vm, array: u64) -> Result[bool, u64] {
+    for (name, builtin) in [("toString", B_ARR_TEXT), ("join", B_ARR_JOIN)] {
+        let key = intern_or_throw(mut vm, string.from(name))?
+        match read_prop(mut vm, array, key)? {
+            Value(method) if native_is(vm, method, builtin) => (),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 fn start_join_work(mut vm: Vm, recv: u64, args: List[u64], locale: bool) -> Result[JoinWork, u64] {
     let width = list.len(vm.h.arrs[int.widen(val.unbox_handle(recv))].elems)
     start_join_width(mut vm, recv, arg_or(args, 0), width, locale)
@@ -175,7 +188,7 @@ fn join_step(mut vm: Vm, mut work: JoinWork, reply: Option[u64]) -> Result[Callb
                     },
                 }
             }
-            if val.is_kind(value, val.KIND_ARR) {
+            if val.is_kind(value, val.KIND_ARR) && joins_natively(mut vm, value)? {
                 for ancestor in work.stack {
                     if ancestor.array == value {
                         return Ok(Continue)

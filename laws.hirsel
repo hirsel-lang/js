@@ -265,6 +265,12 @@ fn law_closures_scoping_hoisting_destructuring() -> Result[(), ()] {
         string.from("let a = null; a ??= 5; a &&= 10; let b = 0; b ||= 7; return [a, b]"),
         string.from("[10,7]"),
     )
+    // A closure in the parameter list keeps the parameter when the body declares the name again
+    // (ECMA-262 10.2.11, step 28). Without such a closure the two are one binding.
+    assert_js(
+        "function f(p, q = () => p) { var p; const first = p; p = 2; return [first, p, q()]; } function g({ a }, q = () => a) { function a() {} return [typeof a, q()]; } class C { constructor(p, q = () => p) { var p = 3; this.r = [p, q()]; } } function* h(p, q = () => p) { var p = 4; yield p; yield q(); } function k(p, q = () => p) { p = 5; return q(); } return [f(1), g({ a: 1 }), new C(1).r, [...h(1)], k(1)]",
+        "[[1,2,1],[\"function\",1],[3,1],[4,1],5]",
+    )
     Ok(())
 }
 
@@ -327,6 +333,16 @@ fn law_classes_typescript_accessors() -> Result[(), ()] {
     assert_js(
         "const r = []; for (const F of [Math.abs, [].map, JSON.parse, encodeURI, parseInt.bind(null), Symbol, BigInt]) { try { new F('1'); r.push('new'); } catch (e) { r.push(e.name); } } for (const F of [Math.abs, Symbol, BigInt]) { try { class A extends F {} r.push('class'); new A('1'); } catch (e) { r.push(e.name); } } return r",
         "[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"class\",\"TypeError\",\"class\",\"TypeError\"]",
+    )
+    // A function's text is its definition as written, with its types and without modifiers.
+    assert_js(
+        "const f = async (x: number) => x; class A { public static async *g ( ) { } private get v(): number { return 1; } } const v = Object.getOwnPropertyDescriptor(A.prototype, 'v').get; return [f, A.g, v, A, Math.max, f.bind(null)].map(String)",
+        "[\"async (x: number) => x\",\"async *g ( ) { }\",\"get v(): number { return 1; }\",\"class A { public static async *g ( ) { } private get v(): number { return 1; } }\",\"function max() { [native code] }\",\"function () { [native code] }\"]",
+    )
+    // A replaced method on a built-in prototype decides the text and number of its instances.
+    assert_js(
+        "Map.prototype.toString = () => 'M'; RegExp.prototype.toString = () => 'R'; Function.prototype.valueOf = () => 3; Uint8Array.prototype.join = () => 'U'; return [`${new Map}`, /a/ + '', (() => 1) * 2, String(new Uint8Array(1))]",
+        "[\"M\",\"R\",6,\"U\"]",
     )
     Ok(())
 }
@@ -3173,6 +3189,18 @@ fn law_codemode_builtin_registry_metering() -> Result[(), ()] {
             ),
         ),
     )
+    let mut long_function = string.from("const f = () => { /* ")
+    string.push_repeat(mut long_function, "x", 4000)
+    string.push(mut long_function, " */ }; f.toString()")
+    list.push(mut table, (351u32, take long_function))
+    list.push(
+        mut table,
+        (
+            352u32,
+            string.from("const a = []; for (let i = 0; i < 100; i++) a.push(i); a.toString()"),
+        ),
+    )
+    list.push(mut table, (353u32, string.from("new RegExp('a'.repeat(4000)).toString()")))
     let mut id: u32 = 1
     while id < vm.BUILTIN_END {
         let mut entries: u64 = 0

@@ -48,6 +48,7 @@ type FnCompiler: send {
     is_async: bool,
     is_generator: bool,
     is_arrow: bool,
+    text: val.Span,
     arguments_pc: Option[u32],
     code: List[u32],
     spans: List[val.Span],
@@ -88,6 +89,7 @@ fn new_fn_comp(
     is_arrow: bool,
     field_initializer: bool,
     derived_constructor: bool,
+    text: val.Span,
 ) -> FnCompiler {
     FnCompiler(
         name: take name,
@@ -96,6 +98,7 @@ fn new_fn_comp(
         is_async: is_async,
         is_generator: is_gen,
         is_arrow: is_arrow,
+        text,
         arguments_pc: None,
         code: list.new(),
         spans: list.new(),
@@ -622,6 +625,48 @@ fn prepare_block_lexicals(
     Ok(())
 }
 
+/// Gives a body `var` or function a binding of its own where it repeats a parameter that a closure
+/// in the parameter list captured (ECMA-262 10.2.11, step 28). Otherwise the two can share one.
+fn separate_vars(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
+    let idx = cur_idx(c)
+    let mut captured = false
+    for local in c.stack[idx].locals {
+        captured = captured || local.is_captured
+    }
+    if !captured {
+        return Ok(())
+    }
+    let mut names: List[String] = list.new()
+    collect_hoisted_vars(c.tree, stmts, mut names)
+    for sid in stmts {
+        if let SFn(fidx) = c.tree.stmts[int.widen(sid)].kind {
+            if let Some(name) = c.tree.fns[int.widen(fidx)].name {
+                list.push(mut names, clone(name))
+            }
+        }
+    }
+    for name in names {
+        val.compile_charge(mut c.meter, 1, 0)
+        if local_in_scope(c.stack[idx], name) == None {
+            continue
+        }
+        let Some((at, from, _, _)) = resolve_local_in(c.stack[idx], name) else {
+            continue
+        }
+        if !c.stack[idx].locals[at].is_captured {
+            continue
+        }
+        let reg = alloc_reg(mut c, sp)?
+        let depth = c.stack[idx].scope_depth
+        list.push(
+            mut c.stack[idx].locals,
+            Local(name: clone(name), reg, depth, is_const: false, is_captured: false, tdz: false),
+        )
+        let _ = emit(mut c, bc.enc_abc(bc.OP_MOV, reg, from, 0u32), sp)
+    }
+    Ok(())
+}
+
 fn hoist_block(mut c: Compiler, stmts: List[u32], sp: val.Span) -> Result[(), val.Diagnostic] {
     let mut vars: List[String] = list.new()
     collect_hoisted_vars(c.tree, stmts, mut vars)
@@ -725,6 +770,7 @@ fn begin_main(mut c: Compiler) {
             is_async: true,
             is_generator: false,
             is_arrow: false,
+            text: val.Span(start: 0u32, end: 0u32),
             code: list.new(),
             spans: list.new(),
             consts: list.new(),
@@ -734,7 +780,18 @@ fn begin_main(mut c: Compiler) {
         ),
     )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack, new_fn_comp(string.from("<main>"), true, false, false, false, false))
+    list.push(
+        mut c.stack,
+        new_fn_comp(
+            string.from("<main>"),
+            true,
+            false,
+            false,
+            false,
+            false,
+            val.Span(start: 0u32, end: 0u32),
+        ),
+    )
 }
 
 fn compile_body(mut c: Compiler) -> Result[u32, val.Diagnostic] {
@@ -824,6 +881,7 @@ pkg fn compile_prelude(
         c.stack[0].spans[i] = empty
     }
     for p in 0u64 .. list.len(c.protos) {
+        c.protos[p].text = empty
         for i in 0u64 .. list.len(c.protos[p].spans) {
             c.protos[p].spans[i] = empty
         }
@@ -880,6 +938,7 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
         is_async: ia,
         is_generator: ig,
         is_arrow: iar,
+        text,
         code: take cd,
         spans: take sps,
         consts: take ks,
@@ -896,6 +955,7 @@ fn finish_proto(take fc: FnCompiler) -> bc.FnProto {
         is_async: ia,
         is_generator: ig,
         is_arrow: iar,
+        text,
         code: take cd,
         spans: take sps,
         consts: take ks,
@@ -1024,6 +1084,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
             is_async: fdef.is_async,
             is_generator: fdef.is_generator,
             is_arrow: fdef.is_arrow,
+            text: fdef.text,
             code: list.new(),
             spans: list.new(),
             consts: list.new(),
@@ -1037,7 +1098,15 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
     list.push(
         mut c.stack,
-        new_fn_comp(take fname, fdef.is_async, fdef.is_generator, fdef.is_arrow, field, derived),
+        new_fn_comp(
+            take fname,
+            fdef.is_async,
+            fdef.is_generator,
+            fdef.is_arrow,
+            field,
+            derived,
+            fdef.text,
+        ),
     )
     // Allocate registers 0..param_count for incoming arguments
     // Neither yield nor await is an expression in a parameter initializer.
@@ -1108,6 +1177,7 @@ fn compile_fn_def(mut c: Compiler, fidx: u32, expression: bool) -> Result[u32, v
             let _ = emit(mut c, bc.enc_abc(bc.OP_RET, r, 0u32, 0u32), fdef.span)
         },
         BBlock(stmts) => {
+            separate_vars(mut c, stmts, fdef.span)?
             hoist_block(mut c, stmts, fdef.span)?
             for sid in stmts {
                 compile_stmt(mut c, sid)?
@@ -2289,7 +2359,7 @@ type AssignmentRef =
     | NamedRef(u32, String)
     | PrivateRef(u32, u32)
     | IndexedRef(u32, u32)
-    | SuperRef(u32, u32)
+    | SuperRef(u32, u32) // the parent is in the register after the receiver
 
 fn assignment_ref(
     mut c: Compiler,
@@ -2309,6 +2379,8 @@ fn assignment_ref(
             let or = alloc_reg(mut c, sp)?
             if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
                 let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, or, 0, 0), sp)
+                let parent = alloc_reg(mut c, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, parent, 1u32, 0u32), sp)
                 if let Some(dst) = read {
                     let cid = add_str_const_s(mut c, prop)
                     let _ = emit(mut c, bc.enc_abx(bc.OP_SUPER_GET, dst, cid), sp)
@@ -2334,11 +2406,19 @@ fn assignment_ref(
         },
         EIndex(obj_e, idx_e, false) => {
             let or = alloc_reg(mut c, sp)?
-            let ir = alloc_reg(mut c, sp)?
             if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
-                emit_super_index(mut c, or, ir, idx_e, read, sp)?
-                return Ok(SuperRef(or, ir))
+                let parent = alloc_reg(mut c, sp)?
+                let key = alloc_reg(mut c, sp)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, or, 0u32, 0u32), sp)
+                compile_expr_into(mut c, idx_e, key)?
+                let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_SUPER_PROTO, parent, 1u32, 0u32), sp)
+                if let Some(dst) = read {
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, key, key, 0u32), sp)
+                    let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_INDEX, dst, key, parent), sp)
+                }
+                return Ok(SuperRef(or, key))
             }
+            let ir = alloc_reg(mut c, sp)?
             compile_expr_into(mut c, obj_e, or)?
             compile_expr_into(mut c, idx_e, ir)?
             if let Some(dst) = read {
@@ -2357,15 +2437,13 @@ fn emit_super_index(
     receiver: u32,
     key: u32,
     expr: u32,
-    read: Option[u32],
+    dst: u32,
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
-    // GetThisBinding precedes evaluation of the key, even for an assignment.
+    // GetThisBinding precedes evaluation of the key.
     let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0u32, 0u32), sp)
     compile_expr_into(mut c, expr, key)?
-    if let Some(dst) = read {
-        let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_INDEX, dst, key, 0u32), sp)
-    }
+    let _ = emit(mut c, bc.enc_abc(bc.OP_SUPER_INDEX, dst, key, 0u32), sp)
     Ok(())
 }
 
@@ -2530,6 +2608,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
             None
         },
         cdef.super_expr != None,
+        cdef.text,
         sp,
     )?
     let _ = emit(mut c, bc.enc_abx(bc.OP_CLOSURE, dst, ctor_pid), sp)
@@ -2693,11 +2772,27 @@ fn compile_static_fields(
     val.compile_charge(mut c.meter, 0, bytes[bc.FnProto] + bytes[FnCompiler])
     list.push(
         mut c.protos,
-        finish_proto(new_fn_comp(string.new(), false, false, false, true, false)),
+        finish_proto(new_fn_comp(
+            string.new(),
+            false,
+            false,
+            false,
+            true,
+            false,
+            val.Span(start: 0u32, end: 0u32),
+        )),
     )
     list.push(
         mut c.stack,
-        new_fn_comp(string.from("<static fields>"), false, false, false, true, false),
+        new_fn_comp(
+            string.from("<static fields>"),
+            false,
+            false,
+            false,
+            true,
+            false,
+            val.Span(start: 0u32, end: 0u32),
+        ),
     )
     let receiver = alloc_reg(mut c, sp)?
     let _ = emit(mut c, bc.enc_abc(bc.OP_LOAD_THIS, receiver, 0u32, 0u32), sp)
@@ -2716,6 +2811,7 @@ fn compile_class_ctor(
     inst_fields: List[(ast.PropKey, Option[u32])],
     template: Option[u32],
     has_super: bool,
+    text: val.Span,
     sp: val.Span,
 ) -> Result[u32, val.Diagnostic] {
     let pid: u32 = int.narrow(list.len(c.protos))
@@ -2734,6 +2830,7 @@ fn compile_class_ctor(
             is_async: false,
             is_generator: false,
             is_arrow: false,
+            text: val.Span(start: 0u32, end: 0u32),
             code: list.new(),
             spans: list.new(),
             consts: list.new(),
@@ -2743,7 +2840,7 @@ fn compile_class_ctor(
         ),
     )
     val.compile_charge(mut c.meter, 0, bytes[FnCompiler])
-    list.push(mut c.stack, new_fn_comp(take cname, false, false, false, false, has_super))
+    list.push(mut c.stack, new_fn_comp(take cname, false, false, false, false, has_super, text))
     if has_super {
         let _ = emit(mut c, bc.enc_abc(bc.OP_BEGIN_DERIVED, 0u32, 0u32, 0u32), sp)
         if ctor_fn != None {
@@ -2802,6 +2899,7 @@ fn compile_class_ctor(
         }
         match fdef.body {
             BBlock(stmts) => {
+                separate_vars(mut c, stmts, sp)?
                 hoist_block(mut c, stmts, sp)?
                 for s in stmts {
                     compile_stmt(mut c, s)?
@@ -3322,7 +3420,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
             let or = alloc_reg(mut c, sp)?
             if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
                 let key = alloc_reg(mut c, sp)?
-                emit_super_index(mut c, or, key, idx_e, Some(dst), sp)?
+                emit_super_index(mut c, or, key, idx_e, dst, sp)?
                 free_to(mut c, base)
                 return Ok(())
             }
@@ -3520,7 +3618,7 @@ fn compile_call(
                 is_method = true
                 let ir = alloc_reg(mut c, sp)?
                 if let ESuper = c.tree.exprs[int.widen(obj_e)].kind {
-                    emit_super_index(mut c, this_r, ir, idx_e, Some(fn_r), sp)?
+                    emit_super_index(mut c, this_r, ir, idx_e, fn_r, sp)?
                 } else {
                     compile_expr_into(mut c, obj_e, this_r)?
                     if opt_m {

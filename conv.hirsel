@@ -359,8 +359,8 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             }
             return Ok(take out)
         }
-        if k == val.KIND_CLOSURE || k == val.KIND_NATIVE || k == val.KIND_BOUND {
-            return Ok(string.from("[Function]"))
+        if is_callable(v) {
+            return function_text(mut vm, v)
         }
         if k == val.KIND_OBJ {
             let sk = vm.h.objs[id].sub_kind
@@ -387,6 +387,27 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         }
     }
     Ok(string.from("[object Object]"))
+}
+
+/// Function.prototype.toString: the definition as the source has it, types included. A function
+/// without source text gives the NativeFunction form (ECMA-262 20.2.3.5).
+fn function_text(mut vm: Vm, function: u64) -> Result[String, u64] {
+    let id: u64 = int.widen(val.unbox_handle(function))
+    if val.is_kind(function, val.KIND_CLOSURE) {
+        let text = vm.prog.protos[int.widen(vm.h.closures[id].proto_idx)].text
+        if text.end > text.start {
+            let start: u64 = int.widen(text.start)
+            let end: u64 = int.widen(text.end)
+            admit_bulk(mut vm, (end - start) / 64)?
+            return Ok(result
+                .unwrap(string.from_utf8(clone(list.slice(vm.prog.source, start, end)))))
+        }
+        return Ok("function \(vm.h.closures[id].name)() { [native code] }")
+    }
+    if val.is_kind(function, val.KIND_NATIVE) {
+        return Ok("function \(vm.h.natives[id].name)() { [native code] }")
+    }
+    Ok(string.from("function () { [native code] }"))
 }
 
 /// How deep `to_string_native` follows values that hold others. Conversions a program can observe

@@ -172,7 +172,8 @@ pkg const OP_YIELD: u32 = 77u32 // ABC: r[a] = yield r[b], or initial suspension
 
 pkg const OP_CHECK_TDZ: u32 = 78u32 // ABx:  if r[a] == HOLE throw ReferenceError naming k[bx]
 
-pkg const OP_LOAD_SUPER_PROTO: u32 = 79u32 // ABC: r[a] = super prototype of current frame
+pkg const OP_LOAD_SUPER_PROTO: u32 =
+    79u32 // ABC: r[a] = the active constructor's parent, or with b = 1 the home object's; the receiver is in r[a - 1]
 
 pkg const OP_GET_ARGS_REST: u32 = 80u32 // ABC:  r[a] = rest array from arg index b
 
@@ -211,7 +212,8 @@ pkg const OP_BEGIN_DERIVED: u32 = 96u32
 
 pkg const OP_NEW_PRIVATE: u32 = 97u32 // ABx: fresh private key for this class evaluation.
 
-pkg const OP_SUPER_INDEX: u32 = 98u32 // ABC: computed super read using the key in r[b].
+pkg const OP_SUPER_INDEX: u32 =
+    98u32 // ABC: computed super read using the key in r[b], from the parent in r[c] unless c is 0.
 
 pkg const OP_STORE_TEMPLATE: u32 = 99u32 // ABC: freeze cooked r[a] and raw r[c], cache at r[b]
 
@@ -230,7 +232,8 @@ pkg const OP_CLASS_SETTER: u32 = 105u32
 pkg const OP_FOR_IN_NEXT: u32 =
     106u32 // ABC: (r[a], r[a+1]) = (key, done) for keys r[b], object r[b+1], cursor r[b+2]
 
-pkg const OP_SUPER_SET: u32 = 107u32 // ABC: super[r[b]] = r[c] with receiver r[a]
+pkg const OP_SUPER_SET: u32 =
+    107u32 // ABC: super[r[b]] = r[c] with receiver r[a] and parent r[a + 1]
 
 pkg fn enc_abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
     (op & 255u32) | ((a & 255u32) << 8u32) | ((b & 255u32) << 16u32) | ((c & 255u32) << 24u32)
@@ -303,6 +306,7 @@ pkg type FnProto: send {
     is_async: bool,
     is_generator: bool,
     is_arrow: bool,
+    text: val.Span, // the definition in the source, empty for a function of the prelude
     code: List[u32],
     spans: List[val.Span],
     consts: List[Const],

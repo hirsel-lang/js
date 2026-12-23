@@ -53,6 +53,11 @@ fn cur_span(p: Parser) -> val.Span {
     cur(p).span
 }
 
+/// The source from `start` to the end of the token just read.
+fn text_from(p: Parser, start: val.Span) -> val.Span {
+    val.Span(start: start.start, end: p.toks[p.pos - 1].span.end)
+}
+
 fn advance(mut p: Parser) -> lex.Token {
     val.compile_charge(mut p.meter, 1, 0)
     let t = cur(p)
@@ -890,6 +895,7 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
         mut params,
         ast.Param(pat: param, default_val: None, is_rest: false, prop_assign: None),
     )
+    let text = text_from(p, sp)
     let fidx = add_fn(
         mut p,
         ast.FnDef(
@@ -900,6 +906,7 @@ fn parse_ts_enum(mut p: Parser, is_const_enum: bool) -> Result[u32, val.Diagnost
             is_generator: false,
             is_arrow: true,
             span: sp,
+            text,
         ),
     )
     let callee = add_expr(mut p, EFn(fidx), sp)
@@ -1196,6 +1203,11 @@ fn parse_block_stmts(mut p: Parser) -> Result[List[u32], val.Diagnostic] {
 
 // ---- Functions & Classes ----
 fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, val.Diagnostic] {
+    let begin = if is_async {
+        p.toks[p.pos - 1].span
+    } else {
+        cur_span(p)
+    }
     let sp = expect(mut p, KwFunction, string.from("expected 'function'"))?
     let is_gen = eat(mut p, Star)
     let name = binding_name(mut p)?
@@ -1214,6 +1226,7 @@ fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, va
     let body = parse_block_stmts(mut p)?
     p.await_expr = outer
     p.super_property = outer_super
+    let text = text_from(p, begin)
     Ok(add_fn(
         mut p,
         ast.FnDef(
@@ -1224,6 +1237,7 @@ fn parse_fn(mut p: Parser, is_async: bool, require_name: bool) -> Result[u32, va
             is_generator: is_gen,
             is_arrow: false,
             span: sp,
+            text,
         ),
     ))
 }
@@ -1352,6 +1366,7 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                 }
             }
         }
+        let begin = cur_span(p)
         let mut is_async = false
         let mut is_gen = false
         let mut pkind: ast.PropKind = PMethod
@@ -1452,6 +1467,7 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
             let body = parse_block_stmts(mut p)?
             p.await_expr = outer
             p.super_property = outer_super
+            let text = text_from(p, begin)
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -1462,6 +1478,7 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
                     is_generator: is_gen,
                     is_arrow: false,
                     span: msp,
+                    text,
                 ),
             )
             list.push(mut members, CMethod(is_static, pkind, take key, fidx))
@@ -1491,9 +1508,16 @@ fn parse_class(mut p: Parser, require_name: bool) -> Result[u32, val.Diagnostic]
     }
     let _ = expect(mut p, RBrace, string.from("expected '}' after class"))?
     val.compile_refund(mut p.meter, retained)
+    let text = text_from(p, sp)
     Ok(add_class(
         mut p,
-        ast.ClassDef(name: take name, super_expr: super_expr, members: take members, span: sp),
+        ast.ClassDef(
+            name: take name,
+            super_expr: super_expr,
+            members: take members,
+            span: sp,
+            text,
+        ),
     ))
 }
 
@@ -1871,6 +1895,7 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
             p.await_expr = is_async
             let body = parse_arrow_body(mut p)?
             p.await_expr = outer
+            let text = text_from(p, sp)
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -1881,6 +1906,7 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
                     is_generator: false,
                     is_arrow: true,
                     span: sp,
+                    text,
                 ),
             )
             return Ok(Some(add_expr(mut p, EFn(fidx), sp)))
@@ -1935,6 +1961,7 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
     p.await_expr = is_async
     let body = parse_arrow_body(mut p)?
     p.await_expr = outer
+    let text = text_from(p, sp)
     let fidx = add_fn(
         mut p,
         ast.FnDef(
@@ -1945,6 +1972,7 @@ fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
             is_generator: false,
             is_arrow: true,
             span: sp,
+            text,
         ),
     )
     Ok(Some(add_expr(mut p, EFn(fidx), sp)))
@@ -2549,6 +2577,7 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
             let body = parse_block_stmts(mut p)?
             p.await_expr = outer
             p.super_property = outer_super
+            let text = text_from(p, psp)
             let fidx = add_fn(
                 mut p,
                 ast.FnDef(
@@ -2559,6 +2588,7 @@ fn parse_object_lit(mut p: Parser) -> Result[u32, val.Diagnostic] {
                     is_generator: is_gen,
                     is_arrow: false,
                     span: psp,
+                    text,
                 ),
             )
             let fe = add_expr(mut p, EFn(fidx), psp)

@@ -490,6 +490,19 @@ fn str_order(mut vm: Vm, x: u32, y: u32) -> Result[i32, u64] {
     Ok(val.unbox_i32(await_answer(mut vm, ask)?))
 }
 
+/// The string in Normalization Form C, in which canonically equivalent strings are equal.
+fn canonical_text(mut vm: Vm, text: u32) -> Result[u32, u64] {
+    let size = list.len(str_js.raw_bytes(vm.h.strs, text))
+    let units: u64 = int.widen(str_js.utf16_len(vm.h.strs, text))
+    if units == size {
+        return Ok(text)
+    }
+    admit_passes(mut vm, size, 4)?
+    let mut out = string.with_capacity(size)
+    string.push_normalized(mut out, str_js.to_utf8_string(vm.h.strs, text), string.NFC)
+    Ok(val.unbox_str(alloc_str_val(mut vm, take out)?))
+}
+
 pkg fn str_concat(mut vm: Vm, left: u32, right: u32) -> Result[u32, u64] {
     str_join(mut vm, left, 0, right)
 }

@@ -103,6 +103,10 @@ pkg fn start_from_work(
                 && !public_iterator(vm, receiver)
                 && vm.h.objs[oid].sub_kind != heap.SUB_URL_PARAMS
         )
+        || is_callable(receiver)
+        || val.is_kind(receiver, val.KIND_REGEX)
+        || val.is_kind(receiver, val.KIND_PROMISE)
+        || val.is_kind(receiver, val.KIND_WEAKMAP)
     Ok(FromWork(
         receiver: receiver,
         ctor: if custom_array_factory(vm, underlying) {
@@ -463,15 +467,15 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
             let pair = from_pair(mut vm, key, value)?
             return from_map(mut vm, mut work, pair)
         }
-        if at < work.length {
-            let read = read_elem(mut vm, receiver, array_index(at))?
-            return match read {
-                Value(v) => from_map(mut vm, mut work, v),
-                Getter(g) => {
-                    work.phase = FromValue
-                    Ok(Invoke(g, receiver, list.new()))
-                },
-            }
+    }
+    if at < work.length {
+        let read = read_elem(mut vm, receiver, array_index(at))?
+        return match read {
+            Value(v) => from_map(mut vm, mut work, v),
+            Getter(g) => {
+                work.phase = FromValue
+                Ok(Invoke(g, receiver, list.new()))
+            },
         }
     }
     from_finish(mut vm, mut work)

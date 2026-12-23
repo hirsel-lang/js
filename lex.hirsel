@@ -351,6 +351,23 @@ fn allows_regex_after(k: TokKind) -> bool {
         KwNull => false,
         KwThis => false,
         KwSuper => false,
+        KwType => false,
+        KwInterface => false,
+        KwAs => false,
+        KwSatisfies => false,
+        KwReadonly => false,
+        KwPublic => false,
+        KwPrivate => false,
+        KwProtected => false,
+        KwImplements => false,
+        KwDeclare => false,
+        KwAbstract => false,
+        KwFrom => false,
+        KwGet => false,
+        KwSet => false,
+        KwAsync => false,
+        KwStatic => false,
+        KwNamespace => false,
         RParen => false,
         RBracket => false,
         RBrace => false,
@@ -358,6 +375,22 @@ fn allows_regex_after(k: TokKind) -> bool {
         MinusMinus => false,
         _ => true,
     }
+}
+
+/// Whether `/` after `kind` starts a regex. After a dot every word is a name, and `of` follows a
+/// binding only in a `for` head; elsewhere it is a name too.
+fn regex_may_follow(before: List[Token], kind: TokKind) -> bool {
+    let count = list.len(before)
+    if count > 0 {
+        match before[count - 1].kind {
+            Dot => return false,
+            QuestionDot => return kind == LBracket || kind == LParen,
+            last => if kind == KwOf {
+                return !allows_regex_after(last)
+            },
+        }
+    }
+    kind != KwOf && allows_regex_after(kind)
 }
 
 pkg fn line_col(src: Bytes, byte_pos: u32) -> (u32, u32) {
@@ -1349,7 +1382,7 @@ pkg fn tokenize(
                 )),
             }
         }
-        lx.prev_allows_regex = allows_regex_after(kind)
+        lx.prev_allows_regex = regex_may_follow(out, kind)
         let sp = val.Span(start: int.narrow(start), end: int.narrow(lx.pos))
         list.push(mut out, Token(kind: take kind, span: sp, line_before: lb))
     }

@@ -16,6 +16,20 @@ return a value explicitly or complete with their last expression statement's
 value; trailing declarations keep it. Imports, `with`, and decorators produce
 syntax errors.
 
+A function's text is its definition as the source has it, types included. A
+built-in or bound function gives `function name() { [native code] }`.
+
+These are left out on purpose:
+
+- `eval` and the `Function` constructor. A cell runs only the source it was compiled from.
+- `Proxy`. Every property operation in the VM would first have to check for a trap.
+- Typed arrays other than `Uint8Array`.
+- A cell's source is at most 8 KB, and a cell stops at its step limit.
+- `this` at the top level is `undefined`, as in a module.
+
+A `RegExp` with its own `exec` method is refused with a `TypeError` by `test` and by the
+string operations, which match with the built-in one.
+
 ## Code Mode
 
 Compile the source and its exact-name tool bindings with `codemode_compile`.

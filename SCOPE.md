@@ -60,7 +60,7 @@ the reflection it would need to be observed fully is outside the surface.
   includes, startsWith, endsWith, split, replace, replaceAll, match,
   matchAll, search, trim, trimStart, trimEnd, padStart, padEnd, repeat,
   toUpperCase, toLowerCase, toLocaleUpperCase, toLocaleLowerCase (both without
-  locale tailoring), localeCompare and concat.
+  locale tailoring), localeCompare (by code point after canonical composition) and concat.
 - Boolean, Number, BigInt and Symbol conversion, numeric parsing and finite,
   integer, safe-integer and NaN checks. Number supports toFixed,
   toExponential, toPrecision, toString and toLocaleString. BigInt supports toString and toLocaleString. Symbol keys
@@ -74,7 +74,8 @@ the reflection it would need to be observed fully is outside the surface.
 - JSON parse and stringify, including revivers and toJSON. RegExp source,
   lastIndex, exec, test, flags g i m s y u, groups, lookarounds and
   backreferences, subject to the regex budgets in README.md. A Unicode
-  property without data in the package, such as Emoji, is a SyntaxError.
+  property without data in the package, such as Emoji, is a SyntaxError. test and the String
+  operations refuse a RegExp whose exec is not the built-in one.
 - Map and Set insertion order, size, lookup, modification, clear, keys,
   values, entries and forEach. Map.groupBy and Set union, intersection and
   difference. WeakMap get, set, has and delete with object and non-registered
@@ -83,7 +84,7 @@ the reflection it would need to be observed fully is outside the surface.
 - Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError and
   AggregateError, with the `cause` option. Also URI encode/decode functions,
   URL and URLSearchParams, Uint8Array byte storage
-  with from, length, byteLength, slice and subarray, TextEncoder, TextDecoder,
+  with from, length, byteLength, slice, subarray, join and toString, TextEncoder, TextDecoder,
   atob, btoa, structuredClone and the bounded console.
 
 ## Reflection

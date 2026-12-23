@@ -1410,7 +1410,13 @@ fn invoke_builtin(
             Ok(val.box_obj(val.KIND_OBJ, oid))
         }
     }
-    if bid == B_OBJ_PROTO_TO_STR {
+    if bid == B_FN_TEXT && !is_callable(recv) {
+        return Err_type(mut vm, "Function.prototype.toString requires that 'this' be a Function")
+    }
+    if bid == B_RE_TEXT && !val.is_kind(recv, val.KIND_REGEX) {
+        return Err_type(mut vm, "RegExp.prototype.toString requires that 'this' be a RegExp")
+    }
+    if bid == B_OBJ_PROTO_TO_STR || bid == B_FN_TEXT || bid == B_RE_TEXT {
         return {
             let s = to_string_native(mut vm, recv)?
             alloc_str_val(mut vm, take s)
@@ -1753,7 +1759,9 @@ fn invoke_builtin(
         return {
             let a = val.unbox_str(recv)
             let b = val.unbox_str(to_str_val(mut vm, arg_or(args, 0u64))?)
-            Ok(val.box_i32(str_order(mut vm, a, b)?))
+            let x = canonical_text(mut vm, a)?
+            let y = canonical_text(mut vm, b)?
+            Ok(val.box_i32(str_order(mut vm, x, y)?))
         }
     }
     if bid == B_STR_CONCAT {
@@ -3707,7 +3715,13 @@ const B_NUM_TO_PRECISION: u32 = 349u32
 
 const B_AGGREGATE_ERR_CTOR: u32 = 350u32
 
-pkg const BUILTIN_END: u32 = 351u32
+const B_FN_TEXT: u32 = 351u32
+
+const B_ARR_TEXT: u32 = 352u32
+
+const B_RE_TEXT: u32 = 353u32
+
+pkg const BUILTIN_END: u32 = 354u32
 
 // Only these builtins construct. Any other native function given to `new` or `extends` is refused.
 /// `Symbol` and `BigInt` may be class parents, though `new` refuses them.

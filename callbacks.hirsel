@@ -520,15 +520,15 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
             || bid == B_ARR_FIND_LAST_INDEX
         let read = if val.is_kind(recv, val.KIND_ARR) {
             array_read_index(mut vm, recv, i)?
-        } else if val.is_kind(recv, val.KIND_OBJ) {
+        } else if val.is_kind(recv, val.KIND_BYTES) {
+            Some(read_elem(mut vm, recv, array_index(i))?)
+        } else {
             let key = intern_or_throw(mut vm, "\(i)")?
             if has_property(mut vm, recv, key)? {
                 Some(read_prop(mut vm, recv, key)?)
             } else {
                 None
             }
-        } else {
-            Some(read_elem(mut vm, recv, array_index(i))?)
         }
         match read {
             Some(Getter(g)) => {
@@ -622,6 +622,7 @@ pkg fn uses_callback_work(bid: u32, recv: u64, args: List[u64]) -> bool {
         || bid == B_ITER_NEXT
         || bid == B_DATE_JSON
         || bid == B_OBJ_TO_LOCALE
+        || bid == B_ARR_TEXT
         || bid == B_DATE_PRIMITIVE
         || bid == B_MAP_FOR_EACH
         || bid == B_SET_FOR_EACH
@@ -792,6 +793,12 @@ fn prepare_callback_op(
     if bid == B_OBJ_TO_LOCALE {
         return Ok(CallMethod(MethodWork(convert: coerce_start(recv, true), phase: LocaleText)))
     }
+    if bid == B_ARR_TEXT {
+        if nullish(recv) {
+            return Err_type(mut vm, "Cannot convert undefined or null to object")
+        }
+        return Ok(CallMethod(MethodWork(convert: coerce_start(recv, true), phase: ArrayText)))
+    }
     if bid == B_ITER_NEXT {
         if !public_iterator(vm, recv) {
             return Err_type(mut vm, "invalid iterator receiver")
@@ -878,6 +885,9 @@ fn prepare_callback_op(
     }
     if uses_regex_work(bid, args) {
         let mut work = start_regex_work(bid, recv, args)
+        if bid != B_RE_EXEC && bid != B_RE_FLAGS && val.is_kind(work.regex, val.KIND_REGEX) {
+            check_exec(mut vm, work.regex)?
+        }
         if bid == B_STR_SPLIT {
             work.limit = split_limit(mut vm, args)?
         }

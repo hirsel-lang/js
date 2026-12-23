@@ -19,7 +19,6 @@ test/built-ins/Array/prototype/every/15.4.4.16-5-7.js	fail
 test/built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	limit
 test/built-ins/Array/prototype/every/15.4.4.16-7-c-iii-24.js	fail
 test/built-ins/Array/prototype/every/15.4.4.16-7-c-iii-27.js	fail
-test/built-ins/Array/prototype/filter/15.4.4.20-1-12.js	fail
 test/built-ins/Array/prototype/filter/15.4.4.20-5-7.js	fail
 test/built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	limit
 test/built-ins/Array/prototype/filter/15.4.4.20-9-c-iii-25.js	fail
@@ -46,9 +45,7 @@ test/built-ins/Array/prototype/some/15.4.4.17-7-c-iii-24.js	fail
 test/built-ins/Array/prototype/some/15.4.4.17-7-c-iii-26.js	fail
 test/built-ins/Array/prototype/sort/stability-2048-elements.js	limit
 test/built-ins/Array/prototype/sort/stability-513-elements.js	limit
-test/built-ins/Array/prototype/toString/call-with-boolean.js	fail
 test/built-ins/BigInt/prop-desc.js	fail
-test/built-ins/BigInt/prototype/toString/length.js	fail
 test/built-ins/Boolean/S9.2_A1_T1.js	fail
 test/built-ins/Boolean/S9.2_A6_T1.js	fail
 test/built-ins/Boolean/prop-desc.js	fail
@@ -112,8 +109,6 @@ test/built-ins/Date/prototype/toJSON/to-object.js	fail
 test/built-ins/Date/value-to-primitive-get-meth-err.js	fail
 test/built-ins/Error/cause_abrupt.js	fail
 test/built-ins/Error/prop-desc.js	fail
-test/built-ins/Error/prototype/S15.11.4_A2.js	fail
-test/built-ins/Error/prototype/no-error-data.js	fail
 test/built-ins/Error/prototype/toString/called-as-function.js	fail
 test/built-ins/Function/15.3.2.1-11-1.js	fail
 test/built-ins/Function/15.3.2.1-11-2-s.js	fail
@@ -246,7 +241,6 @@ test/built-ins/Function/prototype/call/S15.3.4.4_A6_T7.js	fail
 test/built-ins/Function/prototype/call/S15.3.4.4_A6_T8.js	fail
 test/built-ins/Function/prototype/call/S15.3.4.4_A6_T9.js	fail
 test/built-ins/Function/prototype/call/S15.3.4.4_A7_T6.js	fail
-test/built-ins/GeneratorPrototype/constructor.js	fail
 test/built-ins/Infinity/15.1.1.2-0.js	fail
 test/built-ins/Infinity/prop-desc.js	fail
 test/built-ins/JSON/prop-desc.js	fail
@@ -878,15 +872,12 @@ test/built-ins/RegExp/prototype/source/value.js	fail
 test/built-ins/RegExp/prototype/toString/called-as-function.js	fail
 test/built-ins/Set/set.js	fail
 test/built-ins/String/S15.5.1.1_A1_T6.js	fail
-test/built-ins/String/S15.5.1.1_A1_T8.js	fail
 test/built-ins/String/S15.5.1.1_A1_T9.js	fail
-test/built-ins/String/S15.5.2.1_A1_T8.js	fail
 test/built-ins/String/S9.8_A1_T1.js	fail
 test/built-ins/String/prop-desc.js	fail
 test/built-ins/String/prototype/charAt/S15.5.4.4_A1.1.js	fail
 test/built-ins/String/prototype/charCodeAt/S15.5.4.5_A1.1.js	fail
 test/built-ins/String/prototype/indexOf/S15.5.4.7_A3_T2.js	fail
-test/built-ins/String/prototype/localeCompare/15.5.4.9_CE.js	fail
 test/built-ins/String/prototype/match/S15.5.4.10_A1_T3.js	fail
 test/built-ins/String/prototype/matchAll/regexp-is-undefined-or-null-invokes-matchAll.js	fail
 test/built-ins/String/prototype/padEnd/max-length-not-greater-than-string.js	limit
@@ -1075,7 +1066,6 @@ test/language/expressions/division/S11.5.2_A1.js	fail
 test/language/expressions/division/bigint-arithmetic.js	limit
 test/language/expressions/division/bigint-toprimitive.js	limit
 test/language/expressions/division/no-magic-asi-from-block-eval.js	fail
-test/language/expressions/division/no-magic-asi.js	fail
 test/language/expressions/does-not-equals/S11.9.2_A1.js	fail
 test/language/expressions/does-not-equals/S11.9.2_A6.1.js	fail
 test/language/expressions/equals/S11.9.1_A1.js	fail
@@ -1084,9 +1074,7 @@ test/language/expressions/exponentiation/bigint-toprimitive.js	limit
 test/language/expressions/function/named-strict-error-reassign-fn-name-in-body-in-eval.js	fail
 test/language/expressions/generators/named-strict-error-reassign-fn-name-in-body-in-eval.js	fail
 test/language/expressions/greater-than-or-equal/S11.8.4_A1.js	fail
-test/language/expressions/greater-than-or-equal/S11.8.4_A3.2_T1.2.js	fail
 test/language/expressions/greater-than/S11.8.2_A1.js	fail
-test/language/expressions/greater-than/S11.8.2_A3.2_T1.2.js	fail
 test/language/expressions/grouping/S11.1.6_A1.js	fail
 test/language/expressions/in/S11.8.7_A1.js	fail
 test/language/expressions/in/private-field-rhs-await-absent.js	fail
@@ -1112,9 +1100,7 @@ test/language/expressions/left-shift/S11.7.1_A4_T3.js	limit
 test/language/expressions/left-shift/S11.7.1_A4_T4.js	limit
 test/language/expressions/left-shift/bigint-toprimitive.js	limit
 test/language/expressions/less-than-or-equal/S11.8.3_A1.js	fail
-test/language/expressions/less-than-or-equal/S11.8.3_A3.2_T1.2.js	fail
 test/language/expressions/less-than/S11.8.1_A1.js	fail
-test/language/expressions/less-than/S11.8.1_A3.2_T1.2.js	fail
 test/language/expressions/logical-and/S11.11.1_A1.js	fail
 test/language/expressions/logical-not/S11.4.9_A1.js	fail
 test/language/expressions/logical-not/S9.2_A1_T2.js	fail
@@ -1138,7 +1124,6 @@ test/language/expressions/object/11.1.5_7-3-1.js	fail
 test/language/expressions/object/11.1.5_7-3-2.js	fail
 test/language/expressions/object/method-definition/async-returns-async-arrow-returns-newtarget.js	fail
 test/language/expressions/object/method-definition/async-returns-async-function-returns-newtarget.js	fail
-test/language/expressions/object/method-definition/generator-prototype-prop.js	fail
 test/language/expressions/optional-chaining/eval-optional-call.js	fail
 test/language/expressions/optional-chaining/member-expression.js	fail
 test/language/expressions/optional-chaining/new-target-optional-call.js	fail
@@ -1169,7 +1154,6 @@ test/language/expressions/subtraction/bigint-toprimitive.js	limit
 test/language/expressions/super/prop-dot-cls-val-from-eval.js	fail
 test/language/expressions/super/prop-dot-obj-val-from-eval.js	fail
 test/language/expressions/super/prop-expr-cls-val-from-eval.js	fail
-test/language/expressions/super/prop-expr-getsuperbase-before-topropertykey-putvalue.js	fail
 test/language/expressions/super/prop-expr-obj-val-from-eval.js	fail
 test/language/expressions/tagged-template/cache-differing-expressions-eval.js	fail
 test/language/expressions/tagged-template/cache-differing-expressions-new-function.js	fail

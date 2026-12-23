@@ -906,7 +906,7 @@ fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNex
         let kind = vm.h.objs[int.widen(val.unbox_handle(target))].sub_kind
         if kind == heap.SUB_DATE {
             string.from("Date")
-        } else if kind == heap.SUB_ERROR {
+        } else if kind == heap.SUB_ERROR && val.unbox_handle(target) != vm.h.proto_error {
             string.from("Error")
         } else if kind == heap.SUB_ARGUMENTS {
             string.from("Arguments")

@@ -55,6 +55,9 @@ pkg fn start_replace_work(
     } else {
         all
     }
+    if regex {
+        check_exec(mut vm, pattern)?
+    }
     if regex && all && !global {
         return Err_type(mut vm, string.from("replaceAll requires a global regular expression"))
     }

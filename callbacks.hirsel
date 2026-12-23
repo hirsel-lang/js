@@ -769,6 +769,7 @@ fn prepare_callback_op(
         if !iter_object(recv) || !val.is_str(hint) {
             return Err_type(mut vm, "invalid Date primitive conversion")
         }
+        admit_string(mut vm, val.unbox_str(hint))?
         let text = str_js.to_utf8_string(vm.h.strs, val.unbox_str(hint))
         if text != "string" && text != "number" && text != "default" {
             return Err_type(mut vm, "invalid Date hint")
@@ -1427,8 +1428,11 @@ pkg fn advance_callback_work(mut vm: Vm) -> Result[(), u64] {
             return Error(exc)
         },
     }
-    // The call a step issues is its own unit, so a deferred call does not repeat the step.
-    begin_unit(mut vm)
+    // The call a step issues is its own unit, so a deferred call does not repeat the step. An answer
+    // issues none: a payment it made waits for the unit that asked.
+    if let Answered = next {} else {
+        begin_unit(mut vm)
+    }
     launch_call(mut vm, take work, take next)
 }
 

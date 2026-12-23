@@ -68,6 +68,9 @@ fn text_left(vm: Vm) -> u64 {
     (1 + steps_left(vm)) * TEXT_STEP
 }
 
+/// The steps to compile one byte of a pattern.
+pkg const PATTERN_STEPS: u64 = 16
+
 fn take_text(mut vm: Vm, count: u64) -> Result[(), u64] {
     take_work(mut vm, int.saturating_sub(count, 1) / TEXT_STEP)
 }
@@ -738,7 +741,7 @@ fn regex_step(mut vm: Vm, mut work: RegexWork, reply: Option[u64]) -> Result[Cal
         RegexCompile => {
             let sid = val.unbox_str(work.regex)
             let size = list.len(str_js.raw_bytes(vm.h.strs, sid))
-            admit_bulk(mut vm, size)?
+            admit_bulk(mut vm, size * PATTERN_STEPS)?
             let text = str_js.to_utf8_string(vm.h.strs, sid)
             let flags = if work.bid == B_STR_MATCH_ALL {
                 string.from("g")

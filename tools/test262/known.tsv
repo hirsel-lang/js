@@ -726,7 +726,7 @@ test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Devanagari.
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Dives_Akuru.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Dogra.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Duployan.js	fail
-test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Egyptian_Hieroglyphs.js	limit
+test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Egyptian_Hieroglyphs.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Elbasan.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Elymaic.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Ethiopic.js	fail
@@ -740,8 +740,8 @@ test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Gujarati.js
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Gunjala_Gondi.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Gurmukhi.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Gurung_Khema.js	fail
-test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Han.js	limit
-test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Hangul.js	limit
+test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Han.js	fail
+test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Hangul.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Hanifi_Rohingya.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Hanunoo.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Hatran.js	fail
@@ -845,7 +845,7 @@ test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Tai_Yo.js	f
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Takri.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Tamil.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Tangsa.js	fail
-test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Tangut.js	limit
+test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Tangut.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Telugu.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Thaana.js	fail
 test/built-ins/RegExp/property-escapes/generated/Script_Extensions_-_Thai.js	fail
@@ -1122,7 +1122,6 @@ test/language/expressions/left-shift/S11.7.1_A4_T2.js	limit
 test/language/expressions/left-shift/S11.7.1_A4_T3.js	limit
 test/language/expressions/left-shift/S11.7.1_A4_T4.js	limit
 test/language/expressions/left-shift/bigint-toprimitive.js	limit
-test/language/expressions/left-shift/bigint.js	fail
 test/language/expressions/less-than-or-equal/S11.8.3_A1.js	fail
 test/language/expressions/less-than-or-equal/S11.8.3_A3.2_T1.2.js	fail
 test/language/expressions/less-than/S11.8.1_A1.js	fail
@@ -1173,7 +1172,6 @@ test/language/expressions/right-shift/S11.7.2_A4_T3.js	limit
 test/language/expressions/right-shift/S11.7.2_A4_T4.js	limit
 test/language/expressions/right-shift/S11.7.2_A5.2_T1.js	limit
 test/language/expressions/right-shift/bigint-toprimitive.js	limit
-test/language/expressions/right-shift/bigint.js	fail
 test/language/expressions/strict-does-not-equals/S11.9.5_A1.js	fail
 test/language/expressions/strict-does-not-equals/S11.9.5_A6.1.js	fail
 test/language/expressions/strict-equals/S11.9.4_A1.js	fail

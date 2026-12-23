@@ -166,10 +166,22 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
         match coerce_step(mut vm, mut cursor, reply)? {
             Complete(value) => {
                 if work.callback != val.UNDEFINED {
-                    let order = to_number(mut vm, value)?
+                    let order = match to_number(mut vm, value) {
+                        Ok(number) => number,
+                        Error(reason) => {
+                            work.convert = Some(take cursor)
+                            return Error(reason)
+                        },
+                    }
                     sort_emit(mut work, !float.gt(order, 0.0))
                 } else {
-                    let sid = val.unbox_str(to_str_val(mut vm, value)?)
+                    let sid = match to_str_val(mut vm, value) {
+                        Ok(text) => val.unbox_str(text),
+                        Error(reason) => {
+                            work.convert = Some(take cursor)
+                            return Error(reason)
+                        },
+                    }
                     if work.left_text != None {
                         work.right_text = Some(sid)
                     } else {

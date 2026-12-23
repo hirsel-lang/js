@@ -9,7 +9,6 @@ pkg type CloneFrame: send {
     target: u64,
     shape: u32,
     index: u64,
-    aux_index: u64,
     edge: CloneEdge,
     members: heap.ObjectMembers,
     member_bytes: u64
@@ -21,9 +20,8 @@ pkg type CloneWork: send {
     // Every source and its clone, in the order seen, for the collector to read by position.
     pairs: List[u64],
     stack: List[CloneFrame],
-    // The byte array or URL parameter pair being copied, already part of `reserved`.
+    // The byte array being copied, already part of `reserved`.
     block: Bytes,
-    pair: (String, String),
     copying: bool,
     reserved: u64
 }
@@ -35,7 +33,6 @@ fn start_clone_work(args: List[u64]) -> CloneWork {
         pairs: list.new(),
         stack: list.new(),
         block: list.new(),
-        pair: (string.new(), string.new()),
         copying: false,
         reserved: 0,
     )
@@ -192,7 +189,9 @@ fn clone_open(mut vm: Vm, mut work: CloneWork, source: u64) -> Result[CallbackNe
     let mut shape = 0u32
     let fresh = if kind == val.KIND_ARR {
         heap.alloc_arr(mut vm.h, list.new())
-    } else if kind == val.KIND_OBJ {
+    } else if kind == val.KIND_OBJ
+        && vm.h.objs[id].sub_kind != heap.SUB_URL
+        && vm.h.objs[id].sub_kind != heap.SUB_URL_PARAMS {
         shape = vm.h.objs[id].shape
         heap.alloc_obj(mut vm.h, vm.h.proto_object)
     } else if kind == val.KIND_MAP {
@@ -222,7 +221,6 @@ fn clone_open(mut vm: Vm, mut work: CloneWork, source: u64) -> Result[CallbackNe
             target: target,
             shape: shape,
             index: 0,
-            aux_index: 0,
             edge: NoEdge,
             members: heap.object_members(),
             member_bytes: 0,
@@ -248,60 +246,7 @@ fn clone_close(mut vm: Vm, mut work: CloneWork) -> Result[CallbackNext, u64] {
     clone_accept(mut vm, mut work, target)
 }
 
-/// Copies URL parameter pair `aux`, charging it as it grows; false when the slice ends first.
-fn clone_pair(mut vm: Vm, mut work: CloneWork, id: u64, aux: u64) -> Result[bool, u64] {
-    if !work.copying {
-        reserve_clone(mut vm, mut work, bytes[(String, String)])?
-        work.copying = true
-    }
-    let mut left = steps_left(vm)
-    loop {
-        let (done, room) = {
-            let (key, value) = view vm.h.objs[id].aux_pairs[aux]
-            let in_key = string.byte_len(work.pair.0) < string.byte_len(key)
-            let (from, at) = if in_key {
-                (view key, string.byte_len(work.pair.0))
-            } else {
-                (view value, string.byte_len(work.pair.1))
-            }
-            let end = string.byte_len(from)
-            let stop = str_js.chunk_end(string.as_bytes(from), at, end, TEXT_STEP)
-            let part = string.slice(from, at, stop)
-            if in_key {
-                string.push(mut work.pair.0, part)
-            } else {
-                string.push(mut work.pair.1, part)
-            }
-            (!in_key && stop == end, stop - at)
-        }
-        reserve_clone(mut vm, mut work, room)?
-        if done {
-            work.copying = false
-            return Ok(true)
-        }
-        if left == 0 {
-            return Ok(false)
-        }
-        left -= 1
-        take_work(mut vm, 1)?
-    }
-}
-
 fn clone_obj_step(mut vm: Vm, mut work: CloneWork, top: u64, id: u64) -> Result[CallbackNext, u64] {
-    let aux = work.stack[top].aux_index
-    if aux < list.len(vm.h.objs[id].aux_pairs) {
-        if !clone_pair(mut vm, mut work, id, aux)? {
-            return Ok(Continue)
-        }
-        let pair = replace(mut work.pair, (string.new(), string.new()))
-        let charged = bytes[(String, String)] + string.byte_len(pair.0) + string.byte_len(pair.1)
-        work.reserved -= charged
-        let target: u64 = int.widen(val.unbox_handle(work.stack[top].target))
-        list.push(mut vm.h.objs[target].aux_pairs, take pair)
-        vm.h.objs[target].aux_charge += charged
-        work.stack[top].aux_index += 1
-        return Ok(Continue)
-    }
     let shape: u64 = int.widen(work.stack[top].shape)
     let at = work.stack[top].index
     if at == list.len(vm.h.shapes[shape].props) {

@@ -74,11 +74,8 @@ fn await_answer(mut vm: Vm, ask: Ask) -> Result[u64, u64] {
         if same_ask(vm.answers[i].ask, ask) {
             let value = vm.answers[i].value
             vm.answers[i].used = true
-            if ask.kind == AskEncode
-                || ask.kind == AskDecode
-                || ask.kind == AskCut
-                || ask.kind == AskPaid {
-                // Its input can change later, its result is an object of its own, or it is paid once.
+            if ask.kind == AskEncode || ask.kind == AskDecode || ask.kind == AskCut {
+                // Its input can change later, or its result is an object of its own.
                 let _ = list.remove(mut vm.answers, i)
             }
             return Ok(value)
@@ -133,7 +130,11 @@ fn launch_wanted(mut vm: Vm) -> Result[(), u64] {
         return Ok(())
     }
     shade_ask(mut vm, ask)
-    let work = prepare_start(vm, ask)
+    let mut work = prepare_start(vm, ask)
+    if ask.kind == AskPaid {
+        // What the unit has paid already goes with the rest, out of reach of the units in between.
+        work.at = replace(mut vm.unit_paid, 0)
+    }
     queue_callback_op(mut vm, Prepare(take work), 0)
 }
 
@@ -169,6 +170,16 @@ fn prepare_start(vm: Vm, ask: Ask) -> PrepareWork {
 
 fn prepare_step(mut vm: Vm, mut work: PrepareWork) -> Result[CallbackNext, u64] {
     let mut left = steps_left(vm)
+    if work.ask.kind == AskPaid {
+        let part = order.min(order.max(left, 1), work.ask.b - work.at)
+        take_work(mut vm, part)?
+        work.at += part
+        if work.at < work.ask.b {
+            return Ok(Continue)
+        }
+        vm.unit_paid = work.ask.b
+        return Ok(Answered)
+    }
     loop {
         if let Some(value) = prepare_run(mut vm, mut work)? {
             add_answer(mut vm, work.ask, value)
@@ -301,16 +312,7 @@ fn prepare_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
             work.at = end
             Ok(None)
         },
-        AskPaid => {
-            work.at += TEXT_STEP
-            Ok(
-                if work.at >= ask.b {
-                    Some(val.TRUE)
-                } else {
-                    None
-                },
-            )
-        },
+        AskPaid => fail("a payment is taken, not worked out"),
         AskText => fail("a converted text is remembered, not worked out"),
     }
 }
@@ -347,17 +349,6 @@ fn cache_name(mut vm: Vm, p_idx: u64, ic_idx: u64) -> Result[u32, u64] {
     let raw: Bytes = clone(vm.prog.protos[p_idx].ics[ic_idx].prop_name)
     let id = (heap.intern_bytes(mut vm.h, take raw)) ?=> |_| val.UNDEFINED
     Ok(id)
-}
-
-/// Pays for one copy of the string `sid`, over several polls when it is long.
-fn pay_text(mut vm: Vm, sid: u32) -> Result[(), u64] {
-    let value = val.box_str(sid)
-    let size = text_bytes(vm, value)
-    if size <= str_js.SHORT_TEXT {
-        return take_text(mut vm, size)
-    }
-    let _ = await_answer(mut vm, Ask(kind: AskPaid, x: value, y: val.UNDEFINED, a: 0, b: size))?
-    Ok(())
 }
 
 fn found_index(found: Option[u64]) -> u64 {

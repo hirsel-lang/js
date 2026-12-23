@@ -185,6 +185,7 @@ fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64
     if let Error(_) = heap.charge(mut vm.h, reservation) {
         return Error(val.UNDEFINED)
     }
+    let start = vm.fuel
     let mut left = available
     let mut text = string.new()
     let count = list.len(args)
@@ -203,7 +204,13 @@ fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64
                 None => log_part(mut text, "[invalid UTF-16]", mut left),
             }
         } else {
-            let (formatted, whole) = console_text(mut vm, value, left)?
+            let (formatted, whole) = match console_text(mut vm, value, left) {
+                Ok(take part) => take part,
+                Error(exc) => {
+                    vm.h.heap_bytes -= reservation
+                    return Error(exc)
+                },
+            }
             log_part(mut text, formatted, mut left) && whole
         }
         if !fits {
@@ -213,7 +220,9 @@ fn append_console(mut vm: Vm, take level: String, args: List[u64]) -> Result[u64
     }
     let text_bytes = string.byte_len(text)
     vm.h.heap_bytes -= available - text_bytes
-    take_work(mut vm, text_bytes)?
+    // The log's size limit bounds this work, so its steps are owed and later polls share them.
+    vm.h.owed += start - vm.fuel + text_bytes
+    vm.fuel = start
     vm.logs_encoded_bytes += fixed + available - left
     vm.logs_text_bytes += text_bytes
     vm.truncation.logs = !complete
@@ -227,7 +236,7 @@ pkg fn usage(vm: Vm) -> js.CellUsage {
         None => 0,
     }
     js.CellUsage(
-        steps: vm.cell_limits.steps - vm.fuel,
+        steps: vm.cell_limits.steps - order.min(vm.fuel, vm.fuel_low),
         peak_bytes: vm.h.heap_peak,
         result_bytes: result_size,
         log_bytes: vm.logs_text_bytes,
@@ -319,6 +328,7 @@ pkg fn poll(mut vm: Vm, quantum: u32) -> js.CellStep {
     if let Some(outcome) = view vm.done {
         return Finished(clone(outcome))
     }
+    vm.fuel_low = order.min(vm.fuel, vm.fuel_low)
     vm.slice_base = vm.fuel
     vm.slice_quantum = int.widen(quantum)
     vm.slice_deferred = false

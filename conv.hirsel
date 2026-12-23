@@ -293,15 +293,17 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         return Ok(num_to_string(float.from_bits64(v)))
     }
     if val.is_str(v) {
+        admit_string(mut vm, val.unbox_str(v))?
         return Ok(str_js.to_utf8_string(vm.h.strs, val.unbox_str(v)))
     }
     if val.is_obj(v) {
         let k = val.obj_kind(v)
         let id: u64 = int.widen(val.unbox_handle(v))
         if k == val.KIND_BIGINT {
-            return Ok(bigint_js.to_string(vm.h.bigints[id].value, 10u32))
+            return big_text(mut vm, v, 10)
         }
         if k == val.KIND_SYMBOL {
+            admit_symbol(mut vm, val.unbox_handle(v))?
             let mut s = string.from("Symbol(")
             if let Some(desc) = vm.h.symbols[id].desc {
                 string.push(mut s, desc)
@@ -309,23 +311,25 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
             string.push(mut s, ")")
             return Ok(take s)
         }
-        if k == val.KIND_ARR {
-            admit_bulk(mut vm, list.len(vm.h.arrs[id].elems))?
-            let elems: List[u64] = clone(vm.h.arrs[id].elems)
-            let mut out = string.new()
-            let mut i: u64 = 0u64
-            while i < list.len(elems) {
-                if i > 0u64 {
-                    string.push(mut out, ",")
-                }
-                let ev = elems[i]
-                if ev != val.NULL && ev != val.UNDEFINED && ev != val.HOLE {
-                    let piece = to_string_native(mut vm, ev)?
-                    string.push(mut out, piece)
-                }
-                i += 1u64
+        if k == val.KIND_ARR
+            || (
+                k == val.KIND_OBJ
+                    && (
+                        vm.h.objs[id].sub_kind == heap.SUB_ERROR
+                            || vm.h.objs[id].sub_kind == heap.SUB_URL
+                    )
+            ) {
+            if vm.text_depth == TEXT_DEPTH {
+                return Err_range(mut vm, "Maximum call stack size exceeded")
             }
-            return Ok(take out)
+            vm.text_depth += 1
+            let made = if k == val.KIND_ARR {
+                elements_text(mut vm, id)
+            } else {
+                parts_text(mut vm, id)
+            }
+            vm.text_depth -= 1
+            return made
         }
         if k == val.KIND_REGEX {
             let mut out = string.from("/")
@@ -357,48 +361,11 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         }
         if k == val.KIND_OBJ {
             let sk = vm.h.objs[id].sub_kind
-            if sk == heap.SUB_ERROR {
-                let nkey = intern_or_throw(mut vm, string.from("name"))?
-                let mkey = intern_or_throw(mut vm, string.from("message"))?
-                let name = match chain_find(mut vm, int.narrow(id), nkey)? {
-                    Some(
-                        (o, sp),
-                    ) => to_string_native(
-                        mut vm,
-                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)],
-                    )?,
-                    None => string.from("Error"),
-                }
-                let msg = match chain_find(mut vm, int.narrow(id), mkey)? {
-                    Some(
-                        (o, sp),
-                    ) => to_string_native(
-                        mut vm,
-                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)],
-                    )?,
-                    None => string.new(),
-                }
-                if string.byte_len(msg) == 0u64 {
-                    return Ok(take name)
-                }
-                let mut out = take name
-                string.push(mut out, ": ")
-                string.push(mut out, msg)
-                return Ok(take out)
-            }
             if sk == heap.SUB_DATE {
                 return Ok(format_iso_date(vm.h.objs[id].aux_i64))
             }
-            if sk == heap.SUB_URL {
-                let hkey = intern_or_throw(mut vm, string.from("href"))?
-                if let Some((o, sp)) = chain_find(mut vm, int.narrow(id), hkey)? {
-                    return to_string_native(
-                        mut vm,
-                        vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)],
-                    )
-                }
-            }
             if sk == heap.SUB_URL_PARAMS {
+                admit_bulk(mut vm, vm.h.objs[id].aux_charge / 16)?
                 return Ok(encode_url_params(vm.h.objs[id].aux_pairs))
             }
             return Ok(string.from("[object Object]"))
@@ -417,6 +384,96 @@ pkg fn to_string_native(mut vm: Vm, v: u64) -> Result[String, u64] {
         }
     }
     Ok(string.from("[object Object]"))
+}
+
+/// How deep `to_string_native` follows values that hold others. Conversions a program can observe
+/// run on the driver, which has no such limit.
+const TEXT_DEPTH: u32 = 64
+
+fn elements_text(mut vm: Vm, id: u64) -> Result[String, u64] {
+    let count = list.len(vm.h.arrs[id].elems)
+    admit_bulk(mut vm, count)?
+    let mut out = string.new()
+    let mut held = 0u64
+    let mut at = 0u64
+    while at < count {
+        let element = vm.h.arrs[id].elems[at]
+        at += 1
+        let piece = if element == val.NULL || element == val.UNDEFINED || element == val.HOLE {
+            string.new()
+        } else {
+            match to_string_native(mut vm, element) {
+                Ok(take text) => text,
+                Error(reason) => {
+                    vm.h.heap_bytes -= held
+                    return Error(reason)
+                },
+            }
+        }
+        let size = string.byte_len(piece) + 1
+        if let Error(_) = heap.charge(mut vm.h, size) {
+            vm.h.heap_bytes -= held
+            return Error(val.UNDEFINED)
+        }
+        held += size
+        string.push(mut out, piece)
+        if at < count {
+            string.push(mut out, ",")
+        }
+    }
+    vm.h.heap_bytes -= held
+    Ok(take out)
+}
+
+/// The text of an Error from its name and message, or of a URL from its href.
+fn parts_text(mut vm: Vm, id: u64) -> Result[String, u64] {
+    if vm.h.objs[id].sub_kind == heap.SUB_ERROR {
+        let nkey = intern_or_throw(mut vm, string.from("name"))?
+        let mkey = intern_or_throw(mut vm, string.from("message"))?
+        let name = match chain_find(mut vm, int.narrow(id), nkey)? {
+            Some(
+                (o, sp),
+            ) => to_string_native(mut vm, vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)])?,
+            None => string.from("Error"),
+        }
+        let msg = match chain_find(mut vm, int.narrow(id), mkey)? {
+            Some(
+                (o, sp),
+            ) => to_string_native(mut vm, vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)])?,
+            None => string.new(),
+        }
+        if string.byte_len(msg) == 0u64 {
+            return Ok(take name)
+        }
+        let mut out = take name
+        string.push(mut out, ": ")
+        string.push(mut out, msg)
+        return Ok(take out)
+    }
+    let hkey = intern_or_throw(mut vm, string.from("href"))?
+    match chain_find(mut vm, int.narrow(id), hkey)? {
+        Some(
+            (o, sp),
+        ) => to_string_native(mut vm, vm.h.objs[int.widen(o)].slots[int.widen(sp.slot)]),
+        None => Ok(string.from("[object Object]")),
+    }
+}
+
+fn admit_limbs(mut vm: Vm, big: u64) -> Result[(), u64] {
+    let count = list.len(vm.h.bigints[int.widen(val.unbox_handle(big))].value.limbs)
+    if count < 32 {
+        return Ok(())
+    }
+    admit_bulk(mut vm, bigint_js.linear_steps(count))
+}
+
+fn big_text(mut vm: Vm, big: u64, radix: u32) -> Result[String, u64] {
+    let id: u64 = int.widen(val.unbox_handle(big))
+    let cost = bigint_js.text_steps(vm.h.bigints[id].value, radix)
+    if cost != 0 {
+        admit_bulk(mut vm, cost)?
+    }
+    Ok(bigint_js.to_string(vm.h.bigints[id].value, radix))
 }
 
 pkg fn to_str_val(mut vm: Vm, v: u64) -> Result[u64, u64] {
@@ -465,7 +522,11 @@ pkg fn str_to_number(s: String) -> f64 {
             let sub = result.unwrap(string.from_utf8(clone(list.slice(raw, pos0 + 2u64, n))))
             return match std.int.parse_uint(sub, rad) {
                 Ok(v) => float.from_int(v),
-                Error(_) => std.float.NAN,
+                Error(_) => match bigint_js.parse(trimmed) {
+                    Ok(v) => bigint_js.to_f64(v),
+                    Error(TooBig(_)) => std.float.INFINITY,
+                    Error(NotInteger) => std.float.NAN,
+                },
             }
         }
     }
@@ -536,6 +597,8 @@ pkg fn to_number(mut vm: Vm, v: u64) -> Result[f64, u64] {
         return Ok(1.0)
     }
     if val.is_str(v) {
+        let size = list.len(str_js.raw_bytes(vm.h.strs, val.unbox_str(v)))
+        admit_passes(mut vm, size, 8)?
         return Ok(str_to_number(str_js.to_utf8_string(vm.h.strs, val.unbox_str(v))))
     }
     if val.is_kind(v, val.KIND_BIGINT) {
@@ -568,6 +631,9 @@ pkg fn to_prop_key(mut vm: Vm, v: u64) -> Result[u32, u64] {
 pkg fn strict_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
     if val.is_str(a) && val.is_str(b) {
         return str_same(mut vm, val.unbox_str(a), val.unbox_str(b))
+    }
+    if val.is_kind(a, val.KIND_BIGINT) && val.is_kind(b, val.KIND_BIGINT) {
+        admit_limbs(mut vm, a)?
     }
     Ok(equal_now(vm, a, b))
 }
@@ -628,6 +694,7 @@ pkg fn same_value(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
 // integer text and NaN are unordered, including for <= and >=.
 fn compare_big(mut vm: Vm, big: u64, other: u64) -> Result[Option[i32], u64] {
     let i: u64 = int.widen(val.unbox_handle(big))
+    admit_limbs(mut vm, big)?
     if val.is_kind(other, val.KIND_BIGINT) {
         return Ok(Some(bigint_js.cmp(
             vm.h.bigints[i].value,
@@ -636,9 +703,17 @@ fn compare_big(mut vm: Vm, big: u64, other: u64) -> Result[Option[i32], u64] {
     }
     if val.is_str(other) {
         let text = to_string_native(mut vm, other)?
+        admit_bulk(mut vm, bigint_js.parse_steps(string.byte_len(text)))?
         return match bigint_js.parse(text) {
             Ok(value) => Ok(Some(bigint_js.cmp(vm.h.bigints[i].value, value))),
-            Error(_) => Ok(None),
+            Error(TooBig(low)) => Ok(Some(
+                if low {
+                    1
+                } else {
+                    -1
+                },
+            )),
+            Error(NotInteger) => Ok(None),
         }
     }
     let f = to_number(mut vm, other)?

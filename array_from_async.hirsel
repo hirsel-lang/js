@@ -83,6 +83,9 @@ fn fa_return(w: FromAsyncWork) -> u64 {
 }
 
 fn fa_reject(mut vm: Vm, w: FromAsyncWork, reason: u64) -> Result[CallbackNext, u64] {
+    if engine_stopped(vm) || vm.deferred_unit {
+        return Error(reason)
+    }
     reject_promise(mut vm, w.out_prom, reason)
     Ok(Complete(fa_return(w)))
 }

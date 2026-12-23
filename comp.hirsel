@@ -2844,7 +2844,8 @@ fn parse_js_num_lit(s: String) -> Result[f64, String] {
                 Ok(v) => Ok(float.from_int(v)),
                 Error(_) => match bigint_js.parse(s) {
                     Ok(bi) => Ok(bigint_js.to_f64(bi)),
-                    Error(take e) => Error(take e),
+                    Error(TooBig(_)) => Ok(std.float.INFINITY),
+                    Error(take bad) => Error(string.from(bigint_js.bad_number_text(bad))),
                 },
             }
         }

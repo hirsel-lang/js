@@ -627,6 +627,7 @@ fn json_apply(mut vm: Vm, mut p: JsonParse, take token: JpToken) -> Result[bool,
             jp_place(mut vm, mut p, value)?
         },
         JpBig(take whole) => {
+            vm.h.owed += bigint_js.parse_steps(list.len(whole.limbs) * 9)
             let id = heap.alloc_bigint(mut vm.h, take whole)?
             jp_place(mut vm, mut p, val.box_obj(val.KIND_BIGINT, id))?
         },

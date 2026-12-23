@@ -887,6 +887,7 @@ fn object_tag(mut vm: Vm, target: u64, reply: Option[u64]) -> Result[CallbackNex
         }
     }
     let label = if val.is_str(custom) {
+        admit_string(mut vm, val.unbox_str(custom))?
         str_js.to_utf8_string(vm.h.strs, val.unbox_str(custom))
     } else if target == val.UNDEFINED {
         string.from("Undefined")

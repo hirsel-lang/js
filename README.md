@@ -49,7 +49,7 @@ can stop between them.
 Work over a long value goes in small pieces and can stop after any of them, so
 its length never has to fit one poll. `JSON.parse` debits one step for each value,
 key, and 64 bytes of a string or number. Comparing two strings in the default
-sort, copying a byte array or a URL parameter pair in `structuredClone`, building
+sort, copying a byte array in `structuredClone`, building
 a `Uint8Array` from a length or another byte array, and `String.raw` debit one step
 for each 64 bytes. So do trimming, padding, splitting on a string, and URI encoding
 and decoding once the text is over 64 bytes, and joining, comparing, slicing and
@@ -58,14 +58,25 @@ array, a long string used as a key, and finding an index in text that is not ASC
 `s += x` copies `s`, so it debits steps for the whole new string.
 
 Some native operations run atomically. The work debit includes the step
-that admits the operation (with a minimum of one step):
+that admits the operation (with a minimum of one step). Text is free up to 64 bytes:
 
 | Operation | Work debit |
 | --- | --- |
 | A call, `apply` or spread, `Math.max` and `String.fromCharCode` | Arguments |
 | Object spread and rest, and the keys of `for`-`in` | Properties |
 | A `Map`, `Set` or `Uint8Array` made from an array | Elements |
-| `parseInt` and `parseFloat` | Input bytes |
+| An argument read as text, by `new Error`, `Symbol`, `Date.parse` and others | 4 for each 64 bytes |
+| `Number`, `parseInt` and `parseFloat` of text | 8 for each 64 bytes |
+| Text parsed by `new URL`; by `new URLSearchParams` | Bytes / 8; bytes |
+| `URLSearchParams` lookup | Pairs, and their bytes / 64 |
+| Compiling a RegExp made from a string | 16 for each byte |
+| `BigInt` product, quotient, and power | Pairs of 32-bit limbs / 16 |
+| `BigInt` to decimal text | Limbs squared / 4 |
+| Other `BigInt` operations | Limbs / 32 |
+| One more property on an object with 64 or more, or one less | 2 for each property |
+
+A `BigInt` holds at most 2^18 bits; a larger result, literal or text is a
+`RangeError`.
 
 A regular expression runs on text of any length: every part of the work can stop
 and go on in the next poll. A search by `hirsel.ai/regex` debits one step for each
@@ -88,8 +99,9 @@ cells. A pattern that takes
 exponential time therefore ends at the cell's own `Steps` limit.
 
 If the debit does not fit the remainder of the poll, the operation waits
-for the next poll. If it cannot fit a fresh poll, Code Mode stops with a
-`Steps` limit. The laws compare each long operation at several poll sizes, and
+for the next poll. If it cannot fit a fresh poll, the cell pays for it first,
+over as many polls as that takes, and the operation then runs in one. It stops
+with a `Steps` limit only when the cell cannot pay. The laws compare each long operation at several poll sizes, and
 check callback resumption and sort snapshot exhaustion.
 
 Every call into guest code, including generator resumption, Promise
@@ -104,9 +116,13 @@ runs once with the primitives. No step runs twice.
 Every unit the driver runs (an instruction, a continuation step, a call a
 step issues, a microtask, or a collector unit) charges its linear bound
 before it changes any state. A unit whose bound does not fit the rest of the
-poll waits for the next poll; a unit whose bound exceeds a fresh poll stops
-Code Mode with a `Steps` limit. A poll at quantum `q` therefore runs at most
-`q + SLICE_OVERRUN` (64) steps, or returns that limit.
+poll waits for the next poll; a unit whose bound exceeds a fresh poll is paid
+for in advance. A poll at quantum `q` therefore debits at most
+`q + SLICE_OVERRUN` (64) steps, or returns that limit. A change to an object with
+64 or more properties and a console call are debited just after them, before
+anything else runs. A
+unit that has to pay twice pays at least double, and gets back what it does not
+use; `codemode_usage` reports steps that never go down.
 
 Map and Set keep their entries in insertion order behind an open-addressing
 index (`collection.hirsel`), so an insert, lookup or delete costs amortised

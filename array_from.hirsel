@@ -451,6 +451,11 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
             if at >= list.len(vm.h.objs[oid].aux_pairs) {
                 return from_finish(mut vm, mut work)
             }
+            let size = {
+                let (key, value) = view vm.h.objs[oid].aux_pairs[at]
+                heap.pair_bytes(key, value)
+            }
+            admit_text(mut vm, size)?
             let (k, v): (String, String) = clone(vm.h.objs[oid].aux_pairs[at])
             let key = alloc_str_val(mut vm, take k)?
             let value = alloc_str_val(mut vm, take v)?

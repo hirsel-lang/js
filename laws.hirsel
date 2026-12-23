@@ -799,6 +799,51 @@ fn law_long_values_across_polls() -> Result[(), ()] {
             "[encodeURIComponent((e+'/').repeat(n))==='%F0%9F%98%80%2F'.repeat(n),decodeURI('%F0%9F%98%80%2F'.repeat(n))===(e+'%2F').repeat(n),t(()=>encodeURI(a+h)),t(()=>decodeURIComponent(a+'%F0%9F'))]",
             "[true,true,\"URIError\",\"URIError\"]",
         ),
+        // A BigInt operation is paid for before it starts, however many polls that takes.
+        (
+            "(x=>{const y=x/7n,z=(x*3n).toString();return[z.length,z.slice(0,9),(y*7n+x%7n)===x,BigInt(z)===x*3n,(x*x-1n)/(x-1n)===x+1n,x<z,(x<<999n)>>999n===x,((x^5n)&-x)===((x^5n)&(~x+1n)),x.toString(16).length]})((1n<<90000n)-1n)",
+            "[27094,\"150221126\",true,true,true,true,true,true,22500]",
+        ),
+        (
+            "[t(()=>1n<<99999999999n),t(()=>3n**99999999999n),1n>>99999999999n,-1n>>99999999999n,Number(1n<<2000n)].map(String)",
+            "[\"RangeError\",\"RangeError\",\"0\",\"-1\",\"Infinity\"]",
+        ),
+        // 2^53 + 2 and the half above it, and digits that decide far behind.
+        (
+            "['0x80000000000004000000000','0x80000000000004000000001','9007199254740993'+'0'.repeat(n),'9007199254740993'+'0'.repeat(200)+'1'].map(x=>[Number(x),parseInt(x),parseFloat(x)]+'')",
+            "[\"2.4758800785707605e+27,2.4758800785707605e+27,0\",\"2.475880078570761e+27,2.475880078570761e+27,0\",\"Infinity,Infinity,Infinity\",\"9.007199254740994e+216,9.007199254740994e+216,9.007199254740994e+216\"]",
+        ),
+        (
+            "[Number('1'.repeat(300)+a),Number(' '.repeat(5000)+'0x1f'),parseInt('0'.repeat(9000)+'12'+a),parseFloat('.'+'0'.repeat(5000)+'1')]+''",
+            "\"NaN,31,12,0\"",
+        ),
+        // One call with more arguments than a poll has steps.
+        (
+            "(x=>[Math.max(...x),((...y)=>y.length)(...x),String.fromCharCode(...x.map(y=>97)).length,new Uint8Array(x)[4999]])(Array.from({length:5000},(_,i)=>i))",
+            "[4999,5000,5000,135]",
+        ),
+        (
+            "(o=>[Object.keys(o).length,(c=>{for(const k in o)c++;return c})(0)])(J('{'+Array.from({length:3000},(_,i)=>'\"k'+i+'\":'+i).join()+'}'))",
+            "[3000,3000]",
+        ),
+        // Integer keys enumerate in order wherever they came (ECMA-262 10.1.11.1).
+        (
+            "[J('{'+Array.from({length:300},(_,i)=>'\"'+(i%3?'':'k')+(300-i)+'\":'+i).join()+'}'),structuredClone({b:1,2:2,a:3,1:4,b:5})].map(o=>[Object.keys(o).slice(0,4),Object.keys(o).slice(-3),o[1],o.k300??null])",
+            "[[[\"1\",\"2\",\"4\",\"5\"],[\"k9\",\"k6\",\"k3\"],299,0],[[\"1\",\"2\",\"b\",\"a\"],[\"2\",\"b\",\"a\"],4,null]]",
+        ),
+        (
+            "(w=>[new Error(w).message.length,Symbol(w).description.length,String(Symbol(w)).length,new URL('http://a/'+w).pathname.length,isNaN(Date.parse(w)),t(()=>BigInt(w)),Object.prototype.toString.call({[Symbol.toStringTag]:w}).length])(a.repeat(9))",
+            "[18900,18900,18908,18901,true,\"SyntaxError\",18909]",
+        ),
+        (
+            "(u=>[u.get('z').length,u.getAll('b').length,u.has('q'),u.toString().length,typeof t(()=>structuredClone(u))])(new URLSearchParams('b=2&'.repeat(3000)+'z='+a))",
+            "[2100,3000,false,14102,\"string\"]",
+        ),
+        // These receivers and values once ended the process.
+        (
+            "(d=>[t(()=>new Uint8Array(3).slice.call({})),typeof t(()=>Date.prototype.toString.call(d)),t(()=>new URLSearchParams().get.call(9,'a'))])((()=>{let d=1;for(let i=0;i<20000;i++)d=[d];return d})())",
+            "[\"TypeError\",\"string\",\"TypeError\"]",
+        ),
     ] {
         for quantum in [1u32, 7u32, 32u32, 2048u32, 4294967295u32] {
             let mut cell = start_cell("\(setup)return \(source);", list.new(), cell_limits())
@@ -810,18 +855,19 @@ fn law_long_values_across_polls() -> Result[(), ()] {
     }
     let mut limits = cell_limits()
     limits.charged_bytes = 2097152
-    for quantum in [1u32, 2048u32, 4294967295u32] {
-        let mut cell = start_cell(
-            "const s='['+'1,'.repeat(200000)+'2]';return JSON.parse(s).length",
-            list.new(),
-            limits,
-        )
-        let stopped = check_slices(mut cell, quantum)
-        let Some(error) = view stopped.error else {
-            fail("a parsed array went past the memory limit")
-        }
-        if error.limit != Some(ChargedBytes) {
-            fail("a parsed array past the memory limit reported another limit")
+    for source in [
+        "const s='['+'1,'.repeat(200000)+'2]';return JSON.parse(s).length",
+        "const u=new URLSearchParams();for(let i=0;i<20;i++)u.append('k'+i,'x'.repeat(200000));return u.size",
+    ] {
+        for quantum in [1u32, 2048u32, 4294967295u32] {
+            let mut cell = start_cell(source, list.new(), limits)
+            let stopped = check_slices(mut cell, quantum)
+            let Some(error) = view stopped.error else {
+                fail("\(source) went past the memory limit")
+            }
+            if error.limit != Some(ChargedBytes) {
+                fail("\(source) reported another limit")
+            }
         }
     }
     Ok(())

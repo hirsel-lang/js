@@ -1552,10 +1552,7 @@ pkg fn obj_delete(mut h: JsHeap, obj_id: u32, key: u32) -> bool {
     true
 }
 
-pkg type ChainStep =
-    Held(u32, ShapeProp)
-    | Missing
-    | Onward(u32)
+pkg type ChainStep = Held(u32, ShapeProp) | Missing | Onward(u32)
 
 /// Looks `key` up on object `start` and the prototypes above it, `hops` objects at most. `Onward`
 /// is the first object it did not read.

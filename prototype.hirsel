@@ -154,11 +154,7 @@ fn chain_find(mut vm: Vm, start: u32, key: u32) -> Result[Option[(u32, heap.Shap
 
 // Stored: a property slot of an object. Virtual: a property the value has without storing it, such
 // as an array's length. Barred: a byte array ends the search for an index it does not have.
-type Found =
-    Stored(u32, heap.ShapeProp)
-    | Virtual(u64)
-    | Absent
-    | Barred
+type Found = Stored(u32, heap.ShapeProp) | Virtual(u64) | Absent | Barred
 
 fn virtual_key(vm: Vm, key: u32) -> bool {
     key == vm.key_length

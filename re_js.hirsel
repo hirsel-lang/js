@@ -238,9 +238,7 @@ fn to_std_pattern(pat: String, f: Flags) -> String {
                 ) {
                 push_hex_escape(mut out, raw[i + 2u64] % 32u8)
                 i += 3u64
-            } else if nxt < 128u8
-                && !int.is_ascii_alnum(nxt)
-                && nxt != b'_' {
+            } else if nxt < 128u8 && !int.is_ascii_alnum(nxt) && nxt != b'_' {
                 push_hex_escape(mut out, nxt)
                 i += 2u64
             } else {

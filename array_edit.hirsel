@@ -495,8 +495,7 @@ fn sparse_read(mut vm: Vm, receiver: u64, index: u64) -> Result[PropertyRead, u6
         }
     }
     let key = intern_or_throw(mut vm, "\(index)")?
-    if val.is_kind(receiver, val.KIND_OBJ)
-        && !has_property(mut vm, receiver, key)? {
+    if val.is_kind(receiver, val.KIND_OBJ) && !has_property(mut vm, receiver, key)? {
         return Ok(Value(val.HOLE))
     }
     read_prop(mut vm, receiver, key)

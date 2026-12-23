@@ -16,7 +16,14 @@ pkg type CallFrame: send {
 }
 
 pkg type Microtask: send =
-    MReact(u32, bool, u64, u64, u32, u32) // (source, is_fulfill, value, handler, target, cap_holder)
+    MReact(
+        u32,
+        bool,
+        u64,
+        u64,
+        u32,
+        u32,
+    ) // (source, is_fulfill, value, handler, target, cap_holder)
     | MThenable(u32, u64, u64) // (target, receiver, then)
     | MGenRequest(u32)
     | MResumeAsync(u32, u32, bool, u64) // (source, saved_idx, is_reject, value)
@@ -638,13 +645,7 @@ pkg fn attach_promise_then(
     Ok(target)
 }
 
-pkg fn attach_promise_cap(
-    mut vm: Vm,
-    pid: u32,
-    on_fulfill: u64,
-    on_reject: u64,
-    cap_holder: u32,
-) {
+pkg fn attach_promise_cap(mut vm: Vm, pid: u32, on_fulfill: u64, on_reject: u64, cap_holder: u32) {
     let idx: u64 = int.widen(pid)
     vm.h.promises[idx].handled = true
     let st = vm.h.promises[idx].state
@@ -803,7 +804,9 @@ fn array_guest_iterator(mut vm: Vm, target: u64, is_async: bool) -> Result[bool,
         && option.is_some(chain_find(mut vm, start, heap.key_from_sym(heap.SYM_ASYNC_ITERATOR))?) {
         return Ok(true)
     }
-    let Some((owner, prop)) = chain_find(mut vm, start, heap.key_from_sym(heap.SYM_ITERATOR))? else {
+    let Some(
+        (owner, prop),
+    ) = chain_find(mut vm, start, heap.key_from_sym(heap.SYM_ITERATOR))? else {
         return Ok(true)
     }
     let method = vm.h.objs[int.widen(owner)].slots[int.widen(prop.slot)]
@@ -1186,10 +1189,13 @@ fn write_inherited(
             }
             Ok(false)
         },
-        Virtual(holder) if !virtual_writable(vm, holder, key) => Err_type(
-            mut vm,
-            "Cannot assign to read-only property",
-        ),
+        Virtual(
+            holder,
+        ) if !virtual_writable(
+            vm,
+            holder,
+            key,
+        ) => Err_type(mut vm, "Cannot assign to read-only property"),
         Barred => Ok(true),
         _ => Ok(false),
     }
@@ -2080,7 +2086,10 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             }
             if val.is_str(vb) || val.is_str(vc) || is_callable(vb) || is_callable(vc) {
                 if val.is_kind(vb, val.KIND_SYMBOL) || val.is_kind(vc, val.KIND_SYMBOL) {
-                    return Err_type(mut vm, string.from("Cannot convert a Symbol value to a string"))
+                    return Err_type(
+                        mut vm,
+                        string.from("Cannot convert a Symbol value to a string"),
+                    )
                 }
                 let sb = to_str_val(mut vm, vb)?
                 let sc = to_str_val(mut vm, vc)?
@@ -3362,7 +3371,9 @@ fn exec_op(
                 } else {
                     let fn_v = val.box_obj(val.KIND_CLOSURE, f.closure)
                     if let Some(prop) = own_prop(vm, fn_v, vm.key_prototype) {
-                        let pv = vm.h.objs[int.widen(own_props(vm, fn_v))].slots[int.widen(prop.slot)]
+                        let pv = vm.h.objs[int.widen(own_props(vm, fn_v))].slots[
+                            int.widen(prop.slot)
+                        ]
                         if iter_object(pv) {
                             member_object(mut vm, pv)?
                         } else {
@@ -3377,12 +3388,7 @@ fn exec_op(
                         }
                     }
                 }
-                let id = match heap.alloc_gen(
-                    mut vm.h,
-                    is_async,
-                    gen_proto,
-                    take suspended,
-                ) {
+                let id = match heap.alloc_gen(mut vm.h, is_async, gen_proto, take suspended) {
                     Ok(x) => x,
                     Error(take e) => return Err_range(mut vm, take e),
                 }
@@ -3703,9 +3709,11 @@ fn dispatch_call(
                     string.from("Number method called on incompatible receiver"),
                 )
             }
-            if ((bid >= B_STR_CHAR_AT && bid <= B_STR_CONCAT)
-                || bid == B_STR_SUBSTR
-                || bid == B_STR_ITER)
+            if (
+                (bid >= B_STR_CHAR_AT && bid <= B_STR_CONCAT)
+                    || bid == B_STR_SUBSTR
+                    || bid == B_STR_ITER
+            )
                 && !val.is_str(target) {
                 if nullish(target) {
                     return Err_type(mut vm, string.from("string method requires a receiver"))

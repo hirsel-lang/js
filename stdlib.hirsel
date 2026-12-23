@@ -1220,7 +1220,10 @@ fn test_integrity(mut vm: Vm, v: u64, frozen: bool) -> Result[bool, u64] {
         }
     } else if is_callable(v) {
         if level < heap.OBJ_SEALED {
-            if (function_owns(vm, v, vm.key_name) && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_name)))
+            if (
+                function_owns(vm, v, vm.key_name)
+                    && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_name))
+            )
                 || (
                     function_owns(vm, v, vm.key_length)
                         && option.is_none(heap.shape_lookup(vm.h, sh_id, vm.key_length))
@@ -1881,11 +1884,13 @@ fn invoke_builtin(
                 && raw[end + 5u64] == b'i'
                 && raw[end + 6u64] == b't'
                 && raw[end + 7u64] == b'y' {
-                return Ok(val.box_f64(if neg {
-                    -float.INFINITY
-                } else {
-                    float.INFINITY
-                }))
+                return Ok(val.box_f64(
+                    if neg {
+                        -float.INFINITY
+                    } else {
+                        float.INFINITY
+                    },
+                ))
             }
             while end < n && raw[end] >= b'0' && raw[end] <= b'9' {
                 end += 1u64
@@ -1930,7 +1935,9 @@ fn invoke_builtin(
             } else {
                 0.0
             }
-            if !std.float.is_finite(digits_f) || float.lt(digits_f, 0.0) || float.gt(digits_f, 100.0) {
+            if !std.float.is_finite(digits_f)
+                || float.lt(digits_f, 0.0)
+                || float.gt(digits_f, 100.0) {
                 return Err_range(
                     mut vm,
                     string.from("toFixed() digits argument must be between 0 and 100"),

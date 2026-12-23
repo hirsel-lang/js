@@ -1391,7 +1391,8 @@ fn launch_call(
                 } else {
                     int.narrow(order.max(search.cursor, 0))
                 }
-                work.op = Array(ArrayWork(
+                work
+                    .op = Array(ArrayWork(
                     insert: list.new(),
                     skip: 0,
                     cursor: 0,

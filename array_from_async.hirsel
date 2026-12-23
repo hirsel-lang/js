@@ -1,7 +1,9 @@
 // ES2024 Array.fromAsync(asyncItems[, mapper[, thisArg]]).
 // Runs synchronous steps on the callback driver and suspends across awaits via a GC-traced holder.
 const FA_MODE_ARRAY_LIKE: i64 = 0i64
+
 const FA_MODE_ASYNC_ITER: i64 = 1i64
+
 const FA_MODE_SYNC_ITER: i64 = 2i64
 
 pkg type FromAsyncPhase: send =
@@ -131,12 +133,9 @@ fn fa_suspend(
     if let Error(reason) = def_data_prop(mut vm, id, "reason", w.reason) {
         return fa_reject(mut vm, w, reason)
     }
-    if let Error(reason) = def_data_prop(
-        mut vm,
-        id,
-        "out_prom",
-        val.box_obj(val.KIND_PROMISE, w.out_prom),
-    ) {
+    if let Error(
+        reason,
+    ) = def_data_prop(mut vm, id, "out_prom", val.box_obj(val.KIND_PROMISE, w.out_prom)) {
         return fa_reject(mut vm, w, reason)
     }
     if let Error(reason) = def_data_prop(mut vm, id, "k", array_index(w.k)) {
@@ -226,7 +225,8 @@ pkg fn resume_from_async(
     let (phase, pending_val, reason) = if is_err {
         match resume_phase {
             FACloseFinish => (FACloseFinish, val.UNDEFINED, orig_reason),
-            FAMapOrDefine if mode == FA_MODE_SYNC_ITER => (FACloseReadReturn, val.UNDEFINED, settled),
+            FAMapOrDefine if mode
+                == FA_MODE_SYNC_ITER => (FACloseReadReturn, val.UNDEFINED, settled),
             FADefine if mode != FA_MODE_ARRAY_LIKE => (FACloseReadReturn, val.UNDEFINED, settled),
             _ => (FACloseFinish, val.UNDEFINED, settled),
         }
@@ -260,7 +260,10 @@ fn fa_define(mut vm: Vm, target: u64, at: u64, value: u64) -> Result[(), u64] {
         let aid: u64 = int.widen(val.unbox_handle(target))
         let props_id = vm.h.arrs[aid].props
         if vm.h.arrs[aid].indexed_descriptors
-            || (props_id != heap.NO_HANDLE && vm.h.objs[int.widen(props_id)].integrity != heap.OBJ_EXTENSIBLE) {
+            || (
+                props_id != heap.NO_HANDLE
+                    && vm.h.objs[int.widen(props_id)].integrity != heap.OBJ_EXTENSIBLE
+            ) {
             let key = intern_or_throw(mut vm, "\(at)")?
             let owner = member_object(mut vm, target)?
             match heap.create_data(mut vm.h, owner, key, value) {
@@ -470,7 +473,8 @@ pkg fn from_async_step(
                 return fa_reject(mut vm, w, reason)
             }
             if w.k >= 9007199254740991u64 {
-                w.reason = make_error_obj(
+                w
+                    .reason = make_error_obj(
                     mut vm,
                     string.from("TypeError"),
                     string.from("array length exceeded"),

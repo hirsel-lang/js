@@ -43,8 +43,7 @@ fn prepare_resize(
     }
     let before = list.len(vm.h.arrs[aid].elems)
     if let Some(at) = index {
-        if !is_extensible(vm, receiver)
-            && (at >= before || vm.h.arrs[aid].elems[at] == val.HOLE) {
+        if !is_extensible(vm, receiver) && (at >= before || vm.h.arrs[aid].elems[at] == val.HOLE) {
             return Err_type(mut vm, "Cannot add property to non-extensible array")
         }
     }

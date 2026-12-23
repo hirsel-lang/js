@@ -20,7 +20,7 @@ fn member(
         writable: writable,
         configurable: configurable,
     )
-    let _ = heap.object_member_with(mut vm.h, mut members, prop, [value])?
+    let _ = heap.object_member_with(mut vm.h, mut members, prop, value, None)?
     Ok(())
 }
 
@@ -60,7 +60,7 @@ fn getter_member(
         writable: false,
         configurable: true,
     )
-    let _ = heap.object_member_with(mut vm.h, mut members, prop, [getter, val.UNDEFINED])?
+    let _ = heap.object_member_with(mut vm.h, mut members, prop, getter, Some(val.UNDEFINED))?
     Ok(())
 }
 
@@ -69,6 +69,7 @@ fn method_members(
     mut members: heap.ObjectMembers,
     methods: List[(String, u32)],
 ) -> Result[(), String] {
+    heap.reserve_members(mut members, list.len(methods) + 1)
     for (name, bid) in methods {
         let f = mk_native(mut vm, bid, name)?
         named_member(mut vm, mut members, name, f)?

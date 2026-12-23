@@ -484,7 +484,7 @@ pkg fn new_heap(heap_limit: u64, seed: u64) -> JsHeap {
         arrs: list.with_capacity(64u64),
         closures: list.with_capacity(64u64),
         upvals: list.with_capacity(64u64),
-        natives: list.with_capacity(128u64),
+        natives: list.with_capacity(512u64),
         bounds: list.new(),
         promises: list.with_capacity(32u64),
         maps: list.new(),
@@ -938,7 +938,7 @@ pkg fn intern_bytes(mut h: JsHeap, take raw: Bytes) -> Result[u32, String] {
         return Ok(id)
     }
     charge(mut h, str_js.entry_bytes(list.len(raw), true))?
-    Ok(str_js.intern_bytes(mut h.strs, take raw))
+    Ok(str_js.intern_new(mut h.strs, take raw))
 }
 
 pkg fn alloc_str_bytes(mut h: JsHeap, take raw: Bytes) -> Result[u32, String] {
@@ -959,7 +959,7 @@ pkg fn intern_str(mut h: JsHeap, s: String) -> Result[u32, String] {
         return Ok(id)
     }
     charge(mut h, str_js.entry_bytes(string.byte_len(s), true))?
-    Ok(str_js.intern_str(mut h.strs, s))
+    Ok(str_js.intern_new(mut h.strs, string.into_bytes(clone(s))))
 }
 
 /// Charges what the arena has allocated since it counted `before` bytes: for the arena's own
@@ -1186,17 +1186,26 @@ pkg fn object_member(
             writable: true,
             configurable: true,
         ),
-        [value],
+        value,
+        None,
     )
 }
 
-/// Adds a member that is not there yet: `prop` names the next slot, and `values` fills it (a
-/// getter and a setter for an accessor).
+/// Makes room for `more` further members at once.
+pkg fn reserve_members(mut obj: ObjectMembers, more: u64) {
+    list.reserve(mut obj.props, more)
+    map.reserve(mut obj.index, more)
+    list.reserve(mut obj.slots, more)
+}
+
+/// Adds a member that is not there yet: `prop` names the next slot, which `value` fills, and an
+/// accessor's `setter` the one after it.
 pkg fn object_member_with(
     mut h: JsHeap,
     mut obj: ObjectMembers,
     prop: ShapeProp,
-    values: List[u64],
+    value: u64,
+    setter: Option[u64],
 ) -> Result[u64, String] {
     let count = list.len(obj.props)
     let previous = if count == 0 {
@@ -1204,12 +1213,18 @@ pkg fn object_member_with(
     } else {
         shape_storage(count)
     }
-    let cost = shape_storage(count + 1) - previous + list.len(values) * bytes[u64]
+    let filled: u64 = if option.is_some(setter) {
+        2
+    } else {
+        1
+    }
+    let cost = shape_storage(count + 1) - previous + filled * bytes[u64]
     charge(mut h, cost)?
     let at = own_key_position(h, obj.props, prop.key)
     insert_prop(mut obj.props, mut obj.index, at, prop)
-    for value in values {
-        list.push(mut obj.slots, value)
+    list.push(mut obj.slots, value)
+    if let Some(second) = setter {
+        list.push(mut obj.slots, second)
     }
     Ok(cost)
 }

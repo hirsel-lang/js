@@ -32,13 +32,14 @@ pkg const ENTRY_BYTES: u64 = 32
 
 pkg fn new_arena() -> StrArena {
     let mut a = StrArena(
-        entries: list.with_capacity(256u64),
+        entries: list.with_capacity(512u64),
         intern: map.new(),
         free: list.new(),
         bytes_used: 0u64,
         new_mark: false,
         live_mark: false,
     )
+    map.reserve(mut a.intern, 512)
     let _ = intern_bytes(mut a, list.new())
     take a
 }
@@ -135,6 +136,11 @@ pkg fn intern_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
     if let Some(id) = reuse(mut a, raw) {
         return id
     }
+    intern_new(mut a, take raw)
+}
+
+/// Interns bytes that `reuse` did not find.
+pkg fn intern_new(mut a: StrArena, take raw: Bytes) -> u32 {
     let (ascii, u16_len) = measure_wtf8(raw)
     let h = std.check.xxh3(raw, 0u64, list.len(raw))
     let key: Bytes = clone(raw)
@@ -153,10 +159,6 @@ pkg fn intern_bytes(mut a: StrArena, take raw: Bytes) -> u32 {
     )
     map.insert(mut a.intern, take key, id)
     id
-}
-
-pkg fn intern_str(mut a: StrArena, s: String) -> u32 {
-    intern_bytes(mut a, string.into_bytes(clone(s)))
 }
 
 // Non-interned allocation for ephemeral/large strings (avoids polluting intern table).

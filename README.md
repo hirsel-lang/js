@@ -57,7 +57,8 @@ searching strings, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, `slice` of a by
 array, a long string used as a key, and finding an index in text that is not ASCII.
 Once `s` holds 2,048 bytes, `s += x` adds to the text in place: a loop that appends pays
 for what it adds, not for `s` each time. It copies `s` where another string already
-continues the same text, and `s = x + s` always copies.
+continues the same text and where `x` starts with the second half of a surrogate pair,
+which can join a half that ends `s`. `s = x + s` always copies.
 
 Some native operations run atomically. The work debit includes the step
 that admits the operation (with a minimum of one step). Text is free up to 64 bytes:

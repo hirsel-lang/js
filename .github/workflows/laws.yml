@@ -35,6 +35,10 @@ jobs:
         hirsel.ai/js@1/laws/law_collections_json_regex_web_apis
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_1
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_2
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_3
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_4
         hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
@@ -47,7 +51,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      floors: '{".":20}'
+      floors: '{".":25}'
       corpus: |-
         .
       corpus-required: |-
@@ -60,6 +64,10 @@ jobs:
         hirsel.ai/js@1/laws/law_collections_json_regex_web_apis
         hirsel.ai/js@1/laws/law_control_flow_exceptions_generators_async
         hirsel.ai/js@1/laws/law_depth_and_gc
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_1
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_2
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_3
+        hirsel.ai/js@1/laws/law_every_native_keeps_to_its_poll_4
         hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
@@ -72,7 +80,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      corpus-floors: '{".":20}'
+      corpus-floors: '{".":25}'
       package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04

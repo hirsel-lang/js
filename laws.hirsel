@@ -3157,6 +3157,74 @@ fn check_poll_bound(mut cell: js.CellVm, quantum: u32, overrun: u64) -> js.CellO
     }
 }
 
+/// Calls every fourth native from `first` with values of every kind as its argument, receiver or
+/// both, one native in each cell. A poll must keep to its bound, and a cell may end only with its
+/// value or at a limit.
+fn natives_keep_to_their_polls(first: u64) {
+    let mut prelude = string.new()
+    // `F` gets every native function a cell can reach, and `V()` makes values of every kind.
+    for line in [
+        "const G={Object,Array,String,Number,Boolean,BigInt,Symbol,Map,Set,WeakMap,Promise,RegExp,Date,URL,URLSearchParams,Uint8Array,TextEncoder,TextDecoder,Error,TypeError,Math,JSON,parseInt,parseFloat,isNaN,isFinite,atob,btoa,structuredClone,encodeURIComponent,decodeURIComponent,encodeURI,decodeURI};",
+        "const F=[],seen=new Set();",
+        "function walk(o,p,d){if(o===null||(typeof o!==\"object\"&&typeof o!==\"function\")||seen.has(o)||d>4)return;seen.add(o);if(typeof o===\"function\")F.push([p,o]);",
+        "for(const k of [...Object.getOwnPropertyNames(o),...Object.getOwnPropertySymbols(o)]){let t;try{t=Object.getOwnPropertyDescriptor(o,k)}catch(e){continue}if(!t)continue;for(const v of [t.value,t.get,t.set])walk(v,p+\".\"+String(k),d+1)}try{walk(Object.getPrototypeOf(o),p+\"^\",d+1)}catch(e){}}",
+        "for(const k in G)walk(G[k],k,0);",
+        "walk(new URL(\"http://a/?b=c\"),\"url\",0);walk(new URLSearchParams(\"a=b\"),\"usp\",0);walk(new TextEncoder(),\"te\",0);walk(new TextDecoder(),\"td\",0);walk([][Symbol.iterator](),\"ai\",0);walk(new Map().entries(),\"mi\",0);walk(\"a\".matchAll(/a/g),\"ma\",0);walk(function*(){}(),\"gen\",0);walk(async function*(){}(),\"ag\",0);",
+        "const cyc=[];cyc[0]=cyc;let deep=[];for(let i=0;i<20000;i++)deep=[deep];",
+        "const V=()=>[undefined,null,true,0,-1,1.5,NaN,Infinity,-Infinity,4294967295,4294967296,9007199254740991,1e308,\"\",\"a\",\"\\ud800\",\"é\",\"x\".repeat(3000),12345678901234567890n,-1n,Symbol(\"s\"),{},{length:4294967296},{length:9007199254740991},[1,2,3],cyc,deep,[,1],new Map([[1,2]]),new Set([1]),new WeakMap(),/a(b)?/g,new Date(0),new Date(NaN),new URL(\"http://a/?b=c\"),new URLSearchParams(\"a=b\"),new Uint8Array([1,2,3]),Promise.resolve(1),()=>1,Math.max,new Error(\"e\"),Object(1),Object(\"s\"),Object(1n)];",
+        "let n=0;const t=g=>{n++;try{const r=g();if(r&&typeof r===\"object\"&&typeof r.then===\"function\")Promise.prototype.then.call(r,()=>0,()=>0)}catch(e){}};",
+        "const O={Array:[3,1,2],String:\"abc\",Number:1.5,Boolean:true,BigInt:5n,Symbol:Symbol(\"q\"),Map:new Map([[1,2]]),Set:new Set([1,2]),WeakMap:new WeakMap(),Promise:Promise.resolve(1),RegExp:/a/g,Date:new Date(0),url:new URL(\"http://a/?b=c\"),usp:new URLSearchParams(\"a=b\"),URL:new URL(\"http://a/?b=c\"),URLSearchParams:new URLSearchParams(\"a=b\"),Uint8Array:new Uint8Array([1,2,3])};",
+    ] {
+        string.push(mut prelude, line)
+        string.push(mut prelude, "\n")
+    }
+    let found = eval_ok("\(prelude)return F.length")
+    let natives = result.unwrap(int.parse_uint(found, 10u32))
+    for shape in [
+        "for(const a of V()){t(()=>f.call(own,a));t(()=>f(a))}",
+        "for(const a of V())t(()=>new f(a))",
+        "for(const r of V())t(()=>f.call(r,1,2))",
+        "for(const r of [own,[1,2,3],\"abc\"])for(const a of [Infinity,-1,4294967296,9007199254740991,cyc,\"x\"])for(const b of V())t(()=>f.call(r,a,b))",
+    ] {
+        let mut at = first
+        while at < natives {
+            let source = "\(prelude)const [p,f]=F[\(at)],own=O[p.split(/[.^]/)[0]];\(shape);return p"
+            let mut cell = start_cell(source, list.new(), cell_limits())
+            let outcome = check_slices(mut cell, 2048)
+            if let Some(error) = view outcome.error {
+                if option.is_none(error.limit) {
+                    fail("native \(at) in \(shape): \(error.name): \(error.message)")
+                }
+            }
+            at += 4
+        }
+    }
+}
+
+@test
+fn law_every_native_keeps_to_its_poll_1() -> Result[(), ()] {
+    natives_keep_to_their_polls(0)
+    Ok(())
+}
+
+@test
+fn law_every_native_keeps_to_its_poll_2() -> Result[(), ()] {
+    natives_keep_to_their_polls(1)
+    Ok(())
+}
+
+@test
+fn law_every_native_keeps_to_its_poll_3() -> Result[(), ()] {
+    natives_keep_to_their_polls(2)
+    Ok(())
+}
+
+@test
+fn law_every_native_keeps_to_its_poll_4() -> Result[(), ()] {
+    natives_keep_to_their_polls(3)
+    Ok(())
+}
+
 @test
 fn law_codemode_source_and_error_fidelity() -> Result[(), ()] {
     let limits = cell_limits()

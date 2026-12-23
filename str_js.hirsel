@@ -7,9 +7,9 @@
 // is O(1) directly on `bytes` without transcoding!
 pkg type StrEntry: send {
     raw: Bytes,
+    size: u64,
     // Where the text is instead of in `raw`: the first `size` bytes of this buffer.
     buffer: u32,
-    size: u64,
     ascii: bool,
     utf16_len: u32,
     hash: u64,
@@ -108,15 +108,16 @@ fn place(mut a: StrArena, take entry: StrEntry) -> u32 {
 pkg fn release(mut a: StrArena, id: u32) -> u64 {
     let at: u64 = int.widen(id)
     let interned = a.entries[at].interned
-    let long = byte_len(a, id) > SHORT_TEXT
-    let mut freed = entry_bytes(list.len(a.entries[at].raw), interned)
-    if interned && a.entries[at].buffer != NO_BUFFER {
-        freed = ENTRY_BYTES * 2
+    let size = a.entries[at].size
+    let buffer = a.entries[at].buffer
+    let mut freed = entry_bytes(size, interned)
+    if buffer != NO_BUFFER {
+        freed = freed - size + leave_buffer(mut a, buffer)
     }
     if a.cursor == id {
         a.cursor = NO_CURSOR
     }
-    if interned && long {
+    if interned && size > SHORT_TEXT {
         let hash = a.entries[at].hash
         let mut same = option.unwrap(map.remove(mut a.long, hash))
         list.retain(
@@ -130,9 +131,6 @@ pkg fn release(mut a: StrArena, id: u32) -> u64 {
         }
     } else if interned {
         let _ = map.remove(mut a.intern, a.entries[at].raw)
-    }
-    if a.entries[at].buffer != NO_BUFFER {
-        freed += leave_buffer(mut a, a.entries[at].buffer)
     }
     a.entries[
         at
@@ -263,7 +261,6 @@ fn start_buffer(mut a: StrArena, x: u32) {
         int.narrow(list.len(a.buffers) - 1)
     }
     a.entries[at].buffer = id
-    a.entries[at].size = size
 }
 
 // Compute ASCII flag and UTF-16 code unit count over WTF-8 bytes.
@@ -309,7 +306,7 @@ pkg fn existing(a: StrArena, raw: Bytes) -> Option[u32] {
 }
 
 pkg fn byte_len(a: StrArena, id: u32) -> u64 {
-    list.len(raw_bytes(a, id))
+    a.entries[int.widen(id)].size
 }
 
 /// Whether the bytes `at .. end` of both strings, which reach that far, are the same.
@@ -384,9 +381,9 @@ pkg fn intern_new(mut a: StrArena, take raw: Bytes) -> u32 {
     let id = place(
         mut a,
         StrEntry(
+            size: list.len(raw),
             raw: take raw,
             buffer: NO_BUFFER,
-            size: 0,
             ascii: ascii,
             utf16_len: u16_len,
             hash: h,
@@ -424,9 +421,9 @@ pkg fn alloc_measured(
     place(
         mut a,
         StrEntry(
+            size: list.len(raw),
             raw: take raw,
             buffer: NO_BUFFER,
-            size: 0,
             ascii: ascii,
             utf16_len: u16_len,
             hash: hash,
@@ -454,8 +451,12 @@ pkg fn raw_bytes(a: StrArena, id: u32) -> View[Bytes] in a {
     if e.buffer == NO_BUFFER {
         e.raw
     } else {
-        list.slice(a.buffers[int.widen(e.buffer)].raw, 0, e.size)
+        in_buffer(a, e.buffer, e.size)
     }
+}
+
+fn in_buffer(a: StrArena, buffer: u32, size: u64) -> View[Bytes] in a {
+    list.slice(a.buffers[int.widen(buffer)].raw, 0, size)
 }
 
 /// Whether two different strings need their bytes compared to tell whether they are equal.
@@ -937,7 +938,17 @@ pkg fn cmp_run(a: StrArena, x: u32, y: u32, mut at: u64, room: u64) -> Option[i3
     let shared = order.min(lx, ly)
     let end = at + order.min(room, shared - at)
     while at < end {
-        if ex[at] != ey[at] {
+        let (bx, by) = (ex[at], ey[at])
+        if bx != by {
+            if bx < 0x80 && by < 0x80 {
+                return Some(
+                    if bx < by {
+                        -1
+                    } else {
+                        1
+                    },
+                )
+            }
             return Some(order_at(ex, ey, at))
         }
         at += 1

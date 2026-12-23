@@ -1243,8 +1243,6 @@ test/language/identifiers/start-unicode-13.0.0-class-escaped.js	limit
 test/language/identifiers/start-unicode-13.0.0-class.js	limit
 test/language/identifiers/start-unicode-13.0.0-escaped.js	limit
 test/language/identifiers/start-unicode-13.0.0.js	limit
-test/language/identifiers/start-unicode-14.0.0-class-escaped.js	limit
-test/language/identifiers/start-unicode-14.0.0-class.js	limit
 test/language/identifiers/start-unicode-14.0.0-escaped.js	fail
 test/language/identifiers/start-unicode-14.0.0.js	fail
 test/language/identifiers/start-unicode-15.0.0-class-escaped.js	limit
@@ -1252,7 +1250,6 @@ test/language/identifiers/start-unicode-15.0.0-class.js	limit
 test/language/identifiers/start-unicode-15.0.0-escaped.js	limit
 test/language/identifiers/start-unicode-15.0.0.js	limit
 test/language/identifiers/start-unicode-15.1.0-class-escaped.js	limit
-test/language/identifiers/start-unicode-15.1.0-class.js	limit
 test/language/identifiers/start-unicode-15.1.0-escaped.js	limit
 test/language/identifiers/start-unicode-15.1.0.js	fail
 test/language/identifiers/start-unicode-16.0.0-class-escaped.js	limit
@@ -1271,8 +1268,6 @@ test/language/identifiers/start-unicode-6.0.0-class-escaped.js	limit
 test/language/identifiers/start-unicode-6.0.0-class.js	limit
 test/language/identifiers/start-unicode-6.0.0-escaped.js	limit
 test/language/identifiers/start-unicode-6.0.0.js	limit
-test/language/identifiers/start-unicode-6.1.0-class-escaped.js	limit
-test/language/identifiers/start-unicode-6.1.0-class.js	limit
 test/language/identifiers/start-unicode-6.1.0-escaped.js	fail
 test/language/identifiers/start-unicode-6.1.0.js	fail
 test/language/identifiers/start-unicode-7.0.0-class-escaped.js	limit

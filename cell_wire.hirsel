@@ -233,7 +233,7 @@ fn wire_object_member(
     first: bool,
     depth: u32,
 ) -> Result[(), WireError] {
-    let shape: u64 = int.widen(vm.h.objs[oid].shape)
+    let shape: u64 = int.widen(heap.ordered_shape(mut vm.h, int.narrow(oid)))
     if idx == list.len(vm.h.shapes[shape].props) {
         return wire_close(mut vm, mut writer, b"}")
     }

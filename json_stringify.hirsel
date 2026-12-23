@@ -243,7 +243,7 @@ fn json_value_body(mut vm: Vm, mut work: JsonWriteWork) -> Result[(), u64] {
     let shape: u64 = if array {
         0
     } else {
-        int.widen(vm.h.objs[oid].shape)
+        int.widen(heap.snapshot_shape(mut vm.h, int.narrow(oid)))
     }
     let width = if array {
         list.len(vm.h.arrs[oid].elems)

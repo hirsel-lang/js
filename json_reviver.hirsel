@@ -35,7 +35,7 @@ fn push_revive(
     work.reserved += bytes[ReviveFrame]
     let oid: u64 = int.widen(val.unbox_handle(value))
     let shape: u64 = if val.is_kind(value, val.KIND_OBJ) {
-        int.widen(vm.h.objs[oid].shape)
+        int.widen(heap.snapshot_shape(mut vm.h, int.narrow(oid)))
     } else {
         0
     }

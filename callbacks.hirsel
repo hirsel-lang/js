@@ -754,7 +754,7 @@ fn prepare_callback_op(
         } else {
             box_primitive(mut vm, target)?
         }
-        let mut work = start_spread(vm, object, val.UNDEFINED, val.UNDEFINED)
+        let mut work = start_spread(mut vm, object, val.UNDEFINED, val.UNDEFINED)
         let cost = list.len(args) * bytes[u64]
         if let Error(_) = heap.charge(mut vm.h, cost) {
             return Error(val.UNDEFINED)

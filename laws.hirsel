@@ -896,6 +896,23 @@ fn law_text_across_polls() -> Result[(), ()] {
             "[-1,1,0]",
         ),
         ("[(a+h)+(l+a)===a+e+a,((a+h)+(l+a)).length]", "[true,4202]"),
+        // Strings that share one growing buffer: branches, itself as the addition, split pairs.
+        (
+            "(()=>{let s='ab'.repeat(3000);const a=s+'X';const b=s+'Y';const c=a+'Z';const d=a+'W';return [a.length,b.slice(-2),c.slice(-3),d.slice(-3),a.slice(-2),s.slice(-2),a===s+'X',new Set([a,s+'X',b]).size,({[a]:1})[s+'X']]})()",
+            "[6001,\"bY\",\"bXZ\",\"bXW\",\"bX\",\"ab\",true,2,1]",
+        ),
+        (
+            "(()=>{let s='xy'.repeat(3000)+'!';s+=s;s+=s;const t=s.slice(0,6001);let u=s;u+=t;u+=u;return [s.length,u.length,u.slice(-3),u.indexOf('!',30000),u===s+t+s+t]})()",
+            "[24004,60010,\"xy!\",30004,true]",
+        ),
+        (
+            "(()=>{let s='é'.repeat(3000);let n=[];for(let i=0;i<5;i++){s+='\\ud83d';n.push(s.length);s+='\\ude00';n.push(s.length,s.codePointAt(s.length-2));}return [n,encodeURIComponent(s.slice(-4)),s.lastIndexOf('😀')]})()",
+            "[[3001,3002,128512,3003,3004,128512,3005,3006,128512,3007,3008,128512,3009,3010,128512],\"%F0%9F%98%80%F0%9F%98%80\",3008]",
+        ),
+        (
+            "(()=>{let s='q'.repeat(5000);const keep=[];for(let i=0;i<6000;i++){s+=i%10;if(i%1000===0)keep.push(s);}let h=0;for(const k of keep){for(let i=0;i<k.length;i+=997)h=(h*31+k.charCodeAt(i))|0;}return [h,s.length,keep.map(k=>k.length),s.slice(-12)]})()",
+            "[-997187022,11000,[5001,6001,7001,8001,9001,10001],\"890123456789\"]",
+        ),
         (
             "(s=>[s.slice(n+1,n+3)===l+'é',s.slice(1,-1).length,s.charCodeAt(n+1),s.codePointAt(n),s.codePointAt(n+1),s.substring(n+2)===w,s[1200]])(w+e+w)",
             "[true,4200,56832,128512,56832,true,\"é\"]",
@@ -1251,8 +1268,41 @@ fn finish_cell(mut cell: js.CellVm) -> js.CellOutcome {
     }
 }
 
+fn steps_of(source: String) -> u64 {
+    let outcome = js.evaluate(source, cell_limits())
+    if let Some(error) = outcome.error {
+        fail("\(source): \(error.name): \(error.message)")
+    }
+    outcome.usage.steps
+}
+
 @test
 fn law_codemode_metering_and_output() -> Result[(), ()] {
+    // What one more item costs must not depend on how many there are.
+    for (
+        setup,
+        body,
+    ) in [
+        ("let s=''", "s+='x'"),
+        ("let s=''", "s+='<b>'+i+'é</b>'"),
+        ("const o={}", "o['k'+i]=i"),
+        ("const o={}", "o[n-i]=i"),
+        ("const o={};for(let i=0;i<300;i++)o['s'+i]=i", "o[i]=i"),
+        ("const o=()=>0,g={get(){return 1}}", "Object.defineProperty(o,'k'+i,g)"),
+    ] {
+        let mut steps: List[u64] = list.new()
+        for n in [2000, 4000, 8000] {
+            list.push(
+                mut steps,
+                steps_of("const n=\(n);\(setup);for(let i=0;i<n;i++)\(body);return 1"),
+            )
+        }
+        let early = steps[1] - steps[0]
+        let late = steps[2] - steps[1]
+        if late * 10 > early * 23 {
+            fail("\(body): 2,000 more cost \(early) steps, then 4,000 more cost \(late)")
+        }
+    }
     let mut limits = cell_limits()
     limits.steps = 4096
     let mut cell = start_cell(
@@ -3365,6 +3415,27 @@ fn law_test262_profile() -> Result[(), ()] {
 // esbuild's CommonJS wrapper makes from it.
 @test
 fn law_own_key_reflection() -> Result[(), ()] {
+    // Past 128 keys an object grows in place; the order and what a walk sees must not change.
+    assert_js(
+        "const o={};for(let i=0;i<300;i++)o['s'+i]=i;o[Symbol('z')]=1;for(let i=300;i>0;i--)o[(i*7)%311]=i;o.last=1;const k=Object.keys(o);let f=[];for(const x in o)f.push(x);return [k.slice(0,6),k.slice(295,304),k.slice(-2),k.join()===f.join(),JSON.stringify(o).length,Object.keys({...o}).join()===k.join(),Object.keys(structuredClone((()=>{const c={...o};delete c[Object.getOwnPropertySymbols(c)[0]];return c})())).join()===k.join(),Object.entries(o)[2]]",
+        "[[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\"],[\"306\",\"307\",\"308\",\"309\",\"310\",\"s0\",\"s1\",\"s2\",\"s3\"],[\"s299\",\"last\"],true,5874,true,true,[\"3\",267]]",
+    )
+    assert_js(
+        "const o={};for(let i=0;i<200;i++)o['a'+i]=i;let seen=[];for(const k in o){seen.push(k);if(seen.length<150){o['n'+seen.length]=1;o[seen.length]=2;delete o['a'+(seen.length+40)];}}const log=[];Object.defineProperty(o,'g',{enumerable:true,configurable:true,get(){o.zz=1;o[7777]=1;return 5}});const c={...o};const j=JSON.stringify(o);return [seen.length,seen.slice(-3),Object.keys(c).length,'zz' in c,j.length,Object.keys(o).slice(-3),Object.keys(o).length]",
+        "[159,[\"a197\",\"a198\",\"a199\"],350,false,2799,[\"n149\",\"g\",\"zz\"],352]",
+    )
+    assert_js(
+        "const o={};for(let i=0;i<400;i++)Object.defineProperty(o,(i*13)%401,{value:i,enumerable:i%3!==0,configurable:true,writable:i%2===0});for(let i=0;i<300;i++)Object.defineProperty(o,'p'+i,{get(){return i},configurable:true,enumerable:true});Object.defineProperty(o,'p5',{value:9});delete o.p6;o.p6=1;delete o[13];o[13]=2;o[0]=3;Object.freeze(o);try{o.q=1}catch(e){}return [Object.keys(o).length,Object.keys(o).slice(0,5),Object.keys(o).slice(-2),o.p5,o.p6,o[13],o[26],'q' in o,Object.isFrozen(o),Object.getOwnPropertyNames(o).length]",
+        "[566,[\"2\",\"3\",\"4\",\"5\",\"8\"],[\"p299\",\"p6\"],9,1,2,2,false,true,700]",
+    )
+    assert_js(
+        "const o=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');const p=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');o[1]=0;o.c=4;p.c=5;p[0]=1;const r=[];for(const x of [o,p,o,p]){r.push(x.b,x.c,x[1]??-1,x[0]??-1,Object.keys(x).join())}delete o.b;o.b=9;r.push(Object.keys(o).join(),JSON.stringify(p));return r",
+        "[1,4,0,-1,\"1,2,b,a,c\",1,5,-1,1,\"0,2,b,a,c\",1,4,0,-1,\"1,2,b,a,c\",1,5,-1,1,\"0,2,b,a,c\",\"1,2,a,c,b\",\"{\\\"0\\\":1,\\\"2\\\":2,\\\"b\\\":1,\\\"a\\\":3,\\\"c\\\":5}\"]",
+    )
+    assert_js(
+        "class A{};const xs=[];for(let j=0;j<3;j++){const a=new A();for(let i=0;i<180;i++)a['f'+i]=i*j;a.m=()=>j;xs.push(a)}const f=x=>x.f3+x.f179+x.m();let n=0;for(let i=0;i<9;i++)n+=f(xs[i%3]);const fn=function(){};for(let i=0;i<150;i++)fn['k'+i]=i;Object.defineProperty(fn,'name',{value:'zed'});fn[3]=1;return [n,fn.name,Object.getOwnPropertyNames(fn).slice(0,5),Object.getOwnPropertyNames(fn).length]",
+        "[1647,\"zed\",[\"3\",\"length\",\"name\",\"prototype\",\"k0\"],154]",
+    )
     assert_js(
         "const s = Symbol('s'), t = Symbol('t'); const o = { b: 1, [s]: 2, 7: 0, a: 3, 1: 0, [t]: 4 }; Object.defineProperty(o, 'h', { value: 5 }); function f(a, b) {} f.z = 1; f[3] = 1; const g = () => 0; g.k = 1; class C { #p = 1; static q = 2; static #r = 3; static m() {} } const a = ['x', , 'y']; a.n = 1; Object.defineProperty(a, 1, { get() { return 'g'; }, enumerable: true }); const N = Object.getOwnPropertyNames; return [N(o), Object.getOwnPropertySymbols(o).map(String), N(f), N(g), N(C), N(new C()), N(a), Object.keys(a), Object.values(a), Object.entries(a), N('hi'), N(new String('hi')), N(/x/), N(new Uint8Array(2)), Object.keys(new Uint8Array(2)), Object.values(new Uint8Array(2)), N(5), N(new Map())]",
         "[[\"1\",\"7\",\"b\",\"a\",\"h\"],[\"Symbol(s)\",\"Symbol(t)\"],[\"3\",\"length\",\"name\",\"prototype\",\"z\"],[\"length\",\"name\",\"k\"],[\"length\",\"name\",\"prototype\",\"m\",\"q\"],[],[\"0\",\"1\",\"2\",\"length\",\"n\"],[\"0\",\"1\",\"2\",\"n\"],[\"x\",\"g\",\"y\",1],[[\"0\",\"x\"],[\"1\",\"g\"],[\"2\",\"y\"],[\"n\",1]],[\"0\",\"1\",\"length\"],[\"0\",\"1\",\"length\"],[\"lastIndex\"],[\"0\",\"1\"],[\"0\",\"1\"],[0,0],[],[]]",

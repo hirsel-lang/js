@@ -37,7 +37,7 @@ pkg fn start_object_work(mut vm: Vm, bid: u32, args: List[u64]) -> Result[Object
     }
     let owner = own_props(vm, target)
     let shape: u64 = if owner != heap.NO_HANDLE {
-        int.widen(vm.h.objs[int.widen(owner)].shape)
+        int.widen(heap.snapshot_shape(mut vm.h, owner))
     } else {
         0
     }
@@ -322,7 +322,7 @@ fn start_create(mut vm: Vm, bid: u32, args: List[u64]) -> Result[CreateWork, u64
     let index: u64 = int.widen(val.unbox_handle(source))
     let owner = own_props(vm, source)
     let shape = if owner != heap.NO_HANDLE {
-        vm.h.objs[int.widen(owner)].shape
+        heap.snapshot_shape(mut vm.h, owner)
     } else {
         0u32
     }

@@ -870,6 +870,10 @@ pkg fn collect_for_in_keys(mut vm: Vm, target: u64) -> Result[List[u64], u64] {
     let mut indexed_holders = 0u64
     let mut holder = target
     while holder != val.NULL {
+        let own = own_props(vm, holder)
+        if own != heap.NO_HANDLE {
+            let _ = heap.ordered_shape(mut vm.h, own)
+        }
         let named = list.len(vm.h.shapes[own_shape(vm, holder)].props)
         let count = index_extent(vm, holder)
         admit_bulk(mut vm, 1 + (count + named) * (1 + indexed_holders))?
@@ -3430,7 +3434,7 @@ fn make_url_params_obj(mut vm: Vm, init: u64) -> Result[u64, u64] {
         }
     } else if val.is_kind(init, val.KIND_OBJ) {
         let sid = val.unbox_handle(init)
-        let sh = vm.h.objs[int.widen(sid)].shape
+        let sh = heap.ordered_shape(mut vm.h, sid)
         let props: List[heap.ShapeProp] = clone(vm.h.shapes[int.widen(sh)].props)
         for pr in props {
             if !pr.enumerable || heap.key_is_sym(pr.key) {

@@ -406,14 +406,14 @@ pkg type SpreadWork: send {
     key: u32
 }
 
-fn start_spread(vm: Vm, target: u64, source: u64, exclude: u64) -> SpreadWork {
+fn start_spread(mut vm: Vm, target: u64, source: u64, exclude: u64) -> SpreadWork {
     let id: u64 = int.widen(val.unbox_handle(source))
     let array = val.is_kind(source, val.KIND_ARR)
     let owner = own_props(vm, source)
     let shape: u64 = if owner == heap.NO_HANDLE {
         0
     } else {
-        int.widen(vm.h.objs[int.widen(owner)].shape)
+        int.widen(heap.snapshot_shape(mut vm.h, owner))
     }
     let elements: u64 = if array {
         list.len(vm.h.arrs[id].elems)
@@ -494,7 +494,7 @@ pkg fn spread_step(
             let source = work.sources[work.next]
             work.next += 1
             if !nullish(source) {
-                let mut next = start_spread(vm, work.target, source, val.UNDEFINED)
+                let mut next = start_spread(mut vm, work.target, source, val.UNDEFINED)
                 next.next = work.next
                 next.sources = replace(mut work.sources, list.new())
                 next.reserved = work.reserved

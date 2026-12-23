@@ -2757,7 +2757,7 @@ fn exec_op(
             let target = vm.regs[base + a]
             let src = vm.regs[base + bc.dec_b(ins)]
             if !nullish(src) {
-                let work = start_spread(vm, target, src, val.UNDEFINED)
+                let work = start_spread(mut vm, target, src, val.UNDEFINED)
                 queue_callback_op(mut vm, Spread(take work), base + a)?
             }
             Ok(None)
@@ -3558,7 +3558,7 @@ fn exec_op(
                 Ok(x) => x,
                 Error(take e) => return Err_range(mut vm, take e),
             }
-            let work = start_spread(vm, val.box_obj(val.KIND_OBJ, oid), src, excl)
+            let work = start_spread(mut vm, val.box_obj(val.KIND_OBJ, oid), src, excl)
             queue_callback_op(mut vm, Spread(take work), base + a)?
             Ok(None)
         },

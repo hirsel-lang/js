@@ -411,7 +411,8 @@ fn args_step(mut vm: Vm, mut work: ArgsWork, reply: Option[u64]) -> Result[Callb
                 },
                 StringValues => {
                     let id: u64 = int.widen(val.unbox_handle(work.args[at]))
-                    let shape: u64 = int.widen(vm.h.objs[id].shape)
+                    let shape: u64 = int
+                        .widen(heap.ordered_shape(mut vm.h, val.unbox_handle(work.args[at])))
                     let width = list.len(vm.h.shapes[shape].props)
                     admit_bulk(mut vm, width)?
                     if let Error(_) = heap.charge(mut vm.h, width * bytes[u32]) {

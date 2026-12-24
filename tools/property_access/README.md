@@ -6,9 +6,12 @@ and prints elapsed nanoseconds. The interpreter guards cached slots by the
 object's shape. Redefining a property's kind or attributes replaces that shape,
 so hits need no getter, setter or writability lookup.
 
-For each revision, stage the same consumer as in the Test262 workflow, using
-`source/tools/property_access` instead of `source/tools/test262`. Build with
-`hirsel build consumer --frozen --release --grant Clock --grant Stdout -o access`.
+Build the program from a checkout of each revision:
+
+```sh
+hirsel build tools/property_access --frozen --package-store vendor --release -o access
+```
+
 Run both programs on the same core, alternating the order to check variance.
 
 On one Intel Core i9-13900, CPU 21, Hirsel 8728e122, the three paired

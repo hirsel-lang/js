@@ -111,12 +111,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: hirsel-lang/testing
-          ref: ac3b82934a11fe045881be7056ff4d39f907f2f7
-          path: ci-testing
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
           repository: tc39/test262
           ref: 3bdf15a6e251c469fea90cc613486b84272785a7
           path: cases
@@ -127,10 +121,9 @@ jobs:
           sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
       - name: Build the packed JS consumer offline
         run: |
-          hirsel run ci-testing/tools/consumer --frozen --dir . -- init source/tools/test262
-          hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg > consumer/JS.pack
-          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- stage JS
-          hirsel lock consumer --package-store source/vendor
+          cp -r source/tools/test262 consumer
+          hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg
+          (cd consumer && hirsel add js.hpkg --offline --package-store ../source/vendor)
           hirsel build consumer --frozen --package-store source/vendor --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
       - name: Compare every outcome with the scope and known failures

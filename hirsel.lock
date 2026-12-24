@@ -24,6 +24,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("local/property_access@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/property_access",
+            ),
+            edges: ["hirsel.ai/js@1", "std@1"],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],

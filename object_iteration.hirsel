@@ -739,10 +739,11 @@ fn create_step(mut vm: Vm, mut w: CreateWork, reply: Option[u64]) -> Result[Call
             install_descriptor(mut vm, mut w)
         },
         DescriptorResize => {
-            let Some(mut resize) = w.resize else {
+            let result = if let Some(mut resize) = w.resize {
+                resize_step(mut vm, mut resize)
+            } else {
                 fail("missing array resize")
             }
-            let result = resize_step(mut vm, mut resize)
             if let Ok(Continue) = result {
                 return Ok(Continue)
             }

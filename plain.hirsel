@@ -165,27 +165,15 @@ pkg fn run(
             },
             54u32 => {
                 let target = regs[base + bc.dec_b(ins)]
-                let cache = caches[bc.dec_c(ins)]
-                if cache.slot & heap.IC_NAME_LENGTH != 0u32 {
-                    if val.is_kind(target, val.KIND_ARR) {
-                        let id: u64 = int.widen(val.unbox_handle(target))
-                        regs[a] = val.box_i32(int.narrow(list.len(h.arrs[id].elems)))
-                    } else if val.is_str(target) {
-                        let sid = val.unbox_str(target)
-                        regs[a] = val.box_i32(int.truncate(str_js.utf16_len(h.strs, sid)))
-                    } else {
-                        return (pc, steps)
-                    }
-                } else {
-                    if !val.is_kind(target, val.KIND_OBJ) {
-                        return (pc, steps)
-                    }
-                    let id: u64 = int.widen(val.unbox_handle(target))
-                    if cache.shape != h.objs[id].shape || cache.kind != heap.PROP_DATA {
-                        return (pc, steps)
-                    }
-                    regs[a] = h.objs[id].slots[int.widen(cache.slot & 0x7fffffffu32)]
+                if !val.is_kind(target, val.KIND_OBJ) {
+                    return (pc, steps)
                 }
+                let id: u64 = int.widen(val.unbox_handle(target))
+                let cache = caches[bc.dec_c(ins)]
+                if cache.shape != h.objs[id].shape || cache.kind != heap.PROP_DATA {
+                    return (pc, steps)
+                }
+                regs[a] = h.objs[id].slots[int.widen(cache.slot)]
             },
             55u32 => {
                 let target = regs[a]
@@ -199,7 +187,7 @@ pkg fn run(
                     || h.objs[id].integrity >= heap.OBJ_FROZEN {
                     return (pc, steps)
                 }
-                h.objs[id].slots[int.widen(cache.slot & 0x7fffffffu32)] = regs[base + bc.dec_b(ins)]
+                h.objs[id].slots[int.widen(cache.slot)] = regs[base + bc.dec_b(ins)]
             },
             56u32 => {
                 let target = regs[base + bc.dec_b(ins)]

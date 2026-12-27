@@ -44,6 +44,8 @@ pkg const PROP_ACCESSOR: u8 = 1u8
 /// writable or configurable. Only a `ragged` shape has any.
 const PROP_GONE: u8 = 2u8
 
+pkg const IC_NAME_LENGTH: u32 = 0x80000000u32
+
 pkg type ShapeProp: send {
     key: u32,
     slot: u32,

@@ -222,6 +222,25 @@ pkg fn run(
                 }
                 regs[a] = val.box_i32(1)
             },
+            108u32 => {
+                let target = regs[base + bc.dec_b(ins)]
+                if val.is_kind(target, val.KIND_OBJ) {
+                    let id: u64 = int.widen(val.unbox_handle(target))
+                    let cache = caches[bc.dec_c(ins)]
+                    if cache.shape != h.objs[id].shape || cache.kind != heap.PROP_DATA {
+                        return (pc, steps)
+                    }
+                    regs[a] = h.objs[id].slots[int.widen(cache.slot)]
+                } else if val.is_kind(target, val.KIND_ARR) {
+                    let id: u64 = int.widen(val.unbox_handle(target))
+                    regs[a] = val.box_i32(int.narrow(list.len(h.arrs[id].elems)))
+                } else if val.is_str(target) {
+                    let units = str_js.utf16_len(h.strs, val.unbox_str(target))
+                    regs[a] = val.box_i32(int.truncate(units))
+                } else {
+                    return (pc, steps)
+                }
+            },
             _ => return (pc, steps),
         }
         pc = next

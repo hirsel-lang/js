@@ -2383,7 +2383,12 @@ fn emit_get_prop_name(
     sp: val.Span,
 ) -> Result[(), val.Diagnostic] {
     if let Some(ic) = add_ic(mut c, string.into_bytes(clone(name))) {
-        let _ = emit(mut c, bc.enc_abc(bc.OP_GET_PROP, dst, obj, ic), sp)
+        let op = if name == "length" {
+            bc.OP_GET_LENGTH
+        } else {
+            bc.OP_GET_PROP
+        }
+        let _ = emit(mut c, bc.enc_abc(op, dst, obj, ic), sp)
     } else {
         let kr = alloc_reg(mut c, sp)?
         let cid = add_str_const_s(mut c, name)

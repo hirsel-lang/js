@@ -2953,7 +2953,7 @@ fn exec_op(
             }
             Ok(None)
         },
-        54u32 => {
+        54u32 | 108u32 => {
             let target = vm.regs[base + bc.dec_b(ins)]
             let ic_idx = bc.dec_c(ins)
             // Inline-cache fast path for plain objects!

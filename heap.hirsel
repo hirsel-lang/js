@@ -65,7 +65,7 @@ pkg type Shape: send {
     // The shape whose `transitions[edge]` is this one, or NO_HANDLE. A shape keeps its parent.
     parent: u32,
     edge: u64,
-    // Only one object has this shape and nothing reads it across units, so it grows in place.
+    // An own shape grows in place. Shared shapes stay immutable and branch on the next change.
     own: bool,
     // `props` holds deleted properties, or integer keys or strings behind keys that enumerate
     // later; see `ordered_shape`.
@@ -1148,7 +1148,8 @@ fn insert_prop(mut props: List[ShapeProp], mut index: Map[u32, u32], at: u64, pr
     map.insert(mut index, prop.key, int.narrow(at))
 }
 
-/// A shape other than a cached transition (`parent` is NO_HANDLE) must go to one object only.
+/// A new shape starts own when it has no transition parent. The JSON parser may publish its
+/// finished shape as an immutable local cache candidate after construction.
 fn new_shape(
     mut h: JsHeap,
     take props: List[ShapeProp],
@@ -1599,18 +1600,57 @@ fn order_props(mut h: JsHeap, mut props: List[ShapeProp], mut index: Map[u32, u3
 }
 
 pkg fn object_members_finish(mut h: JsHeap, oid: u32, take obj: ObjectMembers) {
+    let _ = object_members_finish_cached(mut h, oid, take obj, NO_HANDLE)
+}
+
+/// Finishes members collected by JSON.parse. A finished shape is kept as a local cache candidate
+/// by the parser's containing frame. Matching members can reuse its immutable property table,
+/// while a mismatch gets its own fresh candidate and never enters the global transition cache.
+pkg fn object_members_finish_cached(
+    mut h: JsHeap,
+    oid: u32,
+    take obj: ObjectMembers,
+    candidate: u32,
+) -> u32 {
     if list.len(obj.slots) != 0 {
         let mut whole = take obj
+        let count = list.len(whole.slots)
+        if candidate != NO_HANDLE && list.len(h.shapes[int.widen(candidate)].props) == count {
+            let mut matches = true
+            let mut at = 0u64
+            for prop in whole.props {
+                let Some(expected) = shape_lookup(h, candidate, prop.key) else {
+                    matches = false
+                    break
+                }
+                if expected.slot != int.narrow(at) {
+                    matches = false
+                    break
+                }
+                at += 1
+            }
+            if matches {
+                let ObjectMembers(slots: take slots, ..) = take whole
+                h.heap_bytes -= shape_storage(count)
+                set_shape(mut h, oid, candidate)
+                h.objs[int.widen(oid)].slots = take slots
+                gc_rescan(mut h, val.box_obj(val.KIND_OBJ, oid))
+                return candidate
+            }
+        }
         if whole.ragged {
             order_props(mut h, mut whole.props, mut whole.index)
         }
         let ObjectMembers(props: take props, index: take index, slots: take slots, ..) = take whole
         let count: u32 = int.narrow(list.len(slots))
         let shape = new_shape(mut h, take props, take index, count, NO_HANDLE, 0)
+        h.shapes[int.widen(shape)].own = false
         set_shape(mut h, oid, shape)
         h.objs[int.widen(oid)].slots = take slots
         gc_rescan(mut h, val.box_obj(val.KIND_OBJ, oid))
+        return shape
     }
+    0u32
 }
 
 pkg fn obj_set_data(

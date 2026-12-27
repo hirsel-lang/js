@@ -31,7 +31,9 @@ pkg type JpFrame: send {
     is_object: bool,
     key: u32,
     members: heap.ObjectMembers,
-    member_bytes: u64
+    member_bytes: u64,
+    // The last object shape completed in this container, used only by JSON.parse.
+    cached: u32
 }
 
 pkg type JpNumeral: send {
@@ -630,6 +632,12 @@ fn jp_place(mut vm: Vm, mut p: JsonParse, value: u64) -> Result[(), String] {
 }
 
 fn jp_open(mut vm: Vm, mut p: JsonParse, is_object: bool) -> Result[(), String] {
+    let depth = list.len(p.frames)
+    let cached = if depth != 0 && is_object && !p.frames[depth - 1].is_object {
+        p.frames[depth - 1].cached
+    } else {
+        heap.NO_HANDLE
+    }
     heap.charge(mut vm.h, bytes[JpFrame])?
     p.reserved += bytes[JpFrame]
     let target = if is_object {
@@ -645,6 +653,7 @@ fn jp_open(mut vm: Vm, mut p: JsonParse, is_object: bool) -> Result[(), String] 
             key: 0,
             members: heap.object_members(),
             member_bytes: 0,
+            cached: cached,
         ),
     )
     p.phase = JpFirst
@@ -657,12 +666,17 @@ fn jp_shut(mut vm: Vm, mut p: JsonParse) -> Result[(), String] {
         is_object: is_object,
         members: take members,
         member_bytes: member_bytes,
+        cached: cached,
         ..,
     ) = option.unwrap(list.pop(mut p.frames))
     p.reserved -= bytes[JpFrame] + member_bytes
     vm.h.heap_bytes -= bytes[JpFrame]
+    let parent_depth = list.len(p.frames)
     let kind = if is_object {
-        heap.object_members_finish(mut vm.h, target, take members)
+        let shape = heap.object_members_finish_cached(mut vm.h, target, take members, cached)
+        if parent_depth != 0 && !p.frames[parent_depth - 1].is_object {
+            p.frames[parent_depth - 1].cached = shape
+        }
         val.KIND_OBJ
     } else {
         val.KIND_ARR

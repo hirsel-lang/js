@@ -3998,6 +3998,11 @@ fn law_own_key_reflection() -> Result[(), ()] {
         "const o=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');const p=JSON.parse('{\"b\":1,\"2\":2,\"a\":3}');o[1]=0;o.c=4;p.c=5;p[0]=1;const r=[];for(const x of [o,p,o,p]){r.push(x.b,x.c,x[1]??-1,x[0]??-1,Object.keys(x).join())}delete o.b;o.b=9;r.push(Object.keys(o).join(),JSON.stringify(p));return r",
         "[1,4,0,-1,\"1,2,b,a,c\",1,5,-1,1,\"0,2,b,a,c\",1,4,0,-1,\"1,2,b,a,c\",1,5,-1,1,\"0,2,b,a,c\",\"1,2,a,c,b\",\"{\\\"0\\\":1,\\\"2\\\":2,\\\"b\\\":1,\\\"a\\\":3,\\\"c\\\":5}\"]",
     )
+    // Parsed siblings share their property table, and every shape-changing operation stays local.
+    assert_js(
+        "const a=JSON.parse('[{\"a\":1,\"b\":2},{\"a\":3,\"b\":4}]');Object.defineProperty(a[0],'c',{value:5,enumerable:true,writable:true,configurable:true});delete a[0].a;a[0].a=7;return [a[0].a,a[0].b,a[0].c,Object.keys(a[0]).join(),a[1].a,a[1].b,Object.keys(a[1]).join()]",
+        "[7,2,5,\"b,c,a\",3,4,\"a,b\"]",
+    )
     assert_js(
         "class A{};const xs=[];for(let j=0;j<3;j++){const a=new A();for(let i=0;i<180;i++)a['f'+i]=i*j;a.m=()=>j;xs.push(a)}const f=x=>x.f3+x.f179+x.m();let n=0;for(let i=0;i<9;i++)n+=f(xs[i%3]);const fn=function(){};for(let i=0;i<150;i++)fn['k'+i]=i;Object.defineProperty(fn,'name',{value:'zed'});fn[3]=1;return [n,fn.name,Object.getOwnPropertyNames(fn).slice(0,5),Object.getOwnPropertyNames(fn).length]",
         "[1647,\"zed\",[\"3\",\"length\",\"name\",\"prototype\",\"k0\"],154]",

@@ -114,6 +114,15 @@ fn law_arithmetic_math_bigint() -> Result[(), ()] {
         ),
         string.from("[\"ff\",\"37777777777\",true,true,\"bigint\"]"),
     )
+    // A guess at a digit of a quotient that is one too high, and nothing taken from one limb.
+    assert_js(
+        string.from(
+            "const a = 0xffffffff0000000000000000000000010000000000000000fffffffffffffffdn, b = 0xffffffff0000000000000000000000010000000000000001n; return [a / b, a % b, 1n - 0n].map(x => x.toString(16))",
+        ),
+        string.from(
+            "[\"ffffffffffffffff\",\"ffffffff000000000000000000000000fffffffffffffffe\",\"1\"]",
+        ),
+    )
     // ECMA-262 13.15.4: ToNumeric finishes on the left operand before the right one converts, but
     // addition and comparison convert both to primitives first.
     assert_js(

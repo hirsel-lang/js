@@ -2227,7 +2227,15 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
     }
     let size = match view vm.prog.protos[p_idx].consts[cid] {
         CStr(raw) => list.len(raw),
-        bc.CF64(..) | bc.CI32(..) | bc.CBigInt(..) | bc.CRegex(..) | bc.CPattern(..) => 0,
+        CBigInt(s) => if string.byte_len(s) <= str_js.SHORT_TEXT {
+            let Ok(take value) = bigint_js.parse(s) else {
+                fail("a literal is an integer")
+            }
+            return alloc_big(mut vm, take value)
+        } else {
+            0
+        },
+        bc.CF64(..) | bc.CI32(..) | bc.CRegex(..) | bc.CPattern(..) => 0,
     }
     if size > str_js.SHORT_TEXT {
         return program_text(mut vm, p_idx, cid * 2)
@@ -2244,15 +2252,9 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
             }
             Ok(val.box_str(sid))
         },
-        CBigInt(take s) => {
-            if string.byte_len(s) > str_js.SHORT_TEXT {
-                let text = program_text(mut vm, p_idx, cid * 2)?
-                return parse_big(mut vm, text)
-            }
-            match bigint_js.parse(s) {
-                Ok(take value) => alloc_big(mut vm, take value),
-                Error(_) => fail("a literal is an integer"),
-            }
+        CBigInt(_) => {
+            let text = program_text(mut vm, p_idx, cid * 2)?
+            parse_big(mut vm, text)
         },
         CRegex(_, _) | CPattern(_) => fail("a pattern is not a plain constant"),
     }
@@ -4610,7 +4612,7 @@ fn big_binary(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result
             23u32 => bigint_js.shift_left(a, b),
             26u32 => Ok(bigint_js.neg(a)),
             29u32 => bigint_js.bit_not(a),
-            _ => bigint_js.shift_left(a, bigint_js.neg(b)),
+            _ => bigint_js.shift_right(a, b),
         }
     }
     let value = match take made {

@@ -1028,7 +1028,7 @@ fn big_room(vm: Vm, ask: Ask) -> u64 {
             if ask.a == 18 {
                 bigint_js.power_bytes(x, y)
             } else {
-                (list.len(x.limbs) + list.len(y.limbs) + 2) * 8
+                (list.len(x.limbs) + list.len(y.limbs) + 2) * 16
             }
         },
     }

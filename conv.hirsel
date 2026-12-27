@@ -471,11 +471,12 @@ fn parts_text(mut vm: Vm, id: u64) -> Result[String, u64] {
 }
 
 fn admit_limbs(mut vm: Vm, big: u64) -> Result[(), u64] {
-    let count = list.len(vm.h.bigints[int.widen(val.unbox_handle(big))].value.limbs)
-    if count < 32 {
+    let cost = bigint_js
+        .linear_steps(list.len(vm.h.bigints[int.widen(val.unbox_handle(big))].value.limbs))
+    if cost == 0 {
         return Ok(())
     }
-    admit_bulk(mut vm, bigint_js.linear_steps(count))
+    admit_bulk(mut vm, cost)
 }
 
 /// The text of a BigInt that is long to write, or None after admitting the work on a short one.

@@ -972,7 +972,7 @@ fn add_regex(mut h: JsHeap, pattern: u32) -> u32 {
 }
 
 pkg fn alloc_bigint(mut h: JsHeap, take bi: bigint_js.BigInt) -> Result[u32, String] {
-    charge(mut h, 32u64 + list.len(bi.limbs) * 4u64)?
+    charge(mut h, 32u64 + list.len(bi.limbs) * 8u64)?
     let value = JsBigInt(alive: true, mark: gc_new_mark(h), value: take bi)
     Ok(place(mut h.bigints, mut h.free_bigints, take value))
 }
@@ -3162,7 +3162,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             freed
         },
         10u8 => {
-            let freed = 32u64 + list.len(h.bigints[i].value.limbs) * 4u64
+            let freed = 32u64 + list.len(h.bigints[i].value.limbs) * 8u64
             h.bigints[i] = JsBigInt(alive: false, mark: bit, value: bigint_js.zero())
             list.push(mut h.free_bigints, id)
             freed

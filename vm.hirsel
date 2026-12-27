@@ -11,7 +11,9 @@ pkg type CallFrame: send {
     ctor_obj: u64,
     async_prom: u32, // NO_HANDLE for sync, promise handle for async functions
     gen_handle: u32, // NO_HANDLE unless running inside a generator .next()
-    args: List[u64], // Original arguments (for OP_GET_ARGS_REST)
+    // The arguments of the call are `argc` values from `args_at` on in `Vm.args`.
+    args_at: u64,
+    argc: u64,
     async_parents: List[heap.FrameSite]
 }
 
@@ -39,6 +41,8 @@ pkg opaque type Vm: send {
     h: heap.JsHeap,
     regs: List[u64],
     frames: List[CallFrame],
+    // What each frame was called with, in the order of the frames.
+    args: List[u64],
     // Suspended async frames by slot; the collector reads the slots by index.
     saved_frames: List[Option[heap.SavedFrame]],
     free_saved_frames: List[u32],
@@ -236,6 +240,7 @@ pkg fn start(
         + bytes[heap.JsObj] * 2
         + bytes[heap.Shape]
         + bytes[CallFrame]
+        + bytes[u64]
     for pr in prog.protos {
         startup_bytes += bytes[List[heap.IcSlot]] + list.len(pr.ics) * bytes[heap.IcSlot]
     }
@@ -256,6 +261,7 @@ pkg fn start(
         h: take heap_state,
         regs: take regs,
         frames: list.new(),
+        args: list.new(),
         saved_frames: list.new(),
         free_saved_frames: list.new(),
         ics: take ics,
@@ -331,7 +337,8 @@ pkg fn start(
             home: val.UNDEFINED,
             class_proto: heap.NO_HANDLE,
             static_obj: heap.NO_HANDLE,
-            name: string.from("<main>"),
+            name: Some(string.from("<main>")),
+            name_bytes: 6,
         ),
     )
     let Ok(root_cl) = root_cl_result else {
@@ -350,7 +357,8 @@ pkg fn start(
             ctor_obj: val.UNDEFINED,
             async_prom: root_prom,
             gen_handle: heap.NO_HANDLE,
-            args: list.new(),
+            args_at: 0,
+            argc: 0,
             async_parents: list.new(),
         ),
     )
@@ -550,18 +558,23 @@ fn capture_upval(mut vm: Vm, stack_idx: u64) -> u32 {
 }
 
 fn close_upvals_from(mut vm: Vm, from_idx: u64) {
-    let mut keep: List[u32] = list.new()
-    for uid in vm.open_upvals {
+    let count = list.len(vm.open_upvals)
+    let mut kept = 0u64
+    let mut i = 0u64
+    while i < count {
+        let uid = vm.open_upvals[i]
         let u = vm.h.upvals[int.widen(uid)]
         if u.is_open && u.stack_idx >= from_idx {
             heap.gc_shade(mut vm.h, vm.regs[u.stack_idx])
             vm.h.upvals[int.widen(uid)].closed_val = vm.regs[u.stack_idx]
             vm.h.upvals[int.widen(uid)].is_open = false
         } else if u.is_open {
-            list.push(mut keep, uid)
+            vm.open_upvals[kept] = uid
+            kept += 1
         }
+        i += 1
     }
-    vm.open_upvals = take keep
+    list.truncate(mut vm.open_upvals, kept)
 }
 
 pkg fn resolve_promise(mut vm: Vm, pid: u32, value: u64) {
@@ -1125,7 +1138,7 @@ fn function_read(mut vm: Vm, target: u64, key: u32) -> Result[Option[PropertyRea
             let proto: u64 = int.widen(vm.h.closures[id].proto_idx)
             return Ok(Some(Value(array_index(int.widen(vm.prog.protos[proto].arity)))))
         }
-        clone(vm.h.closures[id].name)
+        clone(closure_name(vm, id))
     }
     Ok(Some(Value(alloc_str_val(mut vm, take name)?)))
 }
@@ -1459,7 +1472,7 @@ fn push_closure_frame(
     mut vm: Vm,
     cid: u32,
     this_val: u64,
-    take args: List[u64],
+    args: List[u64],
     settle: u32,
 ) -> Result[u64, u64] {
     let base_depth = list.len(vm.frames)
@@ -1493,6 +1506,7 @@ fn push_closure_frame(
         this_val
     }
     let ret_slot = new_base + int.widen(vm.prog.protos[int.widen(pr_idx)].max_regs) + 1u64
+    let args_at = keep_args(mut vm, args)
     list.push(
         mut vm.frames,
         CallFrame(
@@ -1506,7 +1520,8 @@ fn push_closure_frame(
             ctor_obj: val.UNDEFINED,
             async_prom: settle,
             gen_handle: heap.NO_HANDLE,
-            args: take args,
+            args_at: args_at,
+            argc: list.len(args),
             async_parents: list.new(),
         ),
     )
@@ -1599,6 +1614,7 @@ pkg fn resume_generator(
             vm.regs[new_base + sf.await_reg + 1] = val.box_bool(returning)
         }
     }
+    let args_at = args_end(vm)
     list.push(
         mut vm.frames,
         CallFrame(
@@ -1612,7 +1628,8 @@ pkg fn resume_generator(
             ctor_obj: val.UNDEFINED,
             async_prom: pid,
             gen_handle: gid,
-            args: list.new(),
+            args_at: args_at,
+            argc: 0,
             async_parents: list.new(),
         ),
     )
@@ -1949,12 +1966,13 @@ fn gc_roots_step(mut vm: Vm, room: u64) -> u64 {
             heap.gc_shade(mut vm.h, heap.promise_value(vm.frames[at].async_prom))
             used = 5
         }
-        let count = list.len(vm.frames[at].args)
+        let count = vm.frames[at].argc
         let from = vm.gc_inner
         let end = order.min(count, from + room)
+        let args_at = vm.frames[at].args_at
         let mut i = from
         while i < end {
-            heap.gc_shade(mut vm.h, vm.frames[at].args[i])
+            heap.gc_shade(mut vm.h, vm.args[args_at + i])
             i += 1
         }
         gc_entry_advance(mut vm, end, count)
@@ -2034,41 +2052,61 @@ fn gc_entry_advance(mut vm: Vm, end: u64, count: u64) {
     }
 }
 
-/// Runs the plain instructions next in the top frame, each a unit of one step, and stops where
-/// the slice does. The driver has just found nothing else to do, and none of them changes that.
+/// Runs the plain and direct instructions next in the program, and stops where the slice does. The
+/// driver has just found nothing else to do, and none of them changes that.
 fn run_plain(mut vm: Vm) {
-    let fidx = list.len(vm.frames) - 1u64
-    let p_idx: u64 = int.widen(vm.frames[fidx].proto_idx)
     let slice_left = vm.slice_quantum - (vm.slice_base - vm.fuel)
     let budget = if vm.fuel < slice_left {
         vm.fuel
     } else {
         slice_left
     }
-    let base = vm.frames[fidx].base
-    let closure = vm.frames[fidx].closure
-    let this_val = vm.frames[fidx].this_val
-    let start = vm.frames[fidx].pc
-    let (
-        pc,
-        steps,
-    ) = plain.run(
-        vm.prog.protos[p_idx].code,
-        vm.prog.protos[p_idx].consts,
-        vm.ics[p_idx],
-        mut vm.regs,
-        mut vm.h,
-        base,
-        closure,
-        this_val,
-        start,
-        budget,
-    )
-    if steps != 0 {
-        vm.frames[fidx].pc = pc
-        vm.fuel -= steps
+    let mut left = budget
+    let mut last: u64 = 0
+    loop {
+        let fidx = list.len(vm.frames) - 1u64
+        let p_idx: u64 = int.widen(vm.frames[fidx].proto_idx)
+        let base = vm.frames[fidx].base
+        let closure = vm.frames[fidx].closure
+        let this_val = vm.frames[fidx].this_val
+        let start = vm.frames[fidx].pc
+        let (
+            pc,
+            steps,
+        ) = plain.run(
+            vm.prog.protos[p_idx].code,
+            vm.prog.protos[p_idx].consts,
+            vm.ics[p_idx],
+            mut vm.regs,
+            mut vm.h,
+            base,
+            closure,
+            this_val,
+            start,
+            left,
+        )
+        if steps != 0 {
+            vm.frames[fidx].pc = pc
+            left -= steps
+            last = 1
+        }
+        if left == 0 {
+            break
+        }
+        let cost = run_direct(mut vm, fidx, p_idx, pc, left)
+        if cost == 0 {
+            break
+        }
+        left -= cost
+        last = cost
+        if left == 0 {
+            break
+        }
+    }
+    if left != budget {
+        vm.fuel -= budget - left
         // As the last of them left it.
-        vm.unit_base = vm.fuel + 1
+        vm.unit_base = vm.fuel + last
         vm.unit_spends = 0
     }
 }
@@ -3115,48 +3153,10 @@ fn exec_op(
             Ok(None)
         },
         61u32 => {
-            let child_pid: u32 = int.narrow(bc.dec_bx(ins))
-            let uv_descs: List[bc.UpvalDesc] = clone(vm.prog.protos[int.widen(child_pid)].upvals)
-            let parent_cid: u64 = int.widen(vm.frames[fidx].closure)
-            admit_bulk(mut vm, list.len(uv_descs))?
-            let mut uvs: List[u32] = list.with_capacity(list.len(uv_descs))
-            for d in uv_descs {
-                if d.is_local {
-                    list.push(mut uvs, capture_upval(mut vm, base + int.widen(d.index)))
-                } else {
-                    list.push(mut uvs, vm.h.closures[parent_cid].upvals[int.widen(d.index)])
-                }
-            }
-            let bthis = if vm.prog.protos[int.widen(child_pid)].is_arrow {
-                vm.frames[fidx].this_val
-            } else {
-                val.UNDEFINED
-            }
-            let cname: String = clone(vm.prog.protos[int.widen(child_pid)].name)
-            let home = if vm.prog.protos[int.widen(child_pid)].is_arrow {
-                vm.h.closures[int.widen(vm.frames[fidx].closure)].home
-            } else {
-                val.UNDEFINED
-            }
-            let cid = match heap.alloc_closure(
-                mut vm.h,
-                heap.JsClosure(
-                    deleted: 0,
-                    alive: true,
-                    mark: false,
-                    proto_idx: child_pid,
-                    upvals: take uvs,
-                    bound_this: bthis,
-                    home: home,
-                    class_proto: heap.NO_HANDLE,
-                    static_obj: heap.NO_HANDLE,
-                    name: take cname,
-                ),
-            ) {
-                Ok(x) => x,
-                Error(take e) => return Err_range(mut vm, take e)
-            }
-            vm.regs[base + a] = val.box_obj(val.KIND_CLOSURE, cid)
+            let child = bc.dec_bx(ins)
+            admit_bulk(mut vm, list.len(vm.prog.protos[child].upvals))?
+            let made = make_closure(mut vm, fidx, base, child)?
+            vm.regs[base + a] = made
             Ok(None)
         },
         62u32 => exec_call_op(mut vm, op, base, a, ins),
@@ -3174,7 +3174,7 @@ fn exec_op(
             Ok(None)
         },
         83u32 => {
-            let count = list.len(vm.frames[fidx].args)
+            let count = vm.frames[fidx].argc
             admit_bulk(mut vm, count)?
             let oid = match heap.alloc_obj(mut vm.h, vm.h.proto_object) {
                 Ok(x) => x,
@@ -3225,7 +3225,7 @@ fn exec_op(
                 let mut name = string.new()
                 string.push(mut name, "\(i)")
                 let key = intern_or_throw(mut vm, take name)?
-                let value = vm.frames[fidx].args[i]
+                let value = vm.args[vm.frames[fidx].args_at + i]
                 if let Error(
                     take e,
                 ) = heap.obj_set_data(mut vm.h, oid, heap.key_from_str(key), value, true) {
@@ -3237,10 +3237,11 @@ fn exec_op(
         },
         80u32 => {
             let from = bc.dec_b(ins)
-            let count = list.len(vm.frames[fidx].args)
+            let count = vm.frames[fidx].argc
             admit_bulk(mut vm, int.saturating_sub(count, from))?
             let rest: List[u64] = if from < count {
-                clone(list.slice(vm.frames[fidx].args, from, count))
+                let args_at = vm.frames[fidx].args_at
+                clone(list.slice(vm.args, args_at + from, args_at + count))
             } else {
                 list.new()
             }
@@ -4023,6 +4024,7 @@ fn dispatch_call(
     } else {
         heap.NO_HANDLE
     }
+    let args_at = keep_args(mut vm, args)
     list.push(
         mut vm.frames,
         CallFrame(
@@ -4036,7 +4038,8 @@ fn dispatch_call(
             ctor_obj: ctor_obj,
             async_prom: aprom,
             gen_handle: heap.NO_HANDLE,
-            args: take args,
+            args_at: args_at,
+            argc: list.len(args),
             async_parents: list.new(),
         ),
     )
@@ -4204,7 +4207,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         mut vm,
                         val.unbox_handle(handler),
                         val.UNDEFINED,
-                        take args,
+                        args,
                         target_prom,
                     ) {
                         if take_deferral(mut vm) {
@@ -4315,6 +4318,7 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                     list.push(mut vm.open_upvals, uid)
                 }
                 vm.regs[sf.await_reg] = value
+                let args_at = args_end(vm)
                 list.push(
                     mut vm.frames,
                     CallFrame(
@@ -4328,7 +4332,8 @@ fn drain_microtasks(mut vm: Vm) -> Result[(), u64] {
                         ctor_obj: sf.ctor_obj,
                         async_prom: sf.result_prom,
                         gen_handle: sf.gen_handle,
-                        args: list.new(),
+                        args_at: args_at,
+                        argc: 0,
                         async_parents: clone(sf.async_parents),
                     ),
                 )
@@ -4814,13 +4819,14 @@ fn name_member(mut vm: Vm, target: u64, fn_v: u64, key: u32, prefix: String) -> 
     } else {
         string.push(mut name, str_js.to_utf8_string(vm.h.strs, key))
     }
-    let old = string.byte_len(vm.h.closures[id].name)
+    let old = vm.h.closures[id].name_bytes
     let size = string.byte_len(name)
     if let Error(take e) = heap.charge(mut vm.h, int.saturating_sub(size, old)) {
         return Err_range(mut vm, take e)
     }
     vm.h.heap_bytes -= int.saturating_sub(old, size)
-    vm.h.closures[id].name = take name
+    vm.h.closures[id].name = Some(take name)
+    vm.h.closures[id].name_bytes = size
     if target != val.UNDEFINED && !vm.prog.protos[int.widen(vm.h.closures[id].proto_idx)].is_arrow {
         heap.gc_shade(mut vm.h, target)
         vm.h.closures[id].home = target
@@ -4968,7 +4974,10 @@ fn call_from_frame(
             vm.frames[i].closure = cid
             vm.frames[i].proto_idx = proto
             vm.frames[i].pc = 0
-            vm.frames[i].args = take args
+            let args_at = vm.frames[i].args_at
+            list.truncate(mut vm.args, args_at)
+            list.append(mut vm.args, args)
+            vm.frames[i].argc = list.len(args)
             return Ok(())
         }
     }

@@ -181,7 +181,8 @@ pkg type JsClosure: send {
     home: u64, // [[HomeObject]] for super property references
     class_proto: u32, // NO_HANDLE or own `.prototype` object handle
     static_obj: u32, // NO_HANDLE or backing object for static fields/methods on classes
-    name: String
+    name: Option[String], // None while it is the definition's
+    name_bytes: u64
 }
 
 pkg type NativeId: send =
@@ -614,6 +615,12 @@ pkg fn charge(mut h: JsHeap, delta: u64) -> Result[(), String] {
     Ok(())
 }
 
+/// Whether `delta` more bytes fit under the limit and start no collection.
+pkg fn has_quiet_room(h: JsHeap, delta: u64) -> bool {
+    let size = h.heap_bytes + delta
+    size <= h.heap_limit && size < h.next_gc_at
+}
+
 pkg fn alloc_obj_raw(mut h: JsHeap, proto: u32, sub_kind: u8) -> u32 {
     let mark = gc_new_mark(h)
     let obj = JsObj(
@@ -706,8 +713,12 @@ fn gc_born(mut h: JsHeap, kind: u8, id: u32) -> u32 {
     id
 }
 
+pkg fn closure_bytes(upvals: u64, name_bytes: u64) -> u64 {
+    CLOSURE_BYTES + upvals * 4 + name_bytes
+}
+
 pkg fn alloc_closure(mut h: JsHeap, take c: JsClosure) -> Result[u32, String] {
-    charge(mut h, CLOSURE_BYTES + list.len(c.upvals) * 4u64 + string.byte_len(c.name))?
+    charge(mut h, closure_bytes(list.len(c.upvals), c.name_bytes))?
     c.alive = true
     c.mark = gc_new_mark(h)
     let id = place(mut h.closures, mut h.free_closures, take c)
@@ -3032,9 +3043,7 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
             PROMISE_BYTES
         },
         4u8 => {
-            let freed = CLOSURE_BYTES
-                + list.len(h.closures[i].upvals) * 4u64
-                + string.byte_len(h.closures[i].name)
+            let freed = closure_bytes(list.len(h.closures[i].upvals), h.closures[i].name_bytes)
             h.closures[
                 i
             ] = JsClosure(
@@ -3047,7 +3056,8 @@ fn gc_free(mut h: JsHeap, table: u8, i: u64) -> u64 {
                 home: val.UNDEFINED,
                 class_proto: NO_HANDLE,
                 static_obj: NO_HANDLE,
-                name: string.new(),
+                name: None,
+                name_bytes: 0,
             )
             list.push(mut h.free_closures, id)
             freed

@@ -373,7 +373,97 @@ fn allows_regex_after(k: TokKind) -> bool {
         RBrace => false,
         PlusPlus => false,
         MinusMinus => false,
-        _ => true,
+        Eof
+            | TplHead(..)
+            | TplMid(..)
+            | KwLet
+            | KwConst
+            | KwVar
+            | KwFunction
+            | KwReturn
+            | KwIf
+            | KwElse
+            | KwWhile
+            | KwDo
+            | KwFor
+            | KwOf
+            | KwIn
+            | KwBreak
+            | KwContinue
+            | KwSwitch
+            | KwCase
+            | KwDefault
+            | KwTry
+            | KwCatch
+            | KwFinally
+            | KwThrow
+            | KwNew
+            | KwClass
+            | KwExtends
+            | KwAwait
+            | KwYield
+            | KwTypeof
+            | KwVoid
+            | KwDelete
+            | KwInstanceof
+            | KwUndefined
+            | KwEnum
+            | KwImport
+            | KwExport
+            | KwWith
+            | LParen
+            | LBrace
+            | LBracket
+            | Semi
+            | Comma
+            | Colon
+            | Dot
+            | DotDotDot
+            | Question
+            | QuestionDot
+            | QuestionQuestion
+            | Arrow
+            | Plus
+            | Minus
+            | Star
+            | StarStar
+            | Slash
+            | Percent
+            | Eq
+            | EqEq
+            | EqEqEq
+            | BangEq
+            | BangEqEq
+            | Lt
+            | Le
+            | Gt
+            | Ge
+            | LtLt
+            | GtGt
+            | GtGtGt
+            | Amp
+            | Pipe
+            | Caret
+            | Tilde
+            | Bang
+            | AmpAmp
+            | PipePipe
+            | PlusEq
+            | MinusEq
+            | StarEq
+            | StarStarEq
+            | SlashEq
+            | PercentEq
+            | LtLtEq
+            | GtGtEq
+            | GtGtGtEq
+            | AmpEq
+            | PipeEq
+            | CaretEq
+            | AmpAmpEq
+            | PipePipeEq
+            | QuestionQuestionEq
+            | At => true,
     }
 }
 
@@ -382,12 +472,14 @@ fn allows_regex_after(k: TokKind) -> bool {
 fn regex_may_follow(before: List[Token], kind: TokKind) -> bool {
     let count = list.len(before)
     if count > 0 {
-        match before[count - 1].kind {
-            Dot => return false,
-            QuestionDot => return kind == LBracket || kind == LParen,
-            last => if kind == KwOf {
-                return !allows_regex_after(last)
-            },
+        if let Dot = before[count - 1].kind {
+            return false
+        }
+        if let QuestionDot = before[count - 1].kind {
+            return kind == LBracket || kind == LParen
+        }
+        if kind == KwOf {
+            return !allows_regex_after(before[count - 1].kind)
         }
     }
     kind != KwOf && allows_regex_after(kind)
@@ -825,7 +917,119 @@ fn read_identifier(
             | KwAbstract
             | KwNamespace
             | KwUndefined => Ok(Ident(take name)),
-        _ => Ok(EscapedReserved(take name)),
+        Eof
+            | Num(..)
+            | BigIntLit(..)
+            | Str(..)
+            | TplNoSub(..)
+            | TplHead(..)
+            | TplMid(..)
+            | TplTail(..)
+            | Regex(..)
+            | EscapedReserved(..)
+            | PrivIdent(..)
+            | KwLet
+            | KwConst
+            | KwVar
+            | KwFunction
+            | KwReturn
+            | KwIf
+            | KwElse
+            | KwWhile
+            | KwDo
+            | KwFor
+            | KwIn
+            | KwBreak
+            | KwContinue
+            | KwSwitch
+            | KwCase
+            | KwDefault
+            | KwTry
+            | KwCatch
+            | KwFinally
+            | KwThrow
+            | KwNew
+            | KwThis
+            | KwSuper
+            | KwClass
+            | KwExtends
+            | KwStatic
+            | KwAwait
+            | KwYield
+            | KwTypeof
+            | KwVoid
+            | KwDelete
+            | KwInstanceof
+            | KwTrue
+            | KwFalse
+            | KwNull
+            | KwInterface
+            | KwEnum
+            | KwPublic
+            | KwPrivate
+            | KwProtected
+            | KwImplements
+            | KwImport
+            | KwExport
+            | KwWith
+            | LParen
+            | RParen
+            | LBrace
+            | RBrace
+            | LBracket
+            | RBracket
+            | Semi
+            | Comma
+            | Colon
+            | Dot
+            | DotDotDot
+            | Question
+            | QuestionDot
+            | QuestionQuestion
+            | Arrow
+            | Plus
+            | Minus
+            | Star
+            | StarStar
+            | Slash
+            | Percent
+            | PlusPlus
+            | MinusMinus
+            | Eq
+            | EqEq
+            | EqEqEq
+            | BangEq
+            | BangEqEq
+            | Lt
+            | Le
+            | Gt
+            | Ge
+            | LtLt
+            | GtGt
+            | GtGtGt
+            | Amp
+            | Pipe
+            | Caret
+            | Tilde
+            | Bang
+            | AmpAmp
+            | PipePipe
+            | PlusEq
+            | MinusEq
+            | StarEq
+            | StarStarEq
+            | SlashEq
+            | PercentEq
+            | LtLtEq
+            | GtGtEq
+            | GtGtGtEq
+            | AmpEq
+            | PipeEq
+            | CaretEq
+            | AmpAmpEq
+            | PipePipeEq
+            | QuestionQuestionEq
+            | At => Ok(EscapedReserved(take name)),
     }
 }
 
@@ -993,7 +1197,132 @@ pkg fn scan_regex_at(src: Bytes, pos: u64) -> Result[(String, String, u64), val.
     )
     match read_regex(mut lx)? {
         Regex(take pstr, take fstr) => Ok((take pstr, take fstr, lx.pos)),
-        _ => Error(lex_err(src, pos, string.from("unterminated regex literal"))),
+        Eof
+            | Num(..)
+            | BigIntLit(..)
+            | Str(..)
+            | TplNoSub(..)
+            | TplHead(..)
+            | TplMid(..)
+            | TplTail(..)
+            | Ident(..)
+            | EscapedReserved(..)
+            | PrivIdent(..)
+            | KwLet
+            | KwConst
+            | KwVar
+            | KwFunction
+            | KwReturn
+            | KwIf
+            | KwElse
+            | KwWhile
+            | KwDo
+            | KwFor
+            | KwOf
+            | KwIn
+            | KwBreak
+            | KwContinue
+            | KwSwitch
+            | KwCase
+            | KwDefault
+            | KwTry
+            | KwCatch
+            | KwFinally
+            | KwThrow
+            | KwNew
+            | KwThis
+            | KwSuper
+            | KwClass
+            | KwExtends
+            | KwStatic
+            | KwGet
+            | KwSet
+            | KwAsync
+            | KwAwait
+            | KwYield
+            | KwTypeof
+            | KwVoid
+            | KwDelete
+            | KwInstanceof
+            | KwTrue
+            | KwFalse
+            | KwNull
+            | KwUndefined
+            | KwType
+            | KwInterface
+            | KwEnum
+            | KwAs
+            | KwSatisfies
+            | KwReadonly
+            | KwPublic
+            | KwPrivate
+            | KwProtected
+            | KwImplements
+            | KwDeclare
+            | KwAbstract
+            | KwImport
+            | KwExport
+            | KwFrom
+            | KwWith
+            | KwNamespace
+            | LParen
+            | RParen
+            | LBrace
+            | RBrace
+            | LBracket
+            | RBracket
+            | Semi
+            | Comma
+            | Colon
+            | Dot
+            | DotDotDot
+            | Question
+            | QuestionDot
+            | QuestionQuestion
+            | Arrow
+            | Plus
+            | Minus
+            | Star
+            | StarStar
+            | Slash
+            | Percent
+            | PlusPlus
+            | MinusMinus
+            | Eq
+            | EqEq
+            | EqEqEq
+            | BangEq
+            | BangEqEq
+            | Lt
+            | Le
+            | Gt
+            | Ge
+            | LtLt
+            | GtGt
+            | GtGtGt
+            | Amp
+            | Pipe
+            | Caret
+            | Tilde
+            | Bang
+            | AmpAmp
+            | PipePipe
+            | PlusEq
+            | MinusEq
+            | StarEq
+            | StarStarEq
+            | SlashEq
+            | PercentEq
+            | LtLtEq
+            | GtGtEq
+            | GtGtGtEq
+            | AmpEq
+            | PipeEq
+            | CaretEq
+            | AmpAmpEq
+            | PipePipeEq
+            | QuestionQuestionEq
+            | At => Error(lex_err(src, pos, string.from("unterminated regex literal"))),
     }
 }
 

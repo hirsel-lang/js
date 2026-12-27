@@ -154,7 +154,34 @@ fn generic_resize_step(
             return generic_set(mut vm, recv, vm.key_length, array_index(size))
         },
         ReturnEdit => return Ok(Complete(w.acc)),
-        _ => fail("invalid array-like edit phase"),
+        vm.ArrayLength
+            | vm.LengthReply
+            | vm.ConvertLength
+            | vm.ConstructorReply
+            | vm.ConvertFromIndex
+            | vm.SliceStart
+            | vm.SliceEnd
+            | vm.FillWrite
+            | vm.ReverseRead
+            | vm.ReverseUpper
+            | vm.ReverseLowerWrite
+            | vm.ReverseUpperWrite
+            | vm.CopyStart
+            | vm.CopyDelete
+            | vm.CopyRead
+            | vm.CopyReply
+            | vm.SpliceRead
+            | vm.SpliceSave
+            | vm.SpliceMove
+            | vm.SpliceWrite
+            | vm.SpliceTrim
+            | vm.SpliceInsert
+            | vm.SpliceResult
+            | vm.ArrayRead
+            | vm.ElementReply
+            | vm.ApplyItem
+            | vm.ApplyResult
+            | vm.CallbackReply => fail("invalid array-like edit phase"),
     }
     Ok(Continue)
 }
@@ -406,7 +433,16 @@ fn copy_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callbac
     if let CopyStart | CopyDelete = w.phase {
         let v = match coerce_step(mut vm, mut w.convert, reply)? {
             Complete(x) => x,
-            take pending => return Ok(take pending),
+            Continue => return Ok(Continue),
+            Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => return Ok(Construct(a, take args)),
+            Resume(a, b, c) => return Ok(Resume(a, b, c)),
+            Answered => return Ok(Answered),
+            PublishString(take work) => return Ok(PublishString(take work)),
+            SearchArray(take work) => return Ok(SearchArray(take work)),
+            SortCopy(take work) => return Ok(SortCopy(take work)),
+            JoinLike(take work) => return Ok(JoinLike(take work)),
+            FlatLike(take work) => return Ok(FlatLike(take work)),
         }
         let length: i64 = int.narrow(w.size)
         let n = search_start(mut vm, v, length)?
@@ -559,7 +595,36 @@ fn reverse_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Call
                 return Err_type(mut vm, "cannot delete upper property")
             }
         },
-        _ => fail("invalid reverse phase"),
+        vm.ArrayLength
+            | vm.LengthReply
+            | vm.ConvertLength
+            | vm.ConstructorReply
+            | vm.ConvertFromIndex
+            | vm.SliceStart
+            | vm.SliceEnd
+            | vm.FillWrite
+            | vm.CopyStart
+            | vm.CopyDelete
+            | vm.CopyRead
+            | vm.CopyReply
+            | vm.SpliceRead
+            | vm.SpliceSave
+            | vm.SpliceMove
+            | vm.SpliceWrite
+            | vm.SpliceTrim
+            | vm.SpliceInsert
+            | vm.SpliceResult
+            | vm.MoveIndex
+            | vm.MoveReply
+            | vm.WriteIndex
+            | vm.InsertItems
+            | vm.SetLength
+            | vm.ReturnEdit
+            | vm.ArrayRead
+            | vm.ElementReply
+            | vm.ApplyItem
+            | vm.ApplyResult
+            | vm.CallbackReply => fail("invalid reverse phase"),
     }
     Ok(Continue)
 }
@@ -645,7 +710,33 @@ fn splice_step(mut vm: Vm, mut w: ArrayWork, reply: Option[u64]) -> Result[Callb
             }
             return Ok(Complete(val.box_obj(val.KIND_ARR, aid)))
         },
-        _ => fail("invalid splice phase"),
+        vm.ArrayLength
+            | vm.LengthReply
+            | vm.ConvertLength
+            | vm.ConstructorReply
+            | vm.ConvertFromIndex
+            | vm.SliceStart
+            | vm.SliceEnd
+            | vm.FillWrite
+            | vm.ReverseRead
+            | vm.ReverseUpper
+            | vm.ReverseLowerWrite
+            | vm.ReverseUpperWrite
+            | vm.CopyStart
+            | vm.CopyDelete
+            | vm.CopyRead
+            | vm.CopyReply
+            | vm.MoveIndex
+            | vm.MoveReply
+            | vm.WriteIndex
+            | vm.InsertItems
+            | vm.SetLength
+            | vm.ReturnEdit
+            | vm.ArrayRead
+            | vm.ElementReply
+            | vm.ApplyItem
+            | vm.ApplyResult
+            | vm.CallbackReply => fail("invalid splice phase"),
     }
     Ok(Continue)
 }

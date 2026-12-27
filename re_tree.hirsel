@@ -467,7 +467,16 @@ fn high_before(t: Tree, parts: List[u32], low: u32) -> Option[u32] {
     }
     match t.items[int.widen(parts[size - 1])] {
         Char(high) if is_high(high) => Some(high),
-        _ => None,
+        re_js.Char(..)
+            | re_js.Chars(..)
+            | re_js.Edge(..)
+            | re_js.Bound(..)
+            | re_js.Back(..)
+            | re_js.Seq(..)
+            | re_js.Alt(..)
+            | re_js.Group(..)
+            | re_js.Repeat(..)
+            | re_js.Look(..) => None,
     }
 }
 
@@ -701,7 +710,14 @@ fn single(t: Tree, id: u32) -> bool {
     match t.items[int.widen(id)] {
         Char(cp) => t.unicode || cp <= 0xffff,
         Chars(_) => true,
-        _ => false,
+        re_js.Edge(..)
+            | re_js.Bound(..)
+            | re_js.Back(..)
+            | re_js.Seq(..)
+            | re_js.Alt(..)
+            | re_js.Group(..)
+            | re_js.Repeat(..)
+            | re_js.Look(..) => false,
     }
 }
 

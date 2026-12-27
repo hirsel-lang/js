@@ -394,6 +394,6 @@ fn valid_wire_node(node: std.json.Json, depth: u32, depth_limit: u32) -> bool {
             }
             true
         },
-        _ => true,
+        std.json.Null | std.json.False | std.json.True | std.json.Str(..) => true,
     }
 }

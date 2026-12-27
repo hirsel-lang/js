@@ -648,7 +648,23 @@ fn take_one(c: Compiled, raw: Bytes, pc: u64, at: u64) -> Option[u64] {
                 None
             }
         },
-        _ => None,
+        re_js.At(..)
+            | re_js.Word(..)
+            | re_js.Again(..)
+            | re_js.Put(..)
+            | re_js.Fork(..)
+            | re_js.Skip(..)
+            | re_js.Jump(..)
+            | re_js.Run(..)
+            | re_js.Begin(..)
+            | re_js.Turn(..)
+            | re_js.Open(..)
+            | re_js.Next(..)
+            | re_js.Enter(..)
+            | re_js.Leave(..)
+            | re_js.Shun(..)
+            | re_js.Refuse(..)
+            | re_js.Done => None,
     }
 }
 
@@ -772,7 +788,23 @@ fn back_off(c: Compiled, raw: Bytes, mut s: Backtrack, budget: u64, mut spent: u
             Give(pc, pos, low) => {
                 let back = match c.prog.ops[int.widen(pc) - 1] {
                     One(_, back) | In(_, back) => back,
-                    _ => false,
+                    re_js.At(..)
+                        | re_js.Word(..)
+                        | re_js.Again(..)
+                        | re_js.Put(..)
+                        | re_js.Fork(..)
+                        | re_js.Skip(..)
+                        | re_js.Jump(..)
+                        | re_js.Run(..)
+                        | re_js.Begin(..)
+                        | re_js.Turn(..)
+                        | re_js.Open(..)
+                        | re_js.Next(..)
+                        | re_js.Enter(..)
+                        | re_js.Leave(..)
+                        | re_js.Shun(..)
+                        | re_js.Refuse(..)
+                        | re_js.Done => false,
                 }
                 let (_, less) = if back {
                     read_next(raw, pos, c.flags.unicode)
@@ -796,7 +828,23 @@ fn find_start(c: Compiled, raw: Bytes, mut s: Backtrack, mut spent: u64, budget:
     let n = list.len(raw)
     let filter = match c.prog.ops[0] {
         One(_, _) | In(_, _) => true,
-        _ => false,
+        re_js.At(..)
+            | re_js.Word(..)
+            | re_js.Again(..)
+            | re_js.Put(..)
+            | re_js.Fork(..)
+            | re_js.Skip(..)
+            | re_js.Jump(..)
+            | re_js.Run(..)
+            | re_js.Begin(..)
+            | re_js.Turn(..)
+            | re_js.Open(..)
+            | re_js.Next(..)
+            | re_js.Enter(..)
+            | re_js.Leave(..)
+            | re_js.Shun(..)
+            | re_js.Refuse(..)
+            | re_js.Done => false,
     }
     while s.start <= n && spent < budget {
         if !filter || take_one(c, raw, 0, s.start) != None {

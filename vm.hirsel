@@ -841,7 +841,7 @@ fn array_read_index(mut vm: Vm, target: u64, i: u64) -> Result[Option[PropertyRe
         return match find_property(mut vm, target, key)? {
             Stored(owner, prop) => Ok(Some(found_read(mut vm, target, owner, prop)?)),
             Virtual(holder) => Ok(Some(read_prop(mut vm, holder, key)?)),
-            _ => Ok(None),
+            vm.Absent | vm.Barred => Ok(None),
         }
     }
     let value = array_property(vm, id, i)
@@ -1081,7 +1081,7 @@ fn read_found(mut vm: Vm, target: u64, key: u32) -> Result[PropertyRead, u64] {
     match find_property(mut vm, target, key)? {
         Stored(owner, prop) => found_read(mut vm, target, owner, prop),
         Virtual(holder) => read_prop(mut vm, holder, key),
-        _ => Ok(Value(val.UNDEFINED)),
+        vm.Absent | vm.Barred => Ok(Value(val.UNDEFINED)),
     }
 }
 
@@ -1140,7 +1140,7 @@ fn has_property(mut vm: Vm, target: u64, key: u32) -> Result[bool, u64] {
     Ok(
         match find_property(mut vm, target, key)? {
             Stored(_, _) | Virtual(_) => true,
-            _ => false,
+            vm.Absent | vm.Barred => false,
         },
     )
 }
@@ -1256,7 +1256,7 @@ fn write_inherited(
             key,
         ) => Err_type(mut vm, "Cannot assign to read-only property"),
         Barred => Ok(true),
-        _ => Ok(false),
+        vm.Virtual(..) | vm.Absent => Ok(false),
     }
 }
 
@@ -2144,11 +2144,11 @@ fn load_const_val(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
     match vm.prog.protos[p_idx].consts[cid] {
         CF64(f) => return Ok(val.box_num(f)),
         CI32(n) => return Ok(val.box_i32(n)),
-        _ => (),
+        bc.CStr(..) | bc.CBigInt(..) | bc.CRegex(..) | bc.CPattern(..) => (),
     }
     let size = match view vm.prog.protos[p_idx].consts[cid] {
         CStr(raw) => list.len(raw),
-        _ => 0,
+        bc.CF64(..) | bc.CI32(..) | bc.CBigInt(..) | bc.CRegex(..) | bc.CPattern(..) => 0,
     }
     if size > str_js.SHORT_TEXT {
         return program_text(mut vm, p_idx, cid * 2)
@@ -2184,7 +2184,10 @@ fn load_regex(mut vm: Vm, p_idx: u64, cid: u64) -> Result[u64, u64] {
     let literal = match vm.prog.protos[p_idx].consts[cid] {
         CPattern(_) => None,
         CRegex(pat, fl) => Some((clone(pat), clone(fl))),
-        _ => fail("a literal without a pattern"),
+        bc.CF64(..)
+            | bc.CI32(..)
+            | bc.CStr(..)
+            | bc.CBigInt(..) => fail("a literal without a pattern"),
     }
     match take literal {
         None => (),
@@ -3741,7 +3744,7 @@ fn dispatch_call(
                         native.bound_receiver
                     },
                 )),
-                _ => None,
+                heap.NHostTool(..) | heap.NPromiseResolve(..) | heap.NPromiseReject(..) => None,
             }
         }
         if let Some((bid, target)) = receiver {
@@ -3964,7 +3967,7 @@ fn dispatch_call(
                 list.push(mut vm.callback_work, take work)
                 return Ok(())
             },
-            _ => (),
+            None | Some(..) => (),
         }
         let rv = invoke_native(mut vm, val.unbox_handle(fn_v), this_v, take args, is_new)?
         vm.regs[ret_reg] = rv
@@ -4679,7 +4682,7 @@ pkg fn parse_big(mut vm: Vm, text: u64) -> Result[u64, u64] {
     match read_big(mut vm, text)? {
         Ok(value) => Ok(value),
         Error(NotInteger) => Err_syntax(mut vm, bigint_js.bad_number_text(NotInteger)),
-        Error(bad) => Err_range(mut vm, bigint_js.bad_number_text(bad)),
+        Error(TooBig(large)) => Err_range(mut vm, bigint_js.bad_number_text(TooBig(large))),
     }
 }
 

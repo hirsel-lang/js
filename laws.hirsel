@@ -1444,7 +1444,10 @@ fn law_tool_delivery_and_replay() -> Result[(), ()] {
     }
     match js.codemode_deliver(mut first, 2, Text(string.from("late")), 31) {
         Error(Finished) => (),
-        _ => fail("finished cell accepted a delivery"),
+        Ok(..)
+            | Error(
+                js.Finished | js.UnknownIntent | js.InvalidReply,
+            ) => fail("finished cell accepted a delivery"),
     }
     let mut detached = start_cell(
         string.from("tools.echo({n:3}); return 9"),
@@ -1463,7 +1466,7 @@ fn wait_for_issue(mut cell: js.CellVm) -> List[js.Intent] {
         match js.codemode_poll(mut cell, 7) {
             Yield => (),
             Issue(take intents) => return take intents,
-            _ => fail("expected tool intents"),
+            js.Waiting | js.Finished(..) => fail("expected tool intents"),
         }
     }
 }
@@ -1471,16 +1474,22 @@ fn wait_for_issue(mut cell: js.CellVm) -> List[js.Intent] {
 fn check_deliveries(mut cell: js.CellVm) {
     match js.codemode_deliver(mut cell, 7, Text(string.from("unexpected")), 99) {
         Error(UnknownIntent) => (),
-        _ => fail("unknown ID accepted"),
+        Ok(..)
+            | Error(
+                js.Finished | js.UnknownIntent | js.InvalidReply,
+            ) => fail("unknown ID accepted"),
     }
     result.unwrap(js.codemode_deliver(mut cell, 2, Text(string.from("done")), 10))
     match js.codemode_deliver(mut cell, 2, Text(string.from("duplicate")), 100) {
         Error(UnknownIntent) => (),
-        _ => fail("duplicate ID accepted"),
+        Ok(..)
+            | Error(
+                js.Finished | js.UnknownIntent | js.InvalidReply,
+            ) => fail("duplicate ID accepted"),
     }
     match js.codemode_poll(mut cell, 2048) {
         Waiting => (),
-        _ => fail("pending first result did not park"),
+        js.Yield | js.Issue(..) | js.Finished(..) => fail("pending first result did not park"),
     }
     result
         .unwrap(js.codemode_deliver(mut cell, 1, Json(clone(b"{\"value\":9007199254740993}")), 20))
@@ -1628,7 +1637,7 @@ fn finish_cell(mut cell: js.CellVm) -> js.CellOutcome {
         match js.codemode_poll(mut cell, 2048u32) {
             Yield => (),
             Finished(take outcome) => return take outcome,
-            _ => fail("pure cell requested host work"),
+            js.Issue(..) | js.Waiting => fail("pure cell requested host work"),
         }
     }
 }
@@ -1788,7 +1797,7 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
                 }
                 break
             },
-            _ => fail("pure native work requested a host operation"),
+            js.Issue(..) | js.Waiting => fail("pure native work requested a host operation"),
         }
     }
     let mut queued = start_cell(
@@ -3579,7 +3588,7 @@ fn check_bound_or_steps(mut cell: js.CellVm, quantum: u32, snippet: String) {
                 }
                 return
             },
-            _ => fail("pure builtin requested host work"),
+            js.Issue(..) | js.Waiting => fail("pure builtin requested host work"),
         }
     }
 }
@@ -3598,7 +3607,7 @@ fn check_poll_bound(mut cell: js.CellVm, quantum: u32, overrun: u64) -> js.CellO
         match take event {
             Yield => (),
             Finished(take outcome) => return take outcome,
-            _ => fail("pure reaction requested host work"),
+            js.Issue(..) | js.Waiting => fail("pure reaction requested host work"),
         }
     }
 }

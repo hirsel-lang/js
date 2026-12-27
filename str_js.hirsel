@@ -726,7 +726,30 @@ fn is_case_ignorable(cp: u32) -> bool {
     match char.from_u32(cp) {
         Some(c) => match char.category(c) {
             Mn | Me | Cf | Lm | Sk => true,
-            _ => false,
+            std.char.Lu
+                | std.char.Ll
+                | std.char.Lt
+                | std.char.Lo
+                | std.char.Mc
+                | std.char.Nd
+                | std.char.Nl
+                | std.char.No
+                | std.char.Pc
+                | std.char.Pd
+                | std.char.Ps
+                | std.char.Pe
+                | std.char.Pi
+                | std.char.Pf
+                | std.char.Po
+                | std.char.Sm
+                | std.char.Sc
+                | std.char.So
+                | std.char.Zs
+                | std.char.Zl
+                | std.char.Zp
+                | std.char.Cc
+                | std.char.Co
+                | std.char.Cn => false,
         },
         None => false,
     }

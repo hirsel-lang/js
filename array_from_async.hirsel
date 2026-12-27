@@ -58,7 +58,25 @@ fn fa_phase_code(p: FromAsyncPhase) -> i64 {
         FAMapOrDefine => 2i64,
         FADefine => 3i64,
         FACloseFinish => 4i64,
-        _ => 0i64,
+        vm.FAStart
+            | vm.FAAsyncMethodReply
+            | vm.FASyncMethodReply
+            | vm.FAOpenIterReply
+            | vm.FANextMethodReply
+            | vm.FALengthReply
+            | vm.FALengthCoerce
+            | vm.FAConstructReply
+            | vm.FAIterStep
+            | vm.FAIterNextReply
+            | vm.FAIterDoneReply
+            | vm.FAIterValueReply
+            | vm.FAArrayRead
+            | vm.FAArrayValueReply
+            | vm.FAMapReply
+            | vm.FASetLengthDone
+            | vm.FACloseReadReturn
+            | vm.FACloseCallReturn
+            | vm.FACloseAwaitReturn => 0i64,
     }
 }
 
@@ -231,7 +249,28 @@ pkg fn resume_from_async(
             FAMapOrDefine if mode
                 == FA_MODE_SYNC_ITER => (FACloseReadReturn, val.UNDEFINED, settled),
             FADefine if mode != FA_MODE_ARRAY_LIKE => (FACloseReadReturn, val.UNDEFINED, settled),
-            _ => (FACloseFinish, val.UNDEFINED, settled),
+            vm.FAStart
+                | vm.FAAsyncMethodReply
+                | vm.FASyncMethodReply
+                | vm.FAOpenIterReply
+                | vm.FANextMethodReply
+                | vm.FALengthReply
+                | vm.FALengthCoerce
+                | vm.FAConstructReply
+                | vm.FAIterStep
+                | vm.FAIterNextReply
+                | vm.FAIterNextAwaited
+                | vm.FAIterDoneReply
+                | vm.FAIterValueReply
+                | vm.FAArrayRead
+                | vm.FAArrayValueReply
+                | vm.FAMapOrDefine
+                | vm.FAMapReply
+                | vm.FADefine
+                | vm.FASetLengthDone
+                | vm.FACloseReadReturn
+                | vm.FACloseCallReturn
+                | vm.FACloseAwaitReturn => (FACloseFinish, val.UNDEFINED, settled),
         }
     } else {
         (resume_phase, settled, orig_reason)
@@ -296,7 +335,25 @@ pkg fn from_async_step(
                 w.phase = FACloseReadReturn
                 Ok(Continue)
             },
-            _ => fa_reject(mut vm, w, reason),
+            vm.FAStart
+                | vm.FAAsyncMethodReply
+                | vm.FASyncMethodReply
+                | vm.FAOpenIterReply
+                | vm.FANextMethodReply
+                | vm.FALengthReply
+                | vm.FALengthCoerce
+                | vm.FAConstructReply
+                | vm.FAIterStep
+                | vm.FAIterNextReply
+                | vm.FAIterNextAwaited
+                | vm.FAIterDoneReply
+                | vm.FAIterValueReply
+                | vm.FAArrayRead
+                | vm.FAArrayValueReply
+                | vm.FAMapOrDefine
+                | vm.FAMapReply
+                | vm.FADefine
+                | vm.FASetLengthDone => fa_reject(mut vm, w, reason),
         }
     }
     match w.phase {
@@ -429,7 +486,16 @@ pkg fn from_async_step(
         FALengthCoerce => {
             let value = match coerce_step(mut vm, mut w.convert, reply) {
                 Ok(Complete(v)) => v,
-                Ok(take pending) => return Ok(take pending),
+                Ok(Continue) => return Ok(Continue),
+                Ok(Invoke(a, b, take args)) => return Ok(Invoke(a, b, take args)),
+                Ok(Construct(a, take args)) => return Ok(Construct(a, take args)),
+                Ok(Resume(a, b, c)) => return Ok(Resume(a, b, c)),
+                Ok(Answered) => return Ok(Answered),
+                Ok(PublishString(take work)) => return Ok(PublishString(take work)),
+                Ok(SearchArray(take work)) => return Ok(SearchArray(take work)),
+                Ok(SortCopy(take work)) => return Ok(SortCopy(take work)),
+                Ok(JoinLike(take work)) => return Ok(JoinLike(take work)),
+                Ok(FlatLike(take work)) => return Ok(FlatLike(take work)),
                 Error(reason) => return fa_reject(mut vm, w, reason),
             }
             let num = match to_number(mut vm, value) {

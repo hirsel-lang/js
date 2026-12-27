@@ -287,7 +287,7 @@ fn jp_parse64(p: JsonParse, text: String) -> Result[JpToken, String] {
                 std.float.INFINITY
             },
         ))),
-        Error(_) => jp_bad_number(),
+        Error(Empty | Invalid(..) | OutOfRange) => jp_bad_number(),
     }
 }
 
@@ -467,7 +467,7 @@ fn json_read(mut p: JsonParse, strs: str_js.StrArena, raw: Bytes) -> Result[JpTo
             },
             JpDigits => return jp_digits(mut p, raw),
             JpPublish(_) | JpNameKey => return Ok(JpPublishing),
-            _ => (),
+            vm.JpValue | vm.JpFirst | vm.JpKey | vm.JpColon | vm.JpAfter => (),
         }
         while p.at < stop
             && (
@@ -533,7 +533,12 @@ fn json_read(mut p: JsonParse, strs: str_js.StrArena, raw: Bytes) -> Result[JpTo
                     continue
                 }
             },
-            _ => {
+            vm.JpValue
+                | vm.JpText(..)
+                | vm.JpPublish(..)
+                | vm.JpNameKey
+                | vm.JpNumber
+                | vm.JpDigits => {
                 if let Some(take token) = jp_value(mut p, raw)? {
                     return Ok(take token)
                 }
@@ -728,7 +733,18 @@ fn json_apply(mut vm: Vm, mut p: JsonParse, take token: JpToken) -> Result[bool,
                     jp_place(mut vm, mut p, value)?
                 }
             },
-            Ok(_) => {
+            Ok(
+                vm.Continue
+                    | vm.Invoke(..)
+                    | vm.Construct(..)
+                    | vm.Resume(..)
+                    | vm.Answered
+                    | vm.PublishString(..)
+                    | vm.SearchArray(..)
+                    | vm.SortCopy(..)
+                    | vm.JoinLike(..)
+                    | vm.FlatLike(..),
+            ) => {
                 p.text_bytes = list.len(p.text.raw)
             },
             Error(_) => return Error(string.from("JSON: string exceeds the memory limit")),

@@ -58,7 +58,7 @@ fn retained_program_bytes(program: bc.CompiledProgram) -> u64 {
                 CRegex(pattern, flags) => {
                     total += string.byte_len(pattern) + string.byte_len(flags)
                 },
-                _ => (),
+                bc.CF64(..) | bc.CI32(..) | bc.CPattern(..) => (),
             }
         }
         for cache in proto.ics {
@@ -269,7 +269,8 @@ pkg fn evaluate_compiled(
         match codemode_poll(mut cell, 2048) {
             Yield => (),
             Finished(take result) => return take result,
-            _ => fail("pure Code Mode issued host work with no tool bindings"),
+            js.Issue(..)
+                | js.Waiting => fail("pure Code Mode issued host work with no tool bindings"),
         }
     }
 }

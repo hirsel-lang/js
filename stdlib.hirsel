@@ -1042,7 +1042,7 @@ pkg fn invoke_native(
             ) if id == B_FINALLY_VALUE
                 || id == B_FINALLY_THROW => (Some(id), native.bound_receiver),
             NBuiltin(id) => (Some(id), recv),
-            _ => (None, recv),
+            heap.NHostTool(..) | heap.NPromiseResolve(..) | heap.NPromiseReject(..) => (None, recv),
         }
     }
     if let Some(id) = builtin {
@@ -2617,7 +2617,7 @@ fn invoke_builtin(
                 let ctor_key = intern_or_throw(mut vm, string.from("constructor"))?
                 let same_ctor = match read_prop(mut vm, args[0u64], ctor_key)? {
                     Value(cv) => val.is_kind(cv, val.KIND_NATIVE) && native_is(vm, cv, B_RE_CTOR),
-                    _ => false,
+                    vm.Getter(..) => false,
                 }
                 if same_ctor {
                     return Ok(args[0u64])
@@ -3677,7 +3677,7 @@ fn native_constructs(vm: Vm, callee: u64) -> bool {
     }
     match vm.h.natives[int.widen(val.unbox_handle(target))].id {
         NBuiltin(bid) => builtin_constructs(bid),
-        _ => true,
+        heap.NHostTool(..) | heap.NPromiseResolve(..) | heap.NPromiseReject(..) => true,
     }
 }
 

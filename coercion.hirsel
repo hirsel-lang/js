@@ -41,7 +41,7 @@ fn coerce_hinted(value: u64, hint: ArgHint) -> CoerceWork {
         DefaultArg => {
             work.default_hint = true
         },
-        _ => (),
+        vm.NoConversion | vm.NumberArg | vm.NumberElements | vm.CauseGetter => (),
     }
     take work
 }
@@ -102,7 +102,16 @@ fn primitive_op_step(
             let _ = prim_op(mut vm, op, destination, left, right)?
             Ok(Complete(vm.regs[destination]))
         },
-        take pending => Ok(take pending),
+        Continue => Ok(Continue),
+        Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+        Construct(a, take args) => Ok(Construct(a, take args)),
+        Resume(a, b, c) => Ok(Resume(a, b, c)),
+        Answered => Ok(Answered),
+        PublishString(take work) => Ok(PublishString(take work)),
+        SearchArray(take work) => Ok(SearchArray(take work)),
+        SortCopy(take work) => Ok(SortCopy(take work)),
+        JoinLike(take work) => Ok(JoinLike(take work)),
+        FlatLike(take work) => Ok(FlatLike(take work)),
     }
 }
 
@@ -186,7 +195,16 @@ fn error_text_step(
     }
     let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
         Complete(value) => value,
-        take pending => return Ok(take pending),
+        Continue => return Ok(Continue),
+        Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+        Construct(a, take args) => return Ok(Construct(a, take args)),
+        Resume(a, b, c) => return Ok(Resume(a, b, c)),
+        Answered => return Ok(Answered),
+        PublishString(take work) => return Ok(PublishString(take work)),
+        SearchArray(take work) => return Ok(SearchArray(take work)),
+        SortCopy(take work) => return Ok(SortCopy(take work)),
+        JoinLike(take work) => return Ok(JoinLike(take work)),
+        FlatLike(take work) => return Ok(FlatLike(take work)),
     }
     if val.is_kind(primitive, val.KIND_SYMBOL) {
         return Err_type(mut vm, "cannot convert a Symbol to a string")
@@ -355,7 +373,16 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
         KeyedKey => {
             let primitive = match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(value) => value,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             let name = if let ElemSet = work.op {
                 Some(to_prop_key(mut vm, primitive)?)
@@ -377,7 +404,16 @@ fn keyed_step(mut vm: Vm, mut work: KeyedWork, reply: Option[u64]) -> Result[Cal
                 Complete(primitive) => {
                     work.value = primitive
                 },
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             work.phase = KeyedApply
             return Ok(Continue)
@@ -457,7 +493,16 @@ fn method_step(mut vm: Vm, mut w: MethodWork, reply: Option[u64]) -> Result[Call
         JsonValue => {
             let primitive = match coerce_step(mut vm, mut w.convert, reply)? {
                 Complete(value) => value,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             if val.is_number(primitive) && !std.float.is_finite(val.unbox_f64(primitive)) {
                 return Ok(Complete(val.NULL))

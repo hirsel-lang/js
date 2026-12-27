@@ -212,7 +212,7 @@ fn add_const(mut c: Compiler, take k: bc.Const) -> u32 {
         CStr(data) => list.len(data),
         CBigInt(spelling) => string.byte_len(spelling),
         CRegex(pattern, flags) => string.byte_len(pattern) + string.byte_len(flags),
-        _ => 0u64,
+        bc.CF64(..) | bc.CI32(..) | bc.CPattern(..) => 0u64,
     }
     val.compile_charge(mut c.meter, 1, bytes[bc.Const] + extra)
     let idx = cur_idx(c)
@@ -229,7 +229,12 @@ fn add_str_const(mut c: Compiler, take bs: Bytes) -> u32 {
         val.compile_charge(mut c.meter, 1, 0)
         match c.stack[idx].consts[i] {
             CStr(old) if old == bs => return int.narrow(i),
-            _ => (),
+            bc.CF64(..)
+                | bc.CI32(..)
+                | bc.CStr(..)
+                | bc.CBigInt(..)
+                | bc.CRegex(..)
+                | bc.CPattern(..) => (),
         }
         i += 1u64
     }
@@ -266,7 +271,25 @@ fn private_environment(
             let found = match member {
                 CField(_, KPriv(n), _) => n == name,
                 CMethod(_, _, KPriv(n), _) => n == name,
-                _ => false,
+                ast.CMethod(
+                    _,
+                    _,
+                    ast.KIdent(..)
+                        | ast.KPriv(..)
+                        | ast.KStr(..)
+                        | ast.KNum(..)
+                        | ast.KComputed(..),
+                    _,
+                )
+                    | ast.CField(
+                        _,
+                        ast.KIdent(..)
+                            | ast.KPriv(..)
+                            | ast.KStr(..)
+                            | ast.KNum(..)
+                            | ast.KComputed(..),
+                        _,
+                    ) => false,
             }
             if found {
                 return Ok("\u{0}brands\(id)")
@@ -566,7 +589,25 @@ fn collect_hoisted_vars(tree: ast.Ast, stmts: List[u32], mut vars: List[String])
                     collect_hoisted_vars(tree, fb, mut vars)
                 }
             },
-            _ => (),
+            ast.SEmpty
+                | ast.SExpr(..)
+                | ast.SBlock(..)
+                | ast.SVar(ast.VLet | ast.VConst | ast.VVar, _)
+                | ast.SFn(..)
+                | ast.SClass(..)
+                | ast.SIf(..)
+                | ast.SWhile(..)
+                | ast.SDoWhile(..)
+                | ast.SFor(..)
+                | ast.SForOf(..)
+                | ast.SForIn(..)
+                | ast.SSwitch(..)
+                | ast.SBreak(..)
+                | ast.SContinue(..)
+                | ast.SReturn(..)
+                | ast.SThrow(..)
+                | ast.STry(..)
+                | ast.SLabeled(..) => (),
         }
     }
 }
@@ -617,7 +658,23 @@ fn prepare_block_lexicals(
                     predeclare_lexical(mut c, name, false, sp)?
                 }
             },
-            _ => (),
+            ast.SEmpty
+                | ast.SExpr(..)
+                | ast.SBlock(..)
+                | ast.SFn(..)
+                | ast.SIf(..)
+                | ast.SWhile(..)
+                | ast.SDoWhile(..)
+                | ast.SFor(..)
+                | ast.SForOf(..)
+                | ast.SForIn(..)
+                | ast.SSwitch(..)
+                | ast.SBreak(..)
+                | ast.SContinue(..)
+                | ast.SReturn(..)
+                | ast.SThrow(..)
+                | ast.STry(..)
+                | ast.SLabeled(..) => (),
         }
     }
     Ok(())
@@ -743,7 +800,20 @@ fn empty_completion(tree: ast.Ast, sid: u32) -> bool {
             }
             true
         },
-        _ => false,
+        ast.SExpr(..)
+            | ast.SIf(..)
+            | ast.SWhile(..)
+            | ast.SDoWhile(..)
+            | ast.SFor(..)
+            | ast.SForOf(..)
+            | ast.SForIn(..)
+            | ast.SSwitch(..)
+            | ast.SBreak(..)
+            | ast.SContinue(..)
+            | ast.SReturn(..)
+            | ast.SThrow(..)
+            | ast.STry(..)
+            | ast.SLabeled(..) => false,
     }
 }
 
@@ -804,7 +874,24 @@ fn compile_body(mut c: Compiler) -> Result[u32, val.Diagnostic] {
     for sid in top {
         let expr: Option[u32] = match c.tree.stmts[int.widen(sid)].kind {
             SExpr(eid) => Some(eid),
-            _ => None,
+            ast.SEmpty
+                | ast.SBlock(..)
+                | ast.SVar(..)
+                | ast.SFn(..)
+                | ast.SClass(..)
+                | ast.SIf(..)
+                | ast.SWhile(..)
+                | ast.SDoWhile(..)
+                | ast.SFor(..)
+                | ast.SForOf(..)
+                | ast.SForIn(..)
+                | ast.SSwitch(..)
+                | ast.SBreak(..)
+                | ast.SContinue(..)
+                | ast.SReturn(..)
+                | ast.SThrow(..)
+                | ast.STry(..)
+                | ast.SLabeled(..) => None,
         }
         match expr {
             Some(eid) => compile_expr_into(mut c, eid, res_reg)?,
@@ -970,7 +1057,7 @@ fn validate_parameters(mut c: Compiler, f: ast.FnDef) -> Result[(), val.Diagnost
     for param in f.params {
         let ident = match c.tree.pats[int.widen(param.pat)].kind {
             PIdent(_) => true,
-            _ => false,
+            ast.PArray(..) | ast.PObject(..) | ast.PExpr(..) => false,
         }
         if !ident || param.is_rest || param.default_val != None {
             simple = false
@@ -1221,11 +1308,11 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
         SVar(vk, items) => {
             let is_const = match vk {
                 VConst => true,
-                _ => false
+                ast.VLet | ast.VVar => false
             }
             let is_decl = match vk {
                 VVar => false,
-                _ => true
+                ast.VLet | ast.VConst => true
             }
             for it in items {
                 // A `var` without an initializer keeps the value its name already has.
@@ -1332,7 +1419,19 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                     b,
                 ) => compile_for_in_labeled(mut c, take labels, vk, pt, r, b, isp),
                 SSwitch(d, cs) => compile_switch_labeled(mut c, take labels, d, take cs, isp),
-                _ => {
+                ast.SEmpty
+                    | ast.SExpr(..)
+                    | ast.SBlock(..)
+                    | ast.SVar(..)
+                    | ast.SFn(..)
+                    | ast.SClass(..)
+                    | ast.SIf(..)
+                    | ast.SBreak(..)
+                    | ast.SContinue(..)
+                    | ast.SReturn(..)
+                    | ast.SThrow(..)
+                    | ast.STry(..)
+                    | ast.SLabeled(..) => {
                     push_loop(mut c, take labels, None, BlockTarget)
                     compile_stmt(mut c, target)?
                     pop_loop_patch_breaks(mut c)
@@ -1401,7 +1500,7 @@ fn compile_stmt(mut c: Compiler, sid: u32) -> Result[(), val.Diagnostic] {
                     if let Some(pat) = pat_opt {
                         let simple = match c.tree.pats[int.widen(pat)].kind {
                             PIdent(_) => true,
-                            _ => false,
+                            ast.PArray(..) | ast.PObject(..) | ast.PExpr(..) => false,
                         }
                         if !simple {
                             let mut names: List[String] = list.new()
@@ -1846,7 +1945,10 @@ fn compile_for_of_labeled(
     match vk {
         Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
         Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
-        _ => bind_pattern(mut c, pat, val_r, false, false)?,
+        None
+            | Some(
+                ast.VLet | ast.VConst | ast.VVar,
+            ) => bind_pattern(mut c, pat, val_r, false, false)?,
     }
     if vk == Some(VLet) || vk == Some(VConst) {
         check_var_names(mut c, [body], sp)?
@@ -1934,7 +2036,10 @@ fn compile_for_in_labeled(
     match vk {
         Some(VConst) => bind_pattern(mut c, pat, val_r, true, true)?,
         Some(VLet) => bind_pattern(mut c, pat, val_r, false, true)?,
-        _ => bind_pattern(mut c, pat, val_r, false, false)?,
+        None
+            | Some(
+                ast.VLet | ast.VConst | ast.VVar,
+            ) => bind_pattern(mut c, pat, val_r, false, false)?,
     }
     if vk == Some(VLet) || vk == Some(VConst) {
         check_var_names(mut c, [body], sp)?
@@ -2027,7 +2132,35 @@ fn compile_named_value(
     let anonymous = match c.tree.exprs[int.widen(eid)].kind {
         EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
         EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
-        _ => false,
+        ast.ENull
+            | ast.EBool(..)
+            | ast.ENum(..)
+            | ast.EBigInt(..)
+            | ast.EStr(..)
+            | ast.ERegex(..)
+            | ast.EThis
+            | ast.ESuper
+            | ast.EIdent(..)
+            | ast.EArray(..)
+            | ast.EObject(..)
+            | ast.ETemplate(..)
+            | ast.ETemplateObject(..)
+            | ast.EUnary(..)
+            | ast.EUpdate(..)
+            | ast.EBinary(..)
+            | ast.ECond(..)
+            | ast.EAssign(..)
+            | ast.EAssignPat(..)
+            | ast.EMember(..)
+            | ast.EPrivMember(..)
+            | ast.EPrivateIn(..)
+            | ast.EIndex(..)
+            | ast.ECall(..)
+            | ast.EChain(..)
+            | ast.ENew(..)
+            | ast.EAwait(..)
+            | ast.EYield(..)
+            | ast.ESeq(..) => false,
     }
     let slot = list.len(c.protos)
     compile_expr_into(mut c, eid, dst)?
@@ -2171,7 +2304,7 @@ fn bind_pattern(
                         let r = alloc_reg(mut c, sp)?
                         let computed = match key {
                             KComputed(_) => true,
-                            _ => false,
+                            ast.KIdent(..) | ast.KPriv(..) | ast.KStr(..) | ast.KNum(..) => false,
                         }
                         let kr = compile_prop_key_reg(mut c, clone(key), sp)?
                         if computed {
@@ -2428,7 +2561,36 @@ fn assignment_ref(
             }
             Ok(IndexedRef(or, ir))
         },
-        _ => Error(comp_err(c, sp, string.from("invalid assignment target"))),
+        ast.ENull
+            | ast.EBool(..)
+            | ast.ENum(..)
+            | ast.EBigInt(..)
+            | ast.EStr(..)
+            | ast.ERegex(..)
+            | ast.EThis
+            | ast.ESuper
+            | ast.EArray(..)
+            | ast.EObject(..)
+            | ast.ETemplate(..)
+            | ast.ETemplateObject(..)
+            | ast.EFn(..)
+            | ast.EClass(..)
+            | ast.EUnary(..)
+            | ast.EUpdate(..)
+            | ast.EBinary(..)
+            | ast.ECond(..)
+            | ast.EAssign(..)
+            | ast.EAssignPat(..)
+            | ast.EMember(..)
+            | ast.EPrivMember(..)
+            | ast.EPrivateIn(..)
+            | ast.EIndex(..)
+            | ast.ECall(..)
+            | ast.EChain(..)
+            | ast.ENew(..)
+            | ast.EAwait(..)
+            | ast.EYield(..)
+            | ast.ESeq(..) => Error(comp_err(c, sp, string.from("invalid assignment target"))),
     }
 }
 
@@ -2477,7 +2639,36 @@ fn compile_delete(
 fn chain_target(c: Compiler, eid: u32) -> (u32, bool) {
     match c.tree.exprs[int.widen(eid)].kind {
         EChain(inner) => (inner, true),
-        _ => (eid, false)
+        ast.ENull
+            | ast.EBool(..)
+            | ast.ENum(..)
+            | ast.EBigInt(..)
+            | ast.EStr(..)
+            | ast.ERegex(..)
+            | ast.EThis
+            | ast.ESuper
+            | ast.EIdent(..)
+            | ast.EArray(..)
+            | ast.EObject(..)
+            | ast.ETemplate(..)
+            | ast.ETemplateObject(..)
+            | ast.EFn(..)
+            | ast.EClass(..)
+            | ast.EUnary(..)
+            | ast.EUpdate(..)
+            | ast.EBinary(..)
+            | ast.ECond(..)
+            | ast.EAssign(..)
+            | ast.EAssignPat(..)
+            | ast.EMember(..)
+            | ast.EPrivMember(..)
+            | ast.EPrivateIn(..)
+            | ast.EIndex(..)
+            | ast.ECall(..)
+            | ast.ENew(..)
+            | ast.EAwait(..)
+            | ast.EYield(..)
+            | ast.ESeq(..) => (eid, false)
     }
 }
 
@@ -2562,7 +2753,21 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
         let private_name = match m {
             CMethod(_, _, KPriv(n), _) => Some(clone(n)),
             CField(_, KPriv(n), _) => Some(clone(n)),
-            _ => None,
+            ast.CMethod(
+                _,
+                _,
+                ast.KIdent(..) | ast.KPriv(..) | ast.KStr(..) | ast.KNum(..) | ast.KComputed(..),
+                _,
+            )
+                | ast.CField(
+                    _,
+                    ast.KIdent(..)
+                        | ast.KPriv(..)
+                        | ast.KStr(..)
+                        | ast.KNum(..)
+                        | ast.KComputed(..),
+                    _,
+                ) => None,
         }
         if let Some(name) = private_name {
             // Capture one environment per class, independent of the number
@@ -2589,7 +2794,13 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
             },
             CField(false, k, init) => list.push(mut inst_fields, (clone(k), init)),
             CField(true, k, init) => list.push(mut static_fields, (clone(k), init)),
-            _ => (),
+            ast.CMethod(
+                _,
+                ast.PInit | ast.PProto | ast.PGet | ast.PSet | ast.PMethod,
+                ast.KIdent(..) | ast.KPriv(..) | ast.KStr(..) | ast.KNum(..) | ast.KComputed(..),
+                _,
+            )
+                | ast.CField(..) => (),
         }
         if let CField(_, KComputed(eid), _) = m {
             let _ = declare_local(mut c, field_key_slot(eid), true, sp)?
@@ -2655,7 +2866,7 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                     PSet => {
                         let _ = emit(mut c, bc.enc_abc(bc.OP_CLASS_SETTER, target, kr, tmp_r), sp)
                     },
-                    _ => {
+                    ast.PInit | ast.PProto | ast.PMethod => {
                         let op = if let KPriv(_) = k {
                             bc.OP_PRIVATE_METHOD
                         } else {
@@ -2671,7 +2882,21 @@ fn compile_class_into(mut c: Compiler, cidx: u32, dst: u32) -> Result[(), val.Di
                 compile_expr_into(mut c, eid, tmp_r)?
                 let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, slot, tmp_r, 0u32), sp)
             },
-            _ => (),
+            ast.CMethod(
+                _,
+                ast.PInit | ast.PProto | ast.PGet | ast.PSet | ast.PMethod,
+                ast.KIdent(..) | ast.KPriv(..) | ast.KStr(..) | ast.KNum(..) | ast.KComputed(..),
+                _,
+            )
+                | ast.CField(
+                    _,
+                    ast.KIdent(..)
+                        | ast.KPriv(..)
+                        | ast.KStr(..)
+                        | ast.KNum(..)
+                        | ast.KComputed(..),
+                    _,
+                ) => (),
         }
     }
     if let Some(name) = cdef.name {
@@ -2730,7 +2955,35 @@ fn emit_fields(
             infer = match c.tree.exprs[int.widen(eid)].kind {
                 EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
                 EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
-                _ => false,
+                ast.ENull
+                    | ast.EBool(..)
+                    | ast.ENum(..)
+                    | ast.EBigInt(..)
+                    | ast.EStr(..)
+                    | ast.ERegex(..)
+                    | ast.EThis
+                    | ast.ESuper
+                    | ast.EIdent(..)
+                    | ast.EArray(..)
+                    | ast.EObject(..)
+                    | ast.ETemplate(..)
+                    | ast.ETemplateObject(..)
+                    | ast.EUnary(..)
+                    | ast.EUpdate(..)
+                    | ast.EBinary(..)
+                    | ast.ECond(..)
+                    | ast.EAssign(..)
+                    | ast.EAssignPat(..)
+                    | ast.EMember(..)
+                    | ast.EPrivMember(..)
+                    | ast.EPrivateIn(..)
+                    | ast.EIndex(..)
+                    | ast.ECall(..)
+                    | ast.EChain(..)
+                    | ast.ENew(..)
+                    | ast.EAwait(..)
+                    | ast.EYield(..)
+                    | ast.ESeq(..) => false,
             }
             let index = cur_idx(c)
             let saved = c.stack[index].field_initializer
@@ -2968,8 +3221,8 @@ fn parse_js_num_lit(s: String) -> Result[f64, String] {
                 Ok(v) => Ok(float.from_int(v)),
                 Error(_) => match bigint_js.parse_short(s) {
                     Ok(bi) => Ok(bigint_js.to_f64(bi)),
-                    Error(TooBig(_)) => Ok(std.float.INFINITY),
-                    Error(take bad) => Error(string.from(bigint_js.bad_number_text(bad))),
+                    Error(TooBig(large)) => Ok(std.float.INFINITY),
+                    Error(NotInteger) => Error(string.from(bigint_js.bad_number_text(NotInteger))),
                 },
             }
         }
@@ -2977,7 +3230,7 @@ fn parse_js_num_lit(s: String) -> Result[f64, String] {
     match std.float.parse64(s) {
         Ok(f) => Ok(f),
         Error(OutOfRange) => Ok(std.float.INFINITY),
-        Error(_) => Error(string.from("invalid numeric literal")),
+        Error(Empty | Invalid(..)) => Error(string.from("invalid numeric literal")),
     }
 }
 
@@ -3094,11 +3347,39 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         compile_expr_into(mut c, val_e, vr)?
                         let _ = emit(mut c, bc.enc_abc(bc.OP_SET_PROTO, dst, vr, 1u32), sp)
                     },
-                    PField(pk, key, val_e) => {
+                    PField(PGet, key, val_e) => {
                         let infer = match c.tree.exprs[int.widen(val_e)].kind {
                             EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
                             EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
-                            _ => false,
+                            ast.ENull
+                                | ast.EBool(..)
+                                | ast.ENum(..)
+                                | ast.EBigInt(..)
+                                | ast.EStr(..)
+                                | ast.ERegex(..)
+                                | ast.EThis
+                                | ast.ESuper
+                                | ast.EIdent(..)
+                                | ast.EArray(..)
+                                | ast.EObject(..)
+                                | ast.ETemplate(..)
+                                | ast.ETemplateObject(..)
+                                | ast.EUnary(..)
+                                | ast.EUpdate(..)
+                                | ast.EBinary(..)
+                                | ast.ECond(..)
+                                | ast.EAssign(..)
+                                | ast.EAssignPat(..)
+                                | ast.EMember(..)
+                                | ast.EPrivMember(..)
+                                | ast.EPrivateIn(..)
+                                | ast.EIndex(..)
+                                | ast.ECall(..)
+                                | ast.EChain(..)
+                                | ast.ENew(..)
+                                | ast.EAwait(..)
+                                | ast.EYield(..)
+                                | ast.ESeq(..) => false,
                         }
                         // Compute and coerce the property key before the value.
                         let kr = compile_prop_key_reg(mut c, clone(key), sp)?
@@ -3106,12 +3387,139 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
                         }
                         compile_expr_into(mut c, val_e, vr)?
-                        let op = match pk {
-                            PGet => bc.OP_DEF_GETTER,
-                            PSet => bc.OP_DEF_SETTER,
-                            PMethod => bc.OP_OBJECT_METHOD,
-                            PInit if infer => bc.OP_NAMED_VALUE,
-                            PInit | PProto => bc.OP_DEFINE_FIELD,
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_GETTER, dst, kr, vr), sp)
+                        free_to(mut c, kr)
+                    },
+                    PField(PSet, key, val_e) => {
+                        let infer = match c.tree.exprs[int.widen(val_e)].kind {
+                            EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+                            EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+                            ast.ENull
+                                | ast.EBool(..)
+                                | ast.ENum(..)
+                                | ast.EBigInt(..)
+                                | ast.EStr(..)
+                                | ast.ERegex(..)
+                                | ast.EThis
+                                | ast.ESuper
+                                | ast.EIdent(..)
+                                | ast.EArray(..)
+                                | ast.EObject(..)
+                                | ast.ETemplate(..)
+                                | ast.ETemplateObject(..)
+                                | ast.EUnary(..)
+                                | ast.EUpdate(..)
+                                | ast.EBinary(..)
+                                | ast.ECond(..)
+                                | ast.EAssign(..)
+                                | ast.EAssignPat(..)
+                                | ast.EMember(..)
+                                | ast.EPrivMember(..)
+                                | ast.EPrivateIn(..)
+                                | ast.EIndex(..)
+                                | ast.ECall(..)
+                                | ast.EChain(..)
+                                | ast.ENew(..)
+                                | ast.EAwait(..)
+                                | ast.EYield(..)
+                                | ast.ESeq(..) => false,
+                        }
+                        // Compute and coerce the property key before the value.
+                        let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        if let KComputed(_) = key {
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
+                        }
+                        compile_expr_into(mut c, val_e, vr)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_DEF_SETTER, dst, kr, vr), sp)
+                        free_to(mut c, kr)
+                    },
+                    PField(PMethod, key, val_e) => {
+                        let infer = match c.tree.exprs[int.widen(val_e)].kind {
+                            EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+                            EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+                            ast.ENull
+                                | ast.EBool(..)
+                                | ast.ENum(..)
+                                | ast.EBigInt(..)
+                                | ast.EStr(..)
+                                | ast.ERegex(..)
+                                | ast.EThis
+                                | ast.ESuper
+                                | ast.EIdent(..)
+                                | ast.EArray(..)
+                                | ast.EObject(..)
+                                | ast.ETemplate(..)
+                                | ast.ETemplateObject(..)
+                                | ast.EUnary(..)
+                                | ast.EUpdate(..)
+                                | ast.EBinary(..)
+                                | ast.ECond(..)
+                                | ast.EAssign(..)
+                                | ast.EAssignPat(..)
+                                | ast.EMember(..)
+                                | ast.EPrivMember(..)
+                                | ast.EPrivateIn(..)
+                                | ast.EIndex(..)
+                                | ast.ECall(..)
+                                | ast.EChain(..)
+                                | ast.ENew(..)
+                                | ast.EAwait(..)
+                                | ast.EYield(..)
+                                | ast.ESeq(..) => false,
+                        }
+                        // Compute and coerce the property key before the value.
+                        let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        if let KComputed(_) = key {
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
+                        }
+                        compile_expr_into(mut c, val_e, vr)?
+                        let _ = emit(mut c, bc.enc_abc(bc.OP_OBJECT_METHOD, dst, kr, vr), sp)
+                        free_to(mut c, kr)
+                    },
+                    PField(PInit, key, val_e) => {
+                        let infer = match c.tree.exprs[int.widen(val_e)].kind {
+                            EFn(id) => option.is_none(c.tree.fns[int.widen(id)].name),
+                            EClass(id) => option.is_none(c.tree.classes[int.widen(id)].name),
+                            ast.ENull
+                                | ast.EBool(..)
+                                | ast.ENum(..)
+                                | ast.EBigInt(..)
+                                | ast.EStr(..)
+                                | ast.ERegex(..)
+                                | ast.EThis
+                                | ast.ESuper
+                                | ast.EIdent(..)
+                                | ast.EArray(..)
+                                | ast.EObject(..)
+                                | ast.ETemplate(..)
+                                | ast.ETemplateObject(..)
+                                | ast.EUnary(..)
+                                | ast.EUpdate(..)
+                                | ast.EBinary(..)
+                                | ast.ECond(..)
+                                | ast.EAssign(..)
+                                | ast.EAssignPat(..)
+                                | ast.EMember(..)
+                                | ast.EPrivMember(..)
+                                | ast.EPrivateIn(..)
+                                | ast.EIndex(..)
+                                | ast.ECall(..)
+                                | ast.EChain(..)
+                                | ast.ENew(..)
+                                | ast.EAwait(..)
+                                | ast.EYield(..)
+                                | ast.ESeq(..) => false,
+                        }
+                        // Compute and coerce the property key before the value.
+                        let kr = compile_prop_key_reg(mut c, clone(key), sp)?
+                        if let KComputed(_) = key {
+                            let _ = emit(mut c, bc.enc_abc(bc.OP_TO_KEY, kr, kr, 0), sp)
+                        }
+                        compile_expr_into(mut c, val_e, vr)?
+                        let op = if infer {
+                            bc.OP_NAMED_VALUE
+                        } else {
+                            bc.OP_DEFINE_FIELD
                         }
                         let _ = emit(mut c, bc.enc_abc(op, dst, kr, vr), sp)
                         free_to(mut c, kr)
@@ -3210,7 +3618,33 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                             compile_delete(mut c, oe, KComputed(ie), optional, dst, sp)?
                             free_to(mut c, base)
                         },
-                        _ => {
+                        ast.ENull
+                            | ast.EBool(..)
+                            | ast.ENum(..)
+                            | ast.EBigInt(..)
+                            | ast.EStr(..)
+                            | ast.ERegex(..)
+                            | ast.EThis
+                            | ast.ESuper
+                            | ast.EArray(..)
+                            | ast.EObject(..)
+                            | ast.ETemplate(..)
+                            | ast.ETemplateObject(..)
+                            | ast.EFn(..)
+                            | ast.EClass(..)
+                            | ast.EUnary(..)
+                            | ast.EUpdate(..)
+                            | ast.EBinary(..)
+                            | ast.ECond(..)
+                            | ast.EAssign(..)
+                            | ast.EAssignPat(..)
+                            | ast.EPrivateIn(..)
+                            | ast.ECall(..)
+                            | ast.EChain(..)
+                            | ast.ENew(..)
+                            | ast.EAwait(..)
+                            | ast.EYield(..)
+                            | ast.ESeq(..) => {
                             compile_expr_into(mut c, target, dst)?
                             let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, dst, 3u32), sp) // true
                         },
@@ -3219,7 +3653,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         end_chain(mut c, mark, dst, 3u32, sp)
                     }
                 },
-                _ => {
+                UPlus | UMinus | UNot | UBitNot | UVoid => {
                     compile_expr_into(mut c, sub, dst)?
                     let bc_op = match op {
                         UMinus => bc.OP_NEG,
@@ -3227,7 +3661,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         UNot => bc.OP_NOT,
                         UBitNot => bc.OP_BIT_NOT,
                         UVoid => bc.OP_VOID,
-                        _ => bc.OP_NOP,
+                        UTypeof | UDelete => bc.OP_NOP,
                     }
                     let _ = emit(mut c, bc.enc_abc(bc_op, dst, dst, 0u32), sp)
                 },
@@ -3282,7 +3716,28 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     compile_expr_into(mut c, rhs, dst)?
                     patch_jmp(mut c, j)
                 },
-                _ => {
+                BAdd
+                    | BSub
+                    | BMul
+                    | BDiv
+                    | BMod
+                    | BPow
+                    | BEq
+                    | BNeq
+                    | BStrictEq
+                    | BStrictNeq
+                    | BLt
+                    | BLe
+                    | BGt
+                    | BGe
+                    | BBitAnd
+                    | BBitOr
+                    | BBitXor
+                    | BShl
+                    | BShr
+                    | BUshr
+                    | BIn
+                    | BInstanceof => {
                     let lr = alloc_reg(mut c, sp)?
                     let rr = alloc_reg(mut c, sp)?
                     compile_expr_into(mut c, lhs, lr)?
@@ -3310,7 +3765,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                         BUshr => bc.OP_USHR,
                         BIn => bc.OP_IN,
                         BInstanceof => bc.OP_INSTANCEOF,
-                        _ => bc.OP_NOP,
+                        BAnd | BOr | BNullish => bc.OP_NOP,
                     }
                     let _ = emit(mut c, bc.enc_abc(bc_op, dst, lr, rr), sp)
                     free_to(mut c, base)
@@ -3335,13 +3790,39 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
         EAssign(op, lhs, rhs) => {
             let is_eq = match op {
                 AEq => true,
-                _ => false
+                AAdd
+                    | ASub
+                    | AMul
+                    | ADiv
+                    | AMod
+                    | APow
+                    | AShl
+                    | AShr
+                    | AUshr
+                    | AAnd
+                    | AOr
+                    | AXor
+                    | ALogAnd
+                    | ALogOr
+                    | ANullish => false
             }
             let is_short = match op {
                 ALogAnd => true,
                 ALogOr => true,
                 ANullish => true,
-                _ => false
+                AEq
+                    | AAdd
+                    | ASub
+                    | AMul
+                    | ADiv
+                    | AMod
+                    | APow
+                    | AShl
+                    | AShr
+                    | AUshr
+                    | AAnd
+                    | AOr
+                    | AXor => false
             }
             if is_eq {
                 let reference = assignment_ref(mut c, lhs, None, sp)?
@@ -3352,7 +3833,20 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                 let jop = match op {
                     ALogAnd => bc.OP_JMP_FALSE,
                     ALogOr => bc.OP_JMP_TRUE,
-                    _ => bc.OP_JMP_NOT_NULLISH
+                    ANullish => bc.OP_JMP_NOT_NULLISH,
+                    AEq
+                        | AAdd
+                        | ASub
+                        | AMul
+                        | ADiv
+                        | AMod
+                        | APow
+                        | AShl
+                        | AShr
+                        | AUshr
+                        | AAnd
+                        | AOr
+                        | AXor => bc.OP_JMP_NOT_NULLISH
                 }
                 let j = emit_jmp(mut c, jop, dst, sp)
                 compile_named_value(mut c, lhs, false, rhs, dst)?
@@ -3376,7 +3870,7 @@ fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diag
                     AAnd => bc.OP_BIT_AND,
                     AOr => bc.OP_BIT_OR,
                     AXor => bc.OP_BIT_XOR,
-                    _ => bc.OP_NOP,
+                    AEq | ALogAnd | ALogOr | ANullish => bc.OP_NOP,
                 }
                 let _ = emit(mut c, bc.enc_abc(bc_op, dst, lr, rr), sp)
                 store_ref(mut c, reference, dst, sp)?
@@ -3597,7 +4091,37 @@ fn compile_call(
     let mut is_method = false
     let parent = match callee_kind {
         ESuper if !is_new => Some(alloc_reg(mut c, sp)?),
-        _ => None,
+        ast.ENull
+            | ast.EBool(..)
+            | ast.ENum(..)
+            | ast.EBigInt(..)
+            | ast.EStr(..)
+            | ast.ERegex(..)
+            | ast.EThis
+            | ast.ESuper
+            | ast.EIdent(..)
+            | ast.EArray(..)
+            | ast.EObject(..)
+            | ast.ETemplate(..)
+            | ast.ETemplateObject(..)
+            | ast.EFn(..)
+            | ast.EClass(..)
+            | ast.EUnary(..)
+            | ast.EUpdate(..)
+            | ast.EBinary(..)
+            | ast.ECond(..)
+            | ast.EAssign(..)
+            | ast.EAssignPat(..)
+            | ast.EMember(..)
+            | ast.EPrivMember(..)
+            | ast.EPrivateIn(..)
+            | ast.EIndex(..)
+            | ast.ECall(..)
+            | ast.EChain(..)
+            | ast.ENew(..)
+            | ast.EAwait(..)
+            | ast.EYield(..)
+            | ast.ESeq(..) => None,
     }
     let fn_r = alloc_reg(mut c, sp)?
     let this_r = alloc_reg(mut c, sp)?
@@ -3621,7 +4145,36 @@ fn compile_call(
                 is_method = true
                 let is_super_obj = match c.tree.exprs[int.widen(obj_e)].kind {
                     ESuper => true,
-                    _ => false
+                    ast.ENull
+                        | ast.EBool(..)
+                        | ast.ENum(..)
+                        | ast.EBigInt(..)
+                        | ast.EStr(..)
+                        | ast.ERegex(..)
+                        | ast.EThis
+                        | ast.EIdent(..)
+                        | ast.EArray(..)
+                        | ast.EObject(..)
+                        | ast.ETemplate(..)
+                        | ast.ETemplateObject(..)
+                        | ast.EFn(..)
+                        | ast.EClass(..)
+                        | ast.EUnary(..)
+                        | ast.EUpdate(..)
+                        | ast.EBinary(..)
+                        | ast.ECond(..)
+                        | ast.EAssign(..)
+                        | ast.EAssignPat(..)
+                        | ast.EMember(..)
+                        | ast.EPrivMember(..)
+                        | ast.EPrivateIn(..)
+                        | ast.EIndex(..)
+                        | ast.ECall(..)
+                        | ast.EChain(..)
+                        | ast.ENew(..)
+                        | ast.EAwait(..)
+                        | ast.EYield(..)
+                        | ast.ESeq(..) => false
                 }
                 if is_super_obj {
                     let cid = add_str_const_s(mut c, prop)
@@ -3660,7 +4213,33 @@ fn compile_call(
                 }
                 free_to(mut c, ir)
             },
-            _ => {
+            ast.ENull
+                | ast.EBool(..)
+                | ast.ENum(..)
+                | ast.EBigInt(..)
+                | ast.EStr(..)
+                | ast.ERegex(..)
+                | ast.EThis
+                | ast.EIdent(..)
+                | ast.EArray(..)
+                | ast.EObject(..)
+                | ast.ETemplate(..)
+                | ast.ETemplateObject(..)
+                | ast.EFn(..)
+                | ast.EClass(..)
+                | ast.EUnary(..)
+                | ast.EUpdate(..)
+                | ast.EBinary(..)
+                | ast.ECond(..)
+                | ast.EAssign(..)
+                | ast.EAssignPat(..)
+                | ast.EPrivateIn(..)
+                | ast.ECall(..)
+                | ast.EChain(..)
+                | ast.ENew(..)
+                | ast.EAwait(..)
+                | ast.EYield(..)
+                | ast.ESeq(..) => {
                 compile_expr_into(mut c, target, fn_r)?
                 let _ = emit(mut c, bc.enc_abx(bc.OP_LOAD_SPEC, this_r, 0u32), sp)
             },

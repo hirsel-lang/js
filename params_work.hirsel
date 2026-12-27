@@ -353,11 +353,37 @@ fn source_next(
     }
     let opening = match source.iter.phase {
         SaveNext => true,
-        _ => false
+        vm.GetFactory
+            | vm.GetAsyncFactory
+            | vm.ChooseFactory
+            | vm.CallFactory
+            | vm.GetNext
+            | vm.StepNext
+            | vm.StepAsync
+            | vm.Forward
+            | vm.ForwardMethod
+            | vm.ForwardResult
+            | vm.CloseThrow
+            | vm.MissingThrow
+            | vm.ReadDone
+            | vm.CheckDone
+            | vm.ReadValue
+            | vm.ReadReturn
+            | vm.CallReturn
+            | vm.CheckReturn => false
     }
     let value = match guest_iter_step(mut vm, mut source.iter, reply)? {
         Complete(value) => value,
-        take pending => return Ok(take pending),
+        Continue => return Ok(Continue),
+        Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+        Construct(a, take args) => return Ok(Construct(a, take args)),
+        Resume(a, b, c) => return Ok(Resume(a, b, c)),
+        Answered => return Ok(Answered),
+        PublishString(take work) => return Ok(PublishString(take work)),
+        SearchArray(take work) => return Ok(SearchArray(take work)),
+        SortCopy(take work) => return Ok(SortCopy(take work)),
+        JoinLike(take work) => return Ok(JoinLike(take work)),
+        FlatLike(take work) => return Ok(FlatLike(take work)),
     }
     source.iter.phase = StepNext
     if opening {
@@ -376,7 +402,12 @@ fn pairs_catches(work: PairsWork) -> bool {
         PairsCloseInner | PairsCloseOuter => true,
         PairsInner | PairsValue => work.outer.guest,
         PairsConvert => work.outer.guest || work.inner.guest,
-        _ => false,
+        vm.PairsOpen
+            | vm.PairsMethod
+            | vm.PairsItem
+            | vm.RecordValue
+            | vm.RecordGot
+            | vm.RecordConvert => false,
     }
 }
 
@@ -425,7 +456,16 @@ fn pairs_close(
                 return Error(e)
             },
             Ok(Complete(_)) => (),
-            Ok(take pending) => return Ok(take pending),
+            Ok(Continue) => return Ok(Continue),
+            Ok(Invoke(a, b, take args)) => return Ok(Invoke(a, b, take args)),
+            Ok(Construct(a, take args)) => return Ok(Construct(a, take args)),
+            Ok(Resume(a, b, c)) => return Ok(Resume(a, b, c)),
+            Ok(Answered) => return Ok(Answered),
+            Ok(PublishString(take work)) => return Ok(PublishString(take work)),
+            Ok(SearchArray(take work)) => return Ok(SearchArray(take work)),
+            Ok(SortCopy(take work)) => return Ok(SortCopy(take work)),
+            Ok(JoinLike(take work)) => return Ok(JoinLike(take work)),
+            Ok(FlatLike(take work)) => return Ok(FlatLike(take work)),
         }
     }
     if inner && work.outer.guest {
@@ -461,7 +501,16 @@ fn pairs_run(mut vm: Vm, mut work: PairsWork, reply: Option[u64]) -> Result[Call
                 work.phase = PairsInner
                 Ok(Continue)
             },
-            take pending => Ok(take pending),
+            Continue => Ok(Continue),
+            Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => Ok(Construct(a, take args)),
+            Resume(a, b, c) => Ok(Resume(a, b, c)),
+            Answered => Ok(Answered),
+            PublishString(take work) => Ok(PublishString(take work)),
+            SearchArray(take work) => Ok(SearchArray(take work)),
+            SortCopy(take work) => Ok(SortCopy(take work)),
+            JoinLike(take work) => Ok(JoinLike(take work)),
+            FlatLike(take work) => Ok(FlatLike(take work)),
         },
         PairsInner => {
             if !iter_object(work.item) {
@@ -493,7 +542,16 @@ fn pairs_run(mut vm: Vm, mut work: PairsWork, reply: Option[u64]) -> Result[Call
                 work.phase = PairsItem
                 pairs_push(mut vm, mut work)
             },
-            take pending => Ok(take pending),
+            Continue => Ok(Continue),
+            Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => Ok(Construct(a, take args)),
+            Resume(a, b, c) => Ok(Resume(a, b, c)),
+            Answered => Ok(Answered),
+            PublishString(take work) => Ok(PublishString(take work)),
+            SearchArray(take work) => Ok(SearchArray(take work)),
+            SortCopy(take work) => Ok(SortCopy(take work)),
+            JoinLike(take work) => Ok(JoinLike(take work)),
+            FlatLike(take work) => Ok(FlatLike(take work)),
         },
         PairsConvert => pairs_convert(mut vm, mut work, reply),
         RecordValue => {
@@ -512,7 +570,7 @@ fn pairs_run(mut vm: Vm, mut work: PairsWork, reply: Option[u64]) -> Result[Call
                         Ok(Invoke(getter, work.source, list.new()))
                     },
                 },
-                _ => {
+                None | Some(..) => {
                     work.index += 1
                     Ok(Continue)
                 },
@@ -579,7 +637,16 @@ fn pair_text(
             text = to_string_native(mut vm, value)?
             Ok(None)
         },
-        take pending => Ok(Some(take pending)),
+        Continue => Ok(Some(Continue)),
+        Invoke(a, b, take args) => Ok(Some(Invoke(a, b, take args))),
+        Construct(a, take args) => Ok(Some(Construct(a, take args))),
+        Resume(a, b, c) => Ok(Some(Resume(a, b, c))),
+        Answered => Ok(Some(Answered)),
+        PublishString(take work) => Ok(Some(PublishString(take work))),
+        SearchArray(take work) => Ok(Some(SearchArray(take work))),
+        SortCopy(take work) => Ok(Some(SortCopy(take work))),
+        JoinLike(take work) => Ok(Some(JoinLike(take work))),
+        FlatLike(take work) => Ok(Some(FlatLike(take work))),
     }
 }
 

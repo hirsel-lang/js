@@ -55,7 +55,7 @@ fn clone_roots(work: CloneWork, mut roots: heap.RootWindow) {
             MapKey(value) => heap.root(mut roots, value),
             MapValue(key) => heap.root(mut roots, key),
             Property(key) => heap.root(mut roots, heap.key_value(key)),
-            _ => heap.root(mut roots, val.UNDEFINED),
+            vm.NoEdge | vm.Element => heap.root(mut roots, val.UNDEFINED),
         }
         heap.root(mut roots, heap.shape_value(int.widen(work.stack[at].shape)))
         at += 1
@@ -102,7 +102,7 @@ fn clone_accept(mut vm: Vm, mut work: CloneWork, value: u64) -> Result[CallbackN
             None
         },
         MapValue(key) => Some(coll_plan_put(mut vm, true, id, key)?),
-        _ => None,
+        vm.NoEdge | vm.Property(..) | vm.MapKey(..) => None,
     }
     work.stage = Walk
     match replace(mut work.stack[top].edge, NoEdge) {

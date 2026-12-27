@@ -196,7 +196,7 @@ fn exec_take(mut w: ExecWork, value: u64) {
     let plain = match w.want {
         AsIs => true,
         AsTextIfDefined => value == val.UNDEFINED,
-        _ => false,
+        vm.AsText | vm.AsLength => false,
     }
     if plain {
         w.value = value
@@ -206,7 +206,7 @@ fn exec_take(mut w: ExecWork, value: u64) {
             value,
             match w.want {
                 AsLength => false,
-                _ => true,
+                vm.AsIs | vm.AsText | vm.AsTextIfDefined => true,
             },
         )
     }
@@ -349,7 +349,16 @@ fn own_exec_step(mut vm: Vm, mut w: ExecWork, reply: Option[u64]) -> Result[Call
                 w.converting = false
                 Ok(Continue)
             },
-            take pending => Ok(take pending),
+            Continue => Ok(Continue),
+            Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => Ok(Construct(a, take args)),
+            Resume(a, b, c) => Ok(Resume(a, b, c)),
+            Answered => Ok(Answered),
+            PublishString(take work) => Ok(PublishString(take work)),
+            SearchArray(take work) => Ok(SearchArray(take work)),
+            SortCopy(take work) => Ok(SortCopy(take work)),
+            JoinLike(take work) => Ok(JoinLike(take work)),
+            FlatLike(take work) => Ok(FlatLike(take work)),
         }
     }
     if let Some(value) = reply {
@@ -635,7 +644,19 @@ fn own_exec_step(mut vm: Vm, mut w: ExecWork, reply: Option[u64]) -> Result[Call
             }
         },
         NextText => return Ok(Complete(iter_result(mut vm, w.current, false, false)?)),
-        _ => return build_step(mut vm, mut w),
+        vm.BuildNext
+            | vm.BuildCount
+            | vm.BuildMatched
+            | vm.BuildPlace
+            | vm.BuildIndex
+            | vm.BuildCaptures
+            | vm.BuildCapture
+            | vm.BuildGroups
+            | vm.BuildReply
+            | vm.BuildTemplate
+            | vm.BuildName
+            | vm.BuildParts
+            | vm.BuildJoin => return build_step(mut vm, mut w),
     }
     Ok(Continue)
 }
@@ -781,7 +802,40 @@ fn build_step(mut vm: Vm, mut w: ExecWork) -> Result[CallbackNext, u64] {
             build_piece(mut vm, mut w, text)?
             w.phase = BuildTemplate
         },
-        _ => return build_template(mut vm, mut w),
+        vm.CheckGlobal
+            | vm.ExecInput
+            | vm.MadeRegex
+            | vm.InputReady
+            | vm.ExecCall
+            | vm.ExecReply
+            | vm.Return
+            | vm.Tested
+            | vm.SearchFrom
+            | vm.SearchReply
+            | vm.SearchIndex
+            | vm.MatchFlags
+            | vm.MatchItem
+            | vm.MatchText
+            | vm.MatchAgain
+            | vm.EmptyMatch
+            | vm.ReplaceText
+            | vm.ReplaceFlags
+            | vm.ReplaceItem
+            | vm.ReplaceItemRead
+            | vm.BuildTemplate
+            | vm.CopyFlags
+            | vm.CopyMade
+            | vm.CopyIndex
+            | vm.SplitEmpty
+            | vm.SplitNext
+            | vm.SplitReply
+            | vm.SplitEnd
+            | vm.SplitLength
+            | vm.SplitCount
+            | vm.SplitItems
+            | vm.SplitItem
+            | vm.NextReply
+            | vm.NextText => return build_template(mut vm, mut w),
     }
     Ok(Continue)
 }

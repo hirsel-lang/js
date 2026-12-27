@@ -282,17 +282,52 @@ pkg fn entries_next(
         }
         return match guest_iter_step(mut vm, mut work.iter, reply) {
             Error(_) | Ok(Complete(_)) => Error(work.reason),
-            Ok(take pending) => Ok(take pending),
+            Ok(Continue) => Ok(Continue),
+            Ok(Invoke(a, b, take args)) => Ok(Invoke(a, b, take args)),
+            Ok(Construct(a, take args)) => Ok(Construct(a, take args)),
+            Ok(Resume(a, b, c)) => Ok(Resume(a, b, c)),
+            Ok(Answered) => Ok(Answered),
+            Ok(PublishString(take work)) => Ok(PublishString(take work)),
+            Ok(SearchArray(take work)) => Ok(SearchArray(take work)),
+            Ok(SortCopy(take work)) => Ok(SortCopy(take work)),
+            Ok(JoinLike(take work)) => Ok(JoinLike(take work)),
+            Ok(FlatLike(take work)) => Ok(FlatLike(take work)),
         }
     }
     if work.reading {
         let opening = match work.iter.phase {
             SaveNext => true,
-            _ => false
+            vm.GetFactory
+                | vm.GetAsyncFactory
+                | vm.ChooseFactory
+                | vm.CallFactory
+                | vm.GetNext
+                | vm.StepNext
+                | vm.StepAsync
+                | vm.Forward
+                | vm.ForwardMethod
+                | vm.ForwardResult
+                | vm.CloseThrow
+                | vm.MissingThrow
+                | vm.ReadDone
+                | vm.CheckDone
+                | vm.ReadValue
+                | vm.ReadReturn
+                | vm.CallReturn
+                | vm.CheckReturn => false
         }
         let value = match guest_iter_step(mut vm, mut work.iter, reply)? {
             Complete(v) => v,
-            take pending => return Ok(take pending),
+            Continue => return Ok(Continue),
+            Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => return Ok(Construct(a, take args)),
+            Resume(a, b, c) => return Ok(Resume(a, b, c)),
+            Answered => return Ok(Answered),
+            PublishString(take work) => return Ok(PublishString(take work)),
+            SearchArray(take work) => return Ok(SearchArray(take work)),
+            SortCopy(take work) => return Ok(SortCopy(take work)),
+            JoinLike(take work) => return Ok(JoinLike(take work)),
+            FlatLike(take work) => return Ok(FlatLike(take work)),
         }
         work.iter.phase = StepNext
         if opening {
@@ -358,7 +393,16 @@ fn entries_step(
         },
         EntryKeyConvert => match coerce_step(mut vm, mut work.convert, reply)? {
             Complete(key) => return entry_store(mut vm, mut work, key, work.value),
-            take pending => return Ok(take pending),
+            Continue => return Ok(Continue),
+            Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => return Ok(Construct(a, take args)),
+            Resume(a, b, c) => return Ok(Resume(a, b, c)),
+            Answered => return Ok(Answered),
+            PublishString(take work) => return Ok(PublishString(take work)),
+            SearchArray(take work) => return Ok(SearchArray(take work)),
+            SortCopy(take work) => return Ok(SortCopy(take work)),
+            JoinLike(take work) => return Ok(JoinLike(take work)),
+            FlatLike(take work) => return Ok(FlatLike(take work)),
         },
         GroupKeyGot => {
             let key = option.unwrap(reply)
@@ -371,7 +415,16 @@ fn entries_step(
         },
         GroupKeyConvert => match coerce_step(mut vm, mut work.convert, reply)? {
             Complete(key) => return group_store(mut vm, mut work, key),
-            take pending => return Ok(take pending),
+            Continue => return Ok(Continue),
+            Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => return Ok(Construct(a, take args)),
+            Resume(a, b, c) => return Ok(Resume(a, b, c)),
+            Answered => return Ok(Answered),
+            PublishString(take work) => return Ok(PublishString(take work)),
+            SearchArray(take work) => return Ok(SearchArray(take work)),
+            SortCopy(take work) => return Ok(SortCopy(take work)),
+            JoinLike(take work) => return Ok(JoinLike(take work)),
+            FlatLike(take work) => return Ok(FlatLike(take work)),
         },
         EntryKey => (),
     }
@@ -718,7 +771,16 @@ fn set_operation_step(
         ConvertSetSize => {
             let size = match coerce_step(mut vm, mut w.convert, reply)? {
                 Complete(v) => to_number(mut vm, v)?,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             if std.float.is_nan(size) {
                 return Err_type(mut vm, "invalid set-like size")
@@ -809,7 +871,16 @@ fn set_operation_step(
         OpenSetKeys | StepSetKeys => {
             let result = match guest_iter_step(mut vm, mut w.iter, reply)? {
                 Complete(v) => v,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             if let OpenSetKeys = w.phase {
                 w.iter.record = result

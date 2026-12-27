@@ -388,7 +388,13 @@ fn pad_run(mut vm: Vm, mut work: TextWork) -> Result[Option[CallbackNext], u64] 
                 }
             }
         },
-        _ => return Ok(Some(
+        vm.TrimLeft
+            | vm.TrimRight
+            | vm.TrimPiece
+            | vm.UriPart
+            | vm.SplitFind
+            | vm.SplitPiece(..)
+            | vm.TextDone => return Ok(Some(
             if before == 0 {
                 Complete(work.source)
             } else {

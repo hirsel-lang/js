@@ -608,7 +608,7 @@ pkg fn str_to_number(s: String) -> f64 {
         } else {
             std.float.INFINITY
         },
-        Error(_) => std.float.NAN,
+        Error(Empty | Invalid(..)) => std.float.NAN,
     }
 }
 

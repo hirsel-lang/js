@@ -485,7 +485,48 @@ pkg fn mark_threw(mut op: CallbackOp) -> bool {
             w.threw = true
             true
         },
-        _ => false,
+        vm.Array(..)
+            | vm.Sort(..)
+            | vm.Collection(..)
+            | vm.Replace(..)
+            | vm.JsonWrite(..)
+            | vm.Revive(..)
+            | vm.BulkArray(..)
+            | vm.Object(..)
+            | vm.Create(..)
+            | vm.Bind(..)
+            | vm.ObjectTag(..)
+            | vm.Resize(..)
+            | vm.ArrayEdit(..)
+            | vm.Regex(..)
+            | vm.Args(..)
+            | vm.Keyed(..)
+            | vm.OpCoercion(..)
+            | vm.Join(..)
+            | vm.Flat(..)
+            | vm.Repeat(..)
+            | vm.Case(..)
+            | vm.Text(..)
+            | vm.ByteBlock(..)
+            | vm.Params(..)
+            | vm.StringRaw(..)
+            | vm.StringFinish(..)
+            | vm.Clone(..)
+            | vm.GenStep(..)
+            | vm.GuestIter(..)
+            | vm.Cursor(..)
+            | vm.CallMethod(..)
+            | vm.ResolveElement(..)
+            | vm.Collect(..)
+            | vm.InvokeThen(..)
+            | vm.InstancePrototype(..)
+            | vm.Finally(..)
+            | vm.SetOperation(..)
+            | vm.Spread(..)
+            | vm.ErrorText(..)
+            | vm.ToKey(..)
+            | vm.Prepare(..)
+            | vm.OwnExec(..) => false,
     }
 }
 
@@ -496,10 +537,64 @@ fn catches(op: CallbackOp) -> bool {
         From(w) => w.guest
             && match w.phase {
                 FromMapped | FromClose => true,
-                _ => false,
+                vm.FromFactory
+                    | vm.FromMethod
+                    | vm.FromOpen
+                    | vm.FromConstruct
+                    | vm.FromConstructed
+                    | vm.FromReturn
+                    | vm.FromStep
+                    | vm.FromLength
+                    | vm.FromLengthValue
+                    | vm.FromLengthCoerce
+                    | vm.FromRead
+                    | vm.FromValue
+                    | vm.FromGenerated
+                    | vm.FromIterator => false,
             },
         Settle(_) | PromiseIter(_) | FromAsync(_) => true,
-        _ => false,
+        vm.Array(..)
+            | vm.Sort(..)
+            | vm.Collection(..)
+            | vm.Replace(..)
+            | vm.JsonWrite(..)
+            | vm.Revive(..)
+            | vm.BulkArray(..)
+            | vm.Object(..)
+            | vm.Create(..)
+            | vm.Bind(..)
+            | vm.ObjectTag(..)
+            | vm.Resize(..)
+            | vm.ArrayEdit(..)
+            | vm.Regex(..)
+            | vm.Args(..)
+            | vm.Keyed(..)
+            | vm.OpCoercion(..)
+            | vm.Join(..)
+            | vm.Flat(..)
+            | vm.Repeat(..)
+            | vm.Case(..)
+            | vm.Text(..)
+            | vm.ByteBlock(..)
+            | vm.Params(..)
+            | vm.StringRaw(..)
+            | vm.StringFinish(..)
+            | vm.Clone(..)
+            | vm.GenStep(..)
+            | vm.GuestIter(..)
+            | vm.Cursor(..)
+            | vm.CallMethod(..)
+            | vm.ResolveElement(..)
+            | vm.Collect(..)
+            | vm.InvokeThen(..)
+            | vm.InstancePrototype(..)
+            | vm.Finally(..)
+            | vm.SetOperation(..)
+            | vm.Spread(..)
+            | vm.ErrorText(..)
+            | vm.ToKey(..)
+            | vm.Prepare(..)
+            | vm.OwnExec(..) => false,
     }
 }
 
@@ -701,7 +796,12 @@ fn promise_iter_step(
                 Ok(Continue)
             },
             ResolvedItem | GotThen | ThenReply => fail_combination(mut vm, mut w, reason, true),
-            _ => fail_combination(mut vm, mut w, reason, false),
+            vm.NewCapability
+                | vm.GetResolve
+                | vm.CheckResolve
+                | vm.Iterate
+                | vm.FinishCombination
+                | vm.RejectCombination => fail_combination(mut vm, mut w, reason, false),
         }
     }
     match w.phase {
@@ -866,12 +966,38 @@ fn promise_iter_step(
     } else {
         let opening = match w.iter.phase {
             SaveNext => true,
-            _ => false,
+            vm.GetFactory
+                | vm.GetAsyncFactory
+                | vm.ChooseFactory
+                | vm.CallFactory
+                | vm.GetNext
+                | vm.StepNext
+                | vm.StepAsync
+                | vm.Forward
+                | vm.ForwardMethod
+                | vm.ForwardResult
+                | vm.CloseThrow
+                | vm.MissingThrow
+                | vm.ReadDone
+                | vm.CheckDone
+                | vm.ReadValue
+                | vm.ReadReturn
+                | vm.CallReturn
+                | vm.CheckReturn => false,
         }
         let value = match guest_iter_step(mut vm, mut w.iter, reply) {
             Error(reason) => return fail_combination(mut vm, mut w, reason, false),
             Ok(Complete(v)) => v,
-            Ok(take pending) => return Ok(take pending),
+            Ok(Continue) => return Ok(Continue),
+            Ok(Invoke(a, b, take args)) => return Ok(Invoke(a, b, take args)),
+            Ok(Construct(a, take args)) => return Ok(Construct(a, take args)),
+            Ok(Resume(a, b, c)) => return Ok(Resume(a, b, c)),
+            Ok(Answered) => return Ok(Answered),
+            Ok(PublishString(take work)) => return Ok(PublishString(take work)),
+            Ok(SearchArray(take work)) => return Ok(SearchArray(take work)),
+            Ok(SortCopy(take work)) => return Ok(SortCopy(take work)),
+            Ok(JoinLike(take work)) => return Ok(JoinLike(take work)),
+            Ok(FlatLike(take work)) => return Ok(FlatLike(take work)),
         }
         if opening {
             w.iter.record = value

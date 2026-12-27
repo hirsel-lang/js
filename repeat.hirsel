@@ -26,7 +26,16 @@ fn repeat_step(mut vm: Vm, mut work: RepeatWork, reply: Option[u64]) -> Result[C
     if !work.setup {
         let value = match coerce_step(mut vm, mut work.convert, reply)? {
             Complete(v) => v,
-            take pending => return Ok(take pending),
+            Continue => return Ok(Continue),
+            Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+            Construct(a, take args) => return Ok(Construct(a, take args)),
+            Resume(a, b, c) => return Ok(Resume(a, b, c)),
+            Answered => return Ok(Answered),
+            PublishString(take work) => return Ok(PublishString(take work)),
+            SearchArray(take work) => return Ok(SearchArray(take work)),
+            SortCopy(take work) => return Ok(SortCopy(take work)),
+            JoinLike(take work) => return Ok(JoinLike(take work)),
+            FlatLike(take work) => return Ok(FlatLike(take work)),
         }
         let count = to_number(mut vm, value)?
         let n = if std.float.is_nan(count) {

@@ -326,7 +326,16 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         FromOpen | FromStep => {
             let value = match guest_iter_step(mut vm, mut work.iter, reply)? {
                 Complete(v) => v,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             work.iter.phase = StepNext
             if let FromOpen = work.phase {
@@ -344,7 +353,16 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
             // A mapper or property definition error takes precedence over IteratorClose.
             return match guest_iter_step(mut vm, mut work.iter, reply) {
                 Error(_) | Ok(Complete(_)) => Error(work.reason),
-                Ok(take pending) => Ok(take pending),
+                Ok(Continue) => Ok(Continue),
+                Ok(Invoke(a, b, take args)) => Ok(Invoke(a, b, take args)),
+                Ok(Construct(a, take args)) => Ok(Construct(a, take args)),
+                Ok(Resume(a, b, c)) => Ok(Resume(a, b, c)),
+                Ok(Answered) => Ok(Answered),
+                Ok(PublishString(take work)) => Ok(PublishString(take work)),
+                Ok(SearchArray(take work)) => Ok(SearchArray(take work)),
+                Ok(SortCopy(take work)) => Ok(SortCopy(take work)),
+                Ok(JoinLike(take work)) => Ok(JoinLike(take work)),
+                Ok(FlatLike(take work)) => Ok(FlatLike(take work)),
             }
         },
         FromLength => {
@@ -361,7 +379,16 @@ pkg fn from_step(mut vm: Vm, mut work: FromWork, reply: Option[u64]) -> Result[C
         FromLengthCoerce => {
             return match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(value) => from_set_length(mut vm, mut work, value),
-                take pending => Ok(take pending),
+                Continue => Ok(Continue),
+                Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => Ok(Construct(a, take args)),
+                Resume(a, b, c) => Ok(Resume(a, b, c)),
+                Answered => Ok(Answered),
+                PublishString(take work) => Ok(PublishString(take work)),
+                SearchArray(take work) => Ok(SearchArray(take work)),
+                SortCopy(take work) => Ok(SortCopy(take work)),
+                JoinLike(take work) => Ok(JoinLike(take work)),
+                FlatLike(take work) => Ok(FlatLike(take work)),
             }
         },
         FromValue => return from_map(mut vm, mut work, option.unwrap(reply)),

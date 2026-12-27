@@ -352,13 +352,31 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
         ConvertLength => {
             return match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(v) => array_length(mut vm, mut work, v),
-                take pending => Ok(take pending),
+                Continue => Ok(Continue),
+                Invoke(a, b, take args) => Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => Ok(Construct(a, take args)),
+                Resume(a, b, c) => Ok(Resume(a, b, c)),
+                Answered => Ok(Answered),
+                PublishString(take work) => Ok(PublishString(take work)),
+                SearchArray(take work) => Ok(SearchArray(take work)),
+                SortCopy(take work) => Ok(SortCopy(take work)),
+                JoinLike(take work) => Ok(JoinLike(take work)),
+                FlatLike(take work) => Ok(FlatLike(take work)),
             }
         },
         ConvertFromIndex => {
             let value = match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(v) => v,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             let len: i64 = int.narrow(work.size)
             let from = search_start(mut vm, value, len)?
@@ -386,7 +404,16 @@ fn array_step(mut vm: Vm, mut work: ArrayWork, reply: Option[u64]) -> Result[Cal
         SliceStart | SliceEnd => {
             let value = match coerce_step(mut vm, mut work.convert, reply)? {
                 Complete(v) => v,
-                take pending => return Ok(take pending),
+                Continue => return Ok(Continue),
+                Invoke(a, b, take args) => return Ok(Invoke(a, b, take args)),
+                Construct(a, take args) => return Ok(Construct(a, take args)),
+                Resume(a, b, c) => return Ok(Resume(a, b, c)),
+                Answered => return Ok(Answered),
+                PublishString(take work) => return Ok(PublishString(take work)),
+                SearchArray(take work) => return Ok(SearchArray(take work)),
+                SortCopy(take work) => return Ok(SortCopy(take work)),
+                JoinLike(take work) => return Ok(JoinLike(take work)),
+                FlatLike(take work) => return Ok(FlatLike(take work)),
             }
             let size: i64 = int.narrow(work.size)
             let offset = search_start(mut vm, value, size)?
@@ -1133,7 +1160,20 @@ pkg fn callback_roots(work: CallbackWork, mut roots: heap.RootWindow) {
             heap.root(mut roots, val.box_obj(val.KIND_GEN, gid))
             heap.root(mut roots, send)
         },
-        _ => (),
+        None
+            | Some(
+                vm.Continue
+                    | vm.Invoke(..)
+                    | vm.Construct(..)
+                    | vm.Resume(..)
+                    | vm.Complete(..)
+                    | vm.Answered
+                    | vm.PublishString(..)
+                    | vm.SearchArray(..)
+                    | vm.SortCopy(..)
+                    | vm.JoinLike(..)
+                    | vm.FlatLike(..),
+            ) => (),
     }
     match work.op {
         Prepare(w) => prepare_roots(w, mut roots),

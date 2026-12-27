@@ -191,9 +191,45 @@ pkg fn sort_step(mut vm: Vm, mut work: SortWork, reply: Option[u64]) -> Result[C
                 }
                 return Ok(Continue)
             },
-            take next => {
+            Continue => {
                 work.convert = Some(take cursor)
-                return Ok(take next)
+                return Ok(Continue)
+            },
+            Invoke(a, b, take args) => {
+                work.convert = Some(take cursor)
+                return Ok(Invoke(a, b, take args))
+            },
+            Construct(a, take args) => {
+                work.convert = Some(take cursor)
+                return Ok(Construct(a, take args))
+            },
+            Resume(a, b, c) => {
+                work.convert = Some(take cursor)
+                return Ok(Resume(a, b, c))
+            },
+            Answered => {
+                work.convert = Some(take cursor)
+                return Ok(Answered)
+            },
+            PublishString(take next_work) => {
+                work.convert = Some(take cursor)
+                return Ok(PublishString(take next_work))
+            },
+            SearchArray(take next_work) => {
+                work.convert = Some(take cursor)
+                return Ok(SearchArray(take next_work))
+            },
+            SortCopy(take next_work) => {
+                work.convert = Some(take cursor)
+                return Ok(SortCopy(take next_work))
+            },
+            JoinLike(take next_work) => {
+                work.convert = Some(take cursor)
+                return Ok(JoinLike(take next_work))
+            },
+            FlatLike(take next_work) => {
+                work.convert = Some(take cursor)
+                return Ok(FlatLike(take next_work))
             },
         }
     }

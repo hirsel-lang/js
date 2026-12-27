@@ -737,7 +737,7 @@ pkg fn alloc_native(
     match id_kind {
         NPromiseResolve(pid, _) => gc_shade(mut h, promise_value(pid)),
         NPromiseReject(pid, _) => gc_shade(mut h, promise_value(pid)),
-        _ => (),
+        NHostTool(..) | NBuiltin(..) => (),
     }
     let native = JsNative(
         deleted: 0,
@@ -1101,7 +1101,7 @@ fn own_key_position(h: JsHeap, props: List[ShapeProp], key: u32) -> u64 {
                 None => break,
                 Some(wanted) => match key_array_index(h, before) {
                     Some(held) if held < wanted => break,
-                    _ => (),
+                    None | Some(..) => (),
                 },
             }
         }
@@ -2543,7 +2543,7 @@ pkg fn gc_trace(mut h: JsHeap, room: u64) -> u64 {
                 let settles = match view h.natives[at].id {
                     NPromiseResolve(pid, _) => promise_value(pid),
                     NPromiseReject(pid, _) => promise_value(pid),
-                    _ => val.UNDEFINED,
+                    NHostTool(..) | NBuiltin(..) => val.UNDEFINED,
                 }
                 gc_shade(mut h, receiver)
                 gc_shade(mut h, settles)

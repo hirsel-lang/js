@@ -379,7 +379,10 @@ fn named_bytes(vm: Vm, ask: Ask) -> View[Bytes] in vm {
     match view proto.consts[ask.b / 2] {
         CStr(raw) => raw,
         CBigInt(text) => string.as_bytes(text),
-        _ => fail("the constant is not a string"),
+        bc.CF64(..)
+            | bc.CI32(..)
+            | bc.CRegex(..)
+            | bc.CPattern(..) => fail("the constant is not a string"),
     }
 }
 
@@ -415,7 +418,16 @@ fn found_index(found: Option[u64]) -> u64 {
 fn finish_run(mut vm: Vm, mut work: PrepareWork) -> Result[Option[u64], u64] {
     match string_finish_step(mut vm, mut work.text)? {
         Complete(value) => Ok(Some(value)),
-        _ => Ok(None),
+        vm.Continue
+            | vm.Invoke(..)
+            | vm.Construct(..)
+            | vm.Resume(..)
+            | vm.Answered
+            | vm.PublishString(..)
+            | vm.SearchArray(..)
+            | vm.SortCopy(..)
+            | vm.JoinLike(..)
+            | vm.FlatLike(..) => Ok(None),
     }
 }
 
@@ -993,7 +1005,24 @@ fn big_room(vm: Vm, ask: Ask) -> u64 {
     match ask.kind {
         AskInteger => bigint_js.read_bytes(text_bytes(vm, ask.x)),
         AskDigits => bigint_js.digits_bytes(big_of(vm, ask.x), int.narrow(ask.a)),
-        _ => {
+        vm.AskSame
+            | vm.AskOrder
+            | vm.AskConcat
+            | vm.AskSlice
+            | vm.AskSeek
+            | vm.AskFind
+            | vm.AskFindBack
+            | vm.AskMatch
+            | vm.AskEncode
+            | vm.AskDecode
+            | vm.AskBtoa
+            | vm.AskAtob
+            | vm.AskCut
+            | vm.AskConst
+            | vm.AskPaid
+            | vm.AskText
+            | vm.AskHash
+            | vm.AskArith => {
             let x = big_of(vm, ask.x)
             let y = big_of(vm, ask.y)
             if ask.a == 18 {
@@ -1009,7 +1038,24 @@ fn big_start(vm: Vm, ask: Ask) -> BigWork {
     match ask.kind {
         AskInteger => BigReading(bigint_js.begin_reading(text_bytes(vm, ask.x))),
         AskDigits => BigDigits(bigint_js.begin_digits(big_of(vm, ask.x), int.narrow(ask.a))),
-        _ => {
+        vm.AskSame
+            | vm.AskOrder
+            | vm.AskConcat
+            | vm.AskSlice
+            | vm.AskSeek
+            | vm.AskFind
+            | vm.AskFindBack
+            | vm.AskMatch
+            | vm.AskEncode
+            | vm.AskDecode
+            | vm.AskBtoa
+            | vm.AskAtob
+            | vm.AskCut
+            | vm.AskConst
+            | vm.AskPaid
+            | vm.AskText
+            | vm.AskHash
+            | vm.AskArith => {
             let x = big_of(vm, ask.x)
             let y = big_of(vm, ask.y)
             match ask.a {
@@ -1026,7 +1072,24 @@ fn big_run_size(vm: Vm, ask: Ask) -> u64 {
     match ask.kind {
         AskInteger => bigint_js.READ_RUN,
         AskDigits => bigint_js.DIVISION_RUN,
-        _ => if ask.a == 15 || ask.a == 18 {
+        vm.AskSame
+            | vm.AskOrder
+            | vm.AskConcat
+            | vm.AskSlice
+            | vm.AskSeek
+            | vm.AskFind
+            | vm.AskFindBack
+            | vm.AskMatch
+            | vm.AskEncode
+            | vm.AskDecode
+            | vm.AskBtoa
+            | vm.AskAtob
+            | vm.AskCut
+            | vm.AskConst
+            | vm.AskPaid
+            | vm.AskText
+            | vm.AskHash
+            | vm.AskArith => if ask.a == 15 || ask.a == 18 {
             bigint_js.PRODUCT_RUN
         } else if list.len(big_of(vm, ask.y).limbs) == 1 {
             bigint_js.DIVISION_RUN

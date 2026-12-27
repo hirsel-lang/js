@@ -2061,9 +2061,6 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
         if list.len(vm.frames) <= target_depth {
             return Ok(val.UNDEFINED)
         }
-        if slice_ended(vm) {
-            return Ok(val.UNDEFINED)
-        }
         if vm.h.gc_phase != heap.GC_IDLE || vm.gc_urgent || vm.h.heap_bytes >= vm.h.next_gc_at {
             // A payment is for the unit that waits, not for the collector.
             vm.unit_base = vm.fuel

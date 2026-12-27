@@ -14,13 +14,14 @@ hirsel build tools/property_access --frozen --package-store vendor --release -o 
 
 Run both programs on the same core, alternating the order to check variance.
 
-On one Intel Core i9-13900, CPU 21, Hirsel 8728e122, the three paired
-measurements used order AB, BA, AB. A is d6bb559 and B is this change.
+On an Intel Core i9-13900, CPU 10, seven alternating pairs gave these medians.
+A is a97381d. B adds the loop in `plain.hirsel`, which runs instructions that need
+only registers and existing slots without returning to the driver.
 
-| Revision | Elapsed ms | Median ms |
+| Revision | Range ms | Median ms |
 | --- | --- | --- |
-| A | 2330.91, 2332.39, 2327.70 | 2330.91 |
-| B | 2360.05, 2360.63, 2384.27 | 2360.63 |
+| A | 70.1 to 77.0 | 73.9 |
+| B | 22.7 to 26.8 | 23.2 |
 
-Median elapsed time increased 1.28%. This includes compilation, VM setup
-and loop overhead. It does not isolate a single load or store.
+This includes compilation, VM setup and loop overhead. It does not isolate a
+single load or store.

@@ -148,6 +148,134 @@ pkg fn unbox_f64(v: u64) -> f64 {
     }
 }
 
+fn box_wide(n: i64) -> u64 {
+    if n >= -2147483648i64 && n <= 2147483647i64 {
+        box_i32(int.narrow(n))
+    } else {
+        box_f64(float.from_int(n))
+    }
+}
+
+/// `+`, `-`, `*`, `/` and `%` on two numbers, by opcode.
+pkg fn arithmetic(op: u32, x: u64, y: u64) -> u64 {
+    if is_i32(x) && is_i32(y) {
+        let i = unbox_i32(x)
+        let j = unbox_i32(y)
+        match op {
+            13u32 => return box_wide(widen_i64(i) + widen_i64(j)),
+            14u32 => return box_wide(widen_i64(i) - widen_i64(j)),
+            15u32 => {
+                let product = widen_i64(i) * widen_i64(j)
+                if product == 0i64 && (i < 0i32 || j < 0i32) {
+                    return NEG_ZERO_BITS
+                }
+                return box_wide(product)
+            },
+            17u32 => {
+                if j != 0i32 && !(i == -2147483648i32 && j == -1i32) {
+                    let rest = i % j
+                    if rest == 0i32 && i < 0i32 {
+                        return NEG_ZERO_BITS
+                    }
+                    return box_i32(rest)
+                }
+            },
+            _ => ()
+        }
+    }
+    let f = unbox_f64(x)
+    let g = unbox_f64(y)
+    box_num(
+        match op {
+            13u32 => f + g,
+            14u32 => f - g,
+            15u32 => f * g,
+            16u32 => f / g,
+            17u32 => std.float.fmod(f, g),
+            _ => fail("not an arithmetic opcode")
+        },
+    )
+}
+
+/// ToInt32 of a number.
+pkg fn int32_of(v: u64) -> i32 {
+    if is_i32(v) {
+        unbox_i32(v)
+    } else {
+        to_int32(float.from_bits64(v))
+    }
+}
+
+/// `&`, `|`, `^`, `<<`, `>>` and `>>>` on converted operands, by opcode.
+pkg fn bitwise(op: u32, x: i32, y: i32) -> u64 {
+    let count: u32 = int.truncate(y)
+    let sh: u32 = count & 31u32
+    let sh_i: i32 = int.truncate(sh)
+    match op {
+        20u32 => box_i32(x & y),
+        21u32 => box_i32(x | y),
+        22u32 => box_i32(x ^ y),
+        23u32 => box_i32(x << sh_i),
+        24u32 => box_i32(x >> sh_i),
+        25u32 => {
+            let bits: u32 = int.truncate(x)
+            box_wide(int.widen(bits >> sh))
+        },
+        _ => fail("not a bitwise opcode"),
+    }
+}
+
+pkg fn numbers_equal(x: u64, y: u64) -> bool {
+    if is_i32(x) && is_i32(y) {
+        return unbox_i32(x) == unbox_i32(y)
+    }
+    float.eq(unbox_f64(x), unbox_f64(y))
+}
+
+/// `<`, `<=`, `>` and `>=` on two numbers, by opcode.
+pkg fn compare(op: u32, x: u64, y: u64) -> bool {
+    if is_i32(x) && is_i32(y) {
+        let i = unbox_i32(x)
+        let j = unbox_i32(y)
+        return match op {
+            36u32 => i < j,
+            37u32 => i <= j,
+            38u32 => i > j,
+            _ => i >= j
+        }
+    }
+    let f = unbox_f64(x)
+    let g = unbox_f64(y)
+    match op {
+        36u32 => float.lt(f, g),
+        37u32 => float.le(f, g),
+        38u32 => float.gt(f, g),
+        _ => float.ge(f, g)
+    }
+}
+
+/// Whether the value alone decides its truth: a string or BigInt needs its contents.
+pkg fn has_plain_truth(v: u64) -> bool {
+    !is_str(v) && !is_kind(v, KIND_BIGINT)
+}
+
+pkg fn plain_truth(v: u64) -> bool {
+    if v == TRUE {
+        return true
+    }
+    if v == FALSE || v == UNDEFINED || v == NULL || v == HOLE {
+        return false
+    }
+    if is_i32(v) {
+        return unbox_i32(v) != 0i32
+    }
+    if is_f64(v) {
+        let f = float.from_bits64(v)
+        return !std.float.is_nan(f) && !float.eq(f, 0.0)
+    }
+    true
+}
+
 pkg fn box_bool(b: bool) -> u64 {
     if b {
         TRUE

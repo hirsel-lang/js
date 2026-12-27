@@ -2034,6 +2034,45 @@ fn gc_entry_advance(mut vm: Vm, end: u64, count: u64) {
     }
 }
 
+/// Runs the plain instructions next in the top frame, each a unit of one step, and stops where
+/// the slice does. The driver has just found nothing else to do, and none of them changes that.
+fn run_plain(mut vm: Vm) {
+    let fidx = list.len(vm.frames) - 1u64
+    let p_idx: u64 = int.widen(vm.frames[fidx].proto_idx)
+    let slice_left = vm.slice_quantum - (vm.slice_base - vm.fuel)
+    let budget = if vm.fuel < slice_left {
+        vm.fuel
+    } else {
+        slice_left
+    }
+    let base = vm.frames[fidx].base
+    let closure = vm.frames[fidx].closure
+    let this_val = vm.frames[fidx].this_val
+    let start = vm.frames[fidx].pc
+    let (
+        pc,
+        steps,
+    ) = plain.run(
+        vm.prog.protos[p_idx].code,
+        vm.prog.protos[p_idx].consts,
+        vm.ics[p_idx],
+        mut vm.regs,
+        mut vm.h,
+        base,
+        closure,
+        this_val,
+        start,
+        budget,
+    )
+    if steps != 0 {
+        vm.frames[fidx].pc = pc
+        vm.fuel -= steps
+        // As the last of them left it.
+        vm.unit_base = vm.fuel + 1
+        vm.unit_spends = 0
+    }
+}
+
 /// The one driver loop: runs frames and native continuations until the slice ends or no frame
 /// is left. Every call into guest code is a frame or a continuation here; nothing re-enters it.
 fn run_driver(mut vm: Vm) -> Result[u64, u64] {
@@ -2073,6 +2112,11 @@ fn run_driver(mut vm: Vm) -> Result[u64, u64] {
             }
             if gc_unit(mut vm) {
                 continue
+            }
+        } else if vm.unit_paid == 0 && !engine_stopped(vm) {
+            run_plain(mut vm)
+            if slice_ended(vm) {
+                return Ok(val.UNDEFINED)
             }
         }
         begin_unit(mut vm)
@@ -2214,18 +2258,8 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             Ok(None)
         },
         13u32 => {
-            // Fast i32 + i32 path!
-            if val.is_i32(vb) && val.is_i32(vc) {
-                let s: i64 = val.widen_i64(val.unbox_i32(vb)) + val.widen_i64(val.unbox_i32(vc))
-                vm.regs[destination] = if s >= -2147483648i64 && s <= 2147483647i64 {
-                    val.box_i32(int.narrow(s))
-                } else {
-                    val.box_f64(float.from_int(s))
-                }
-                return Ok(None)
-            }
             if val.is_number(vb) && val.is_number(vc) {
-                vm.regs[destination] = val.box_num(val.unbox_f64(vb) + val.unbox_f64(vc))
+                vm.regs[destination] = val.arithmetic(op, vb, vc)
                 return Ok(None)
             }
             if val.is_str(vb) || val.is_str(vc) || is_callable(vb) || is_callable(vc) {
@@ -2252,14 +2286,9 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             vm.regs[destination] = val.box_num(nb + nc)
             Ok(None)
         },
-        14u32 => {
-            if val.is_i32(vb) && val.is_i32(vc) {
-                let s: i64 = val.widen_i64(val.unbox_i32(vb)) - val.widen_i64(val.unbox_i32(vc))
-                vm.regs[destination] = if s >= -2147483648i64 && s <= 2147483647i64 {
-                    val.box_i32(int.narrow(s))
-                } else {
-                    val.box_f64(float.from_int(s))
-                }
+        14u32 | 15u32 | 16u32 | 17u32 => {
+            if val.is_number(vb) && val.is_number(vc) {
+                vm.regs[destination] = val.arithmetic(op, vb, vc)
                 return Ok(None)
             }
             if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
@@ -2267,58 +2296,7 @@ fn prim_op(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Op
             }
             let nb = to_number(mut vm, vb)?
             let nc = to_number(mut vm, vc)?
-            vm.regs[destination] = val.box_num(nb - nc)
-            Ok(None)
-        },
-        15u32 => {
-            if val.is_i32(vb) && val.is_i32(vc) {
-                let p: i64 = val.widen_i64(val.unbox_i32(vb)) * val.widen_i64(val.unbox_i32(vc))
-                if p == 0i64 && (val.unbox_i32(vb) < 0i32 || val.unbox_i32(vc) < 0i32) {
-                    vm.regs[destination] = val.NEG_ZERO_BITS
-                } else if p >= -2147483648i64 && p <= 2147483647i64 {
-                    vm.regs[destination] = val.box_i32(int.narrow(p))
-                } else {
-                    vm.regs[destination] = val.box_f64(float.from_int(p))
-                }
-                return Ok(None)
-            }
-            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
-                return big_binary(mut vm, op, destination, vb, vc)
-            }
-            let nb = to_number(mut vm, vb)?
-            let nc = to_number(mut vm, vc)?
-            vm.regs[destination] = val.box_num(nb * nc)
-            Ok(None)
-        },
-        16u32 => {
-            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
-                return big_binary(mut vm, op, destination, vb, vc)
-            }
-            let nb = to_number(mut vm, vb)?
-            let nc = to_number(mut vm, vc)?
-            vm.regs[destination] = val.box_num(nb / nc)
-            Ok(None)
-        },
-        17u32 => {
-            if val.is_i32(vb) && val.is_i32(vc) {
-                let ib = val.unbox_i32(vb)
-                let ic = val.unbox_i32(vc)
-                if ic != 0i32 && !(ib == -2147483648i32 && ic == -1i32) {
-                    let r = ib % ic
-                    if r == 0i32 && ib < 0i32 {
-                        vm.regs[destination] = val.NEG_ZERO_BITS
-                    } else {
-                        vm.regs[destination] = val.box_i32(r)
-                    }
-                    return Ok(None)
-                }
-            }
-            if val.is_kind(vb, val.KIND_BIGINT) && val.is_kind(vc, val.KIND_BIGINT) {
-                return big_binary(mut vm, op, destination, vb, vc)
-            }
-            let nb = to_number(mut vm, vb)?
-            let nc = to_number(mut vm, vc)?
-            vm.regs[destination] = val.box_num(std.float.fmod(nb, nc))
+            vm.regs[destination] = val.arithmetic(op, val.box_num(nb), val.box_num(nc))
             Ok(None)
         },
         18u32 => {
@@ -4695,38 +4673,13 @@ fn exec_bitwise(
     }
     let nb = to_number(mut vm, vb)?
     let nc = to_number(mut vm, vc)?
-    let lb = val.to_int32(nb)
-    let lc = val.to_int32(nc)
-    let sh: u32 = val.to_uint32(nc) & 31u32
-    let sh_i: i32 = int.truncate(sh)
-    vm.regs[destination] = match op {
-        20u32 => val.box_i32(lb & lc),
-        21u32 => val.box_i32(lb | lc),
-        22u32 => val.box_i32(lb ^ lc),
-        23u32 => val.box_i32(lb << sh_i),
-        24u32 => val.box_i32(lb >> sh_i),
-        _ => {
-            let ub = val.to_uint32(nb) >> sh
-            if ub <= 2147483647u32 {
-                val.box_i32(int.truncate(ub))
-            } else {
-                val.box_f64(float.from_int(ub))
-            }
-        },
-    }
+    vm.regs[destination] = val.bitwise(op, val.to_int32(nb), val.to_int32(nc))
     Ok(None)
 }
 
 fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[Option[u64], u64] {
-    let res = if val.is_i32(vb) && val.is_i32(vc) {
-        let ib = val.unbox_i32(vb)
-        let ic = val.unbox_i32(vc)
-        match op {
-            36u32 => ib < ic,
-            37u32 => ib <= ic,
-            38u32 => ib > ic,
-            _ => ib >= ic
-        }
+    let res = if val.is_number(vb) && val.is_number(vc) {
+        val.compare(op, vb, vc)
     } else if val.is_str(vb) && val.is_str(vc) {
         let c = str_order(mut vm, val.unbox_str(vb), val.unbox_str(vc))?
         match op {
@@ -4760,12 +4713,7 @@ fn exec_cmp(mut vm: Vm, op: u32, destination: u64, vb: u64, vc: u64) -> Result[O
     } else {
         let nb = to_number(mut vm, vb)?
         let nc = to_number(mut vm, vc)?
-        match op {
-            36u32 => float.lt(nb, nc),
-            37u32 => float.le(nb, nc),
-            38u32 => float.gt(nb, nc),
-            _ => float.ge(nb, nc)
-        }
+        val.compare(op, val.box_num(nb), val.box_num(nc))
     }
     vm.regs[destination] = val.box_bool(res)
     Ok(None)

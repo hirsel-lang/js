@@ -488,6 +488,13 @@ fn law_collections_json_regex_web_apis() -> Result[(), ()] {
         ),
         string.from("[true,1,true,true]"),
     )
+    // One store site, before and after its object is frozen.
+    assert_js(
+        string.from(
+            "const o = { a: 1 }; let n = 0; for (let i = 0; i < 4; i++) { if (i === 2) Object.freeze(o); try { o.a = i; } catch (e) { n++; } } return [o.a, n]",
+        ),
+        string.from("[1,2]"),
+    )
     // JSON + structuredClone (with cycle!)
     assert_js(
         string.from(
@@ -1692,6 +1699,14 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
         list.new(),
         limits,
     )
+    // Instructions of one step each fill a slice exactly.
+    for quantum in 1 .. 40u32 {
+        let before = js.codemode_usage(cell).steps
+        let Yield = js.codemode_poll(mut cell, quantum) else {
+            fail("a cell stopped before its step limit")
+        }
+        assert(js.codemode_usage(cell).steps - before == int.widen(quantum))
+    }
     let stopped = finish_cell(mut cell)
     let Some(e) = view stopped.error else {
         fail("guest caught a hard limit")

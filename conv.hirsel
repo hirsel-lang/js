@@ -1,25 +1,12 @@
 // Module vm (part 1): JS coercions, equality, typeof, JSON parse/stringify, structuredClone, and console formatting.
 pkg fn to_bool(vm: Vm, v: u64) -> bool {
-    if v == val.UNDEFINED || v == val.NULL || v == val.FALSE || v == val.HOLE {
-        return false
-    }
-    if v == val.TRUE {
-        return true
-    }
-    if val.is_i32(v) {
-        return val.unbox_i32(v) != 0i32
-    }
-    if val.is_f64(v) {
-        let f = float.from_bits64(v)
-        return !std.float.is_nan(f) && !float.eq(f, 0.0)
+    if val.has_plain_truth(v) {
+        return val.plain_truth(v)
     }
     if val.is_str(v) {
         return str_js.utf16_len(vm.h.strs, val.unbox_str(v)) > 0u32
     }
-    if val.is_kind(v, val.KIND_BIGINT) {
-        return !bigint_js.is_zero(vm.h.bigints[int.widen(val.unbox_handle(v))].value)
-    }
-    true
+    !bigint_js.is_zero(vm.h.bigints[int.widen(val.unbox_handle(v))].value)
 }
 
 pkg fn typeof_str(v: u64) -> String {
@@ -681,10 +668,7 @@ pkg fn strict_eq(mut vm: Vm, a: u64, b: u64) -> Result[bool, u64] {
 /// Strict equality without the charge for long strings, for callers that count it themselves.
 fn equal_now(vm: Vm, a: u64, b: u64) -> bool {
     if val.is_number(a) && val.is_number(b) {
-        if val.is_i32(a) && val.is_i32(b) {
-            return val.unbox_i32(a) == val.unbox_i32(b)
-        }
-        return float.eq(val.unbox_f64(a), val.unbox_f64(b))
+        return val.numbers_equal(a, b)
     }
     if a == b {
         return true

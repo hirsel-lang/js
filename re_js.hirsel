@@ -178,7 +178,13 @@ const COMPILED_BYTES: u64 = 16
 
 const SCRATCH_BYTES: u64 = 32
 
-const CACHE_BUDGET: u64 = 16384
+// The most working space one pattern gets. An automaton whose states do not fit starts over until
+// the engine gives up on it, and the threads that take over read text 40 times slower.
+const CACHE_BUDGET: u64 = 65536
+
+fn cache_budget(re: regex.Regex) -> u64 {
+    order.min(regex.cache_bytes(re), CACHE_BUDGET)
+}
 
 const UNSET: u64 = 0xffffffffffffffff
 
@@ -195,7 +201,7 @@ pkg fn names_size(c: Compiled) -> u64 {
 /// The working space the linear engine needs to run `c`.
 pkg fn scratch(c: Compiled) -> Option[regex.Cache] {
     match c.linear {
-        Some(re) => Some(regex.cache_with_budget(re, CACHE_BUDGET)),
+        Some(re) => Some(regex.cache_with_budget(re, cache_budget(re))),
         None => None,
     }
 }
@@ -209,7 +215,7 @@ pkg fn retained_size(c: Compiled) -> u64 {
         size += bytes[Set] + list.len(set.pairs) * bytes[u32]
     }
     if let Some(re) = c.linear {
-        size += regex.size(re) + regex.cache_bytes_with_budget(re, CACHE_BUDGET)
+        size += regex.size(re) + regex.cache_bytes_with_budget(re, cache_budget(re))
     }
     size
 }
@@ -262,7 +268,7 @@ pkg fn compile(pat: String, flags: String) -> Result[Compiled, String] {
             if let Ok(take re) = regex.new(text) {
                 steps += regex.size(re) / COMPILED_BYTES
                 if regex.size(re) <= LINEAR_BYTES {
-                    steps += regex.cache_bytes_with_budget(re, CACHE_BUDGET) / SCRATCH_BYTES
+                    steps += regex.cache_bytes_with_budget(re, cache_budget(re)) / SCRATCH_BYTES
                     linear = Some(take re)
                 }
             }

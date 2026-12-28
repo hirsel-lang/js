@@ -19,8 +19,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-5683294f
-      seed-sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
+      seed: bootstrap-ba8f7854
+      seed-sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
       paths: |-
         .
       tests: |-
@@ -63,8 +63,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-5683294f
-          sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
+          seed: bootstrap-ba8f7854
+          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -87,13 +87,13 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-5683294f
-          sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
+          seed: bootstrap-ba8f7854
+          sha256: aa1277b933d418d4d3a3e29e94cbe07bc89ad52e72c4f48778049714205d484b
       - name: Build the packed JS consumer offline
         run: |
           cp -r source/tools/test262 consumer
           hirsel pack source --frozen --package-store source/vendor -o consumer/js.hpkg
-          (cd consumer && hirsel add js.hpkg --offline --package-store ../source/vendor)
+          (cd consumer && hirsel add js.hpkg --offline)
           hirsel build consumer --frozen --package-store source/vendor --release --grant Stdout --grant LaunchReadOnlyDir=cases --grant LaunchReadOnlyDir=scope -o corpus
       - run: git -C cases ls-files test > cases/ids
       - name: Compare every outcome with the scope and known failures

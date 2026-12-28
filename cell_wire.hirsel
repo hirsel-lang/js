@@ -100,24 +100,102 @@ fn wire_string(mut vm: Vm, mut writer: WireWriter, id: u32) -> Result[(), WireEr
         return Error(UnsupportedValue)
     }
     emit_wire(mut vm, mut writer, b"\"")?
-    push_wire_task(mut vm, mut writer, WriteString(id, 0))
+    wire_string_at(mut vm, mut writer, id, 0)
 }
 
 fn wire_string_at(mut vm: Vm, mut writer: WireWriter, id: u32, at: u64) -> Result[(), WireError] {
-    let count = list.len(str_js.raw_bytes(vm.h.strs, id))
-    if at == count {
-        return emit_wire(mut vm, mut writer, b"\"")
-    }
-    let byte = str_js.raw_bytes(vm.h.strs, id)[at]
-    let cost = json_byte_cost(byte)
-    if cost > writer.limit - list.len(writer.out) {
-        return Error(SizeLimit)
-    }
-    if let Error(_) = heap.charge(mut vm.h, cost) {
+    let raw = str_js.raw_bytes(vm.h.strs, id)
+    let count = list.len(raw)
+    let stop = character_floor(raw, order.min(at + TEXT_STEP, count))
+    let (fits, cost) = json_span(raw, at, stop, writer.limit - list.len(writer.out))
+    let end = character_floor(raw, fits)
+    if let Error(_) = heap.charge(mut vm.h, cost - (fits - end)) {
         return Error(MeterLimit)
     }
-    append_json_byte(mut writer.out, byte)
-    push_wire_task(mut vm, mut writer, WriteString(id, at + 1))
+    append_json_span(mut writer.out, str_js.raw_bytes(vm.h.strs, id), at, end)
+    if end < stop {
+        return Error(SizeLimit)
+    }
+    if end == count {
+        return emit_wire(mut vm, mut writer, b"\"")
+    }
+    push_wire_task(mut vm, mut writer, WriteString(id, end))
+}
+
+/// `at`, or the start of the character it is inside.
+fn character_floor(raw: Bytes, at: u64) -> u64 {
+    let mut k = at
+    while k < list.len(raw) && raw[k] & 0xc0 == 0x80 {
+        k -= 1
+    }
+    k
+}
+
+/// Whether an unpaired surrogate starts at `at`, where the byte is 0xed.
+fn surrogate_at(raw: Bytes, at: u64) -> bool {
+    at + 2 < list.len(raw) && raw[at + 1] >= 0xa0
+}
+
+/// The first byte of `raw[at .. stop]` that JSON text escapes or that may start an unpaired
+/// surrogate, else `stop`.
+fn json_plain_end(raw: Bytes, at: u64, stop: u64) -> u64 {
+    let quote: Simd[u8, 16] = simd.splat(b'"')
+    let slash: Simd[u8, 16] = simd.splat(b'\\')
+    let space: Simd[u8, 16] = simd.splat(b' ')
+    let lead: Simd[u8, 16] = simd.splat(0xedu8)
+    let mut k = at
+    while k < stop && stop - k >= 16 {
+        let v: Simd[u8, 16] = list.lanes(raw, k)
+        let mask = simd.bitmask(
+            (simd.eq(v, quote) | simd.eq(v, slash)) | (simd.lt(v, space) | simd.eq(v, lead)),
+        )
+        if mask != 0 {
+            return k + int.widen(int.trailing_zeros(mask))
+        }
+        k += 16
+    }
+    while k < stop {
+        let b = raw[k]
+        if b == b'"' || b == b'\\' || b < 32 || b == 0xed {
+            break
+        }
+        k += 1
+    }
+    k
+}
+
+/// The end and the written size of the longest part of `raw[at .. stop]` that fits `room` bytes
+/// and holds no unpaired surrogate.
+fn json_span(raw: Bytes, at: u64, stop: u64, room: u64) -> (u64, u64) {
+    let mut k = at
+    let mut cost: u64 = 0
+    loop {
+        let plain = order.min(json_plain_end(raw, k, stop) - k, room - cost)
+        k += plain
+        cost += plain
+        if k == stop || (raw[k] == 0xed && surrogate_at(raw, k)) {
+            return (k, cost)
+        }
+        let next = json_byte_cost(raw[k])
+        if next > room - cost {
+            return (k, cost)
+        }
+        k += 1
+        cost += next
+    }
+}
+
+fn append_json_span(mut output: Bytes, raw: Bytes, at: u64, end: u64) {
+    let mut k = at
+    while k < end {
+        let plain = json_plain_end(raw, k, end)
+        list.append(mut output, list.slice(raw, k, plain))
+        k = plain
+        if k < end {
+            append_json_byte(mut output, raw[k])
+            k += 1
+        }
+    }
 }
 
 fn append_json_byte(mut output: Bytes, byte: u8) {

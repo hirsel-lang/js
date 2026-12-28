@@ -1777,6 +1777,14 @@ fn law_codemode_metering_and_output() -> Result[(), ()] {
     if log_error.kind != Runtime || log_error.message != "failed" {
         fail("clipping hid the guest exception")
     }
+    // The envelope takes 28 bytes, which leaves 15: the array's JSON ends inside its third é, and
+    // the line then drops what its own escapes push out.
+    limits.log_bytes = 43
+    let array_log = js.evaluate("console.info(['\"\"\"\"éééé']); return 1", limits)
+    if !array_log.truncation.logs || array_log.logs[0].text != "[\"\\\"\\\"\\\"" {
+        fail("an array in a clipped log line was not cut between characters")
+    }
+    limits.log_bytes = 63
     limits.result_bytes = 4
     let mut result_cell = start_cell(
         string.from("console.log(1); return 'abcdef'"),

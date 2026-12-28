@@ -63,7 +63,8 @@ can stop between them.
 
 Work over a long value goes in small pieces and can stop after any of them, so
 its length never has to fit one poll. `JSON.parse` debits one step for each value,
-key, and 64 bytes of a string or number. Comparing two strings in the default
+key, and 64 bytes of a string or number. `JSON.stringify` and the writer of a cell's
+result debit a few for each value and one for each 64 bytes of a string. Comparing two strings in the default
 sort, copying a byte array in `structuredClone`, building
 a `Uint8Array` from a length or another byte array, and `String.raw` debit one step
 for each 64 bytes. So do trimming, padding, splitting on a string, and URI encoding

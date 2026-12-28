@@ -8,7 +8,6 @@ pkg type JsonWritePhase: send =
     | ConvertBox
     | Encode
     | Quote(u32, u64, bool)
-    | Colon
     | ValueBody
     | Next
 
@@ -121,8 +120,53 @@ fn json_indent(mut vm: Vm, mut work: JsonWriteWork, depth: u64) -> Result[(), u6
 
 fn json_quote(mut vm: Vm, mut work: JsonWriteWork, sid: u32, key: bool) -> Result[(), u64] {
     emit_json(mut vm, mut work, b"\"")?
-    work.phase = Quote(sid, 0, key)
-    Ok(())
+    json_quote_at(mut vm, mut work, sid, 0, key)
+}
+
+fn json_quote_at(
+    mut vm: Vm,
+    mut work: JsonWriteWork,
+    sid: u32,
+    at: u64,
+    key: bool,
+) -> Result[(), u64] {
+    let (count, end, cost) = {
+        let raw = str_js.raw_bytes(vm.h.strs, sid)
+        let count = list.len(raw)
+        let (end, cost) = json_span(raw, at, order.min(at + TEXT_STEP, count), 6 * TEXT_STEP)
+        (count, end, cost)
+    }
+    if end == at && at < count {
+        json_reserve(mut vm, mut work, 6)?
+        let raw = str_js.raw_bytes(vm.h.strs, sid)
+        let (a, b) = std.hex.encode_byte(0xd0u8 | ((raw[at + 1] & 0x3cu8) >> 2), false)
+        let (c, d) = std.hex.encode_byte(((raw[at + 1] & 3u8) << 6) | (raw[at + 2] & 0x3fu8), false)
+        list.append(mut work.out, b"\\u")
+        for digit in [a, b, c, d] {
+            list.push(mut work.out, digit)
+        }
+        work.phase = Quote(sid, at + 3, key)
+        return Ok(())
+    }
+    json_reserve(mut vm, mut work, cost)?
+    append_json_span(mut work.out, str_js.raw_bytes(vm.h.strs, sid), at, end)
+    if end < count {
+        work.phase = Quote(sid, end, key)
+        return Ok(())
+    }
+    work.phase = if key {
+        ValueBody
+    } else {
+        Next
+    }
+    let close = if !key {
+        b"\""
+    } else if string.byte_len(work.indent) != 0 {
+        b"\": "
+    } else {
+        b"\":"
+    }
+    emit_json(mut vm, mut work, close)
 }
 
 fn json_hook(mut work: JsonWriteWork, method: u64) -> CallbackNext {
@@ -440,54 +484,7 @@ pkg fn json_write_step(
             return json_encode(mut vm, mut work)
         },
         Quote(id, at, key) => {
-            let count = list.len(str_js.raw_bytes(vm.h.strs, id))
-            if at == count {
-                emit_json(mut vm, mut work, b"\"")?
-                work.phase = if key {
-                    Colon
-                } else {
-                    Next
-                }
-            } else {
-                let byte = str_js.raw_bytes(vm.h.strs, id)[at]
-                if byte == 0xedu8
-                    && at + 2 < count
-                    && str_js.raw_bytes(vm.h.strs, id)[at + 1] >= 0xa0u8 {
-                    let (hi, lo) = {
-                        let raw = str_js.raw_bytes(vm.h.strs, id)
-                        (
-                            0xd0u8 | ((raw[at + 1] & 0x3cu8) >> 2),
-                            ((raw[at + 1] & 3u8) << 6) | (raw[at + 2] & 0x3fu8),
-                        )
-                    }
-                    json_reserve(mut vm, mut work, 6)?
-                    list.append(mut work.out, b"\\u")
-                    let (a, b) = std.hex.encode_byte(hi, false)
-                    let (c, d) = std.hex.encode_byte(lo, false)
-                    list.push(mut work.out, a)
-                    list.push(mut work.out, b)
-                    list.push(mut work.out, c)
-                    list.push(mut work.out, d)
-                    work.phase = Quote(id, at + 3, key)
-                } else {
-                    json_reserve(mut vm, mut work, json_byte_cost(byte))?
-                    append_json_byte(mut work.out, byte)
-                    work.phase = Quote(id, at + 1, key)
-                }
-            }
-        },
-        Colon => {
-            let spaced = string.byte_len(work.indent) != 0
-            emit_json(
-                mut vm,
-                mut work,
-                if spaced {
-                    b": "
-                } else {
-                    b":"
-                },
-            )?
-            work.phase = ValueBody
+            json_quote_at(mut vm, mut work, id, at, key)?
         },
         ValueBody => {
             json_value_body(mut vm, mut work)?

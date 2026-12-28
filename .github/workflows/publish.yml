@@ -18,8 +18,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-688238b0
-          sha256: a4923efb721d9ef6a569c99ac7fba2e10152994e987bd0373b5c72e8a4523c5e
+          seed: bootstrap-5683294f
+          sha256: d948ca994e851081428606a76802daf3e5e62cc25d5bd78cb34c2663e32287f9
       - name: Run the package tests
         run: hirsel test . --all --frozen --rerun --test-timeout 300 -j 2 --package-store vendor
       - id: oidc

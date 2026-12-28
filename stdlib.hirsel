@@ -3092,17 +3092,10 @@ fn invoke_builtin(
 }
 
 fn uri_reserved(b: u8) -> bool {
-    b == b';'
-        || b == b'/'
-        || b == b'?'
-        || b == b':'
-        || b == b'@'
-        || b == b'&'
-        || b == b'='
-        || b == b'+'
-        || b == b'$'
-        || b == b','
-        || b == b'#'
+    match b {
+        b';' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b',' | b'#' => true,
+        _ => false,
+    }
 }
 
 fn uri_unreserved(b: u8) -> bool {

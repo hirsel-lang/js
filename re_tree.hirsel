@@ -651,30 +651,28 @@ fn read_count(p: Reader, start: u64, end: u64) -> u32 {
 
 fn read_quantifier(mut p: Reader, child: u32, groups: u32) -> Result[u32, String] {
     let c = peek_byte(p)
-    let (min, max) = if c == b'*' {
-        (0u32, NO_LIMIT)
-    } else if c == b'+' {
-        (1u32, NO_LIMIT)
-    } else if c == b'?' {
-        (0u32, 1u32)
-    } else if c == b'{' {
-        let raw = string.as_bytes(p.pat)
-        let Some(end) = repeat_end(raw, p.at + 1)? else {
-            return Ok(child)
-        }
-        let comma = decimal_end(raw, p.at + 1)
-        let min = read_count(p, p.at + 1, comma)
-        let max = if raw[comma] == b'}' {
-            min
-        } else if comma + 2 == end {
-            NO_LIMIT
-        } else {
-            read_count(p, comma + 1, end - 1)
-        }
-        p.at = end - 1
-        (min, max)
-    } else {
-        return Ok(child)
+    let (min, max) = match c {
+        b'*' => (0u32, NO_LIMIT),
+        b'+' => (1u32, NO_LIMIT),
+        b'?' => (0u32, 1u32),
+        b'{' => {
+            let raw = string.as_bytes(p.pat)
+            let Some(end) = repeat_end(raw, p.at + 1)? else {
+                return Ok(child)
+            }
+            let comma = decimal_end(raw, p.at + 1)
+            let min = read_count(p, p.at + 1, comma)
+            let max = if raw[comma] == b'}' {
+                min
+            } else if comma + 2 == end {
+                NO_LIMIT
+            } else {
+                read_count(p, comma + 1, end - 1)
+            }
+            p.at = end - 1
+            (min, max)
+        },
+        _ => return Ok(child),
     }
     p.at += 1
     let greedy = peek_byte(p) != b'?'

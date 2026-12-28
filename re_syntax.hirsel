@@ -206,7 +206,10 @@ fn capture_name(pat: String, mut at: u64, mut ranges: NameRanges) -> Option[Stri
 
 // A class escape stands for a set, and cannot be a range endpoint in u mode.
 fn class_escape(c: u8) -> bool {
-    c == b's' || c == b'S' || c == b'd' || c == b'D' || c == b'w' || c == b'W'
+    match c {
+        b's' | b'S' | b'd' | b'D' | b'w' | b'W' => true,
+        _ => false,
+    }
 }
 
 fn identity_escape(c: u8, inside: bool) -> bool {

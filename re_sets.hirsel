@@ -282,17 +282,20 @@ fn property_set(expr: String) -> Option[List[u32]] {
         Some((key, value)) => (string.from(key), string.from(value)),
         None => (string.new(), string.from(expr)),
     }
-    if value == "Any" {
-        add_pair(mut pairs, 0u32, LAST_POINT)
-        return Some(take pairs)
-    }
-    if value == "ASCII" {
-        add_pair(mut pairs, 0u32, 127u32)
-        return Some(take pairs)
-    }
-    if value == "Cs" || value == "Surrogate" {
-        add_pair(mut pairs, 0xd800u32, 0xdfffu32)
-        return Some(take pairs)
+    match value {
+        "Any" => {
+            add_pair(mut pairs, 0u32, LAST_POINT)
+            return Some(take pairs)
+        },
+        "ASCII" => {
+            add_pair(mut pairs, 0u32, 127u32)
+            return Some(take pairs)
+        },
+        "Cs" | "Surrogate" => {
+            add_pair(mut pairs, 0xd800u32, 0xdfffu32)
+            return Some(take pairs)
+        },
+        _ => {},
     }
     let found = if value == "Assigned" {
         ucd.property(property_alias("Cn"))?

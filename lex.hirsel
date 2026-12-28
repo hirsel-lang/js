@@ -164,198 +164,65 @@ fn hex_val(b: u8) -> Option[u32] {
 }
 
 fn keyword_of(s: String) -> TokKind {
-    // Group by byte length so ordinary identifiers avoid comparing against every keyword.
-    let n = string.byte_len(s)
-    match n {
-        2u64 => {
-            if s == "if" {
-                return KwIf
-            }
-            if s == "do" {
-                return KwDo
-            }
-            if s == "of" {
-                return KwOf
-            }
-            if s == "in" {
-                return KwIn
-            }
-            if s == "as" {
-                return KwAs
-            }
-        },
-        3u64 => {
-            if s == "let" {
-                return KwLet
-            }
-            if s == "var" {
-                return KwVar
-            }
-            if s == "for" {
-                return KwFor
-            }
-            if s == "new" {
-                return KwNew
-            }
-            if s == "get" {
-                return KwGet
-            }
-            if s == "set" {
-                return KwSet
-            }
-            if s == "try" {
-                return KwTry
-            }
-        },
-        4u64 => {
-            if s == "else" {
-                return KwElse
-            }
-            if s == "this" {
-                return KwThis
-            }
-            if s == "null" {
-                return KwNull
-            }
-            if s == "type" {
-                return KwType
-            }
-            if s == "enum" {
-                return KwEnum
-            }
-            if s == "with" {
-                return KwWith
-            }
-            if s == "case" {
-                return KwCase
-            }
-            if s == "from" {
-                return KwFrom
-            }
-            if s == "void" {
-                return KwVoid
-            }
-            if s == "true" {
-                return KwTrue
-            }
-        },
-        5u64 => {
-            if s == "const" {
-                return KwConst
-            }
-            if s == "while" {
-                return KwWhile
-            }
-            if s == "break" {
-                return KwBreak
-            }
-            if s == "catch" {
-                return KwCatch
-            }
-            if s == "throw" {
-                return KwThrow
-            }
-            if s == "async" {
-                return KwAsync
-            }
-            if s == "await" {
-                return KwAwait
-            }
-            if s == "yield" {
-                return KwYield
-            }
-            if s == "false" {
-                return KwFalse
-            }
-            if s == "class" {
-                return KwClass
-            }
-            if s == "super" {
-                return KwSuper
-            }
-        },
-        6u64 => {
-            if s == "return" {
-                return KwReturn
-            }
-            if s == "static" {
-                return KwStatic
-            }
-            if s == "public" {
-                return KwPublic
-            }
-            if s == "typeof" {
-                return KwTypeof
-            }
-            if s == "delete" {
-                return KwDelete
-            }
-            if s == "import" {
-                return KwImport
-            }
-            if s == "export" {
-                return KwExport
-            }
-            if s == "switch" {
-                return KwSwitch
-            }
-        },
-        7u64 => {
-            if s == "default" {
-                return KwDefault
-            }
-            if s == "extends" {
-                return KwExtends
-            }
-            if s == "private" {
-                return KwPrivate
-            }
-            if s == "declare" {
-                return KwDeclare
-            }
-            if s == "finally" {
-                return KwFinally
-            }
-        },
-        8u64 => {
-            if s == "function" {
-                return KwFunction
-            }
-            if s == "readonly" {
-                return KwReadonly
-            }
-            if s == "abstract" {
-                return KwAbstract
-            }
-            if s == "continue" {
-                return KwContinue
-            }
-        },
-        9u64 => {
-            if s == "interface" {
-                return KwInterface
-            }
-            if s == "protected" {
-                return KwProtected
-            }
-            if s == "namespace" {
-                return KwNamespace
-            }
-            if s == "satisfies" {
-                return KwSatisfies
-            }
-        },
-        10u64 => {
-            if s == "implements" {
-                return KwImplements
-            }
-            if s == "instanceof" {
-                return KwInstanceof
-            }
-        },
-        _ => (),
+    match s {
+        "if" => KwIf,
+        "do" => KwDo,
+        "of" => KwOf,
+        "in" => KwIn,
+        "as" => KwAs,
+        "let" => KwLet,
+        "var" => KwVar,
+        "for" => KwFor,
+        "new" => KwNew,
+        "get" => KwGet,
+        "set" => KwSet,
+        "try" => KwTry,
+        "else" => KwElse,
+        "this" => KwThis,
+        "null" => KwNull,
+        "type" => KwType,
+        "enum" => KwEnum,
+        "with" => KwWith,
+        "case" => KwCase,
+        "from" => KwFrom,
+        "void" => KwVoid,
+        "true" => KwTrue,
+        "const" => KwConst,
+        "while" => KwWhile,
+        "break" => KwBreak,
+        "catch" => KwCatch,
+        "throw" => KwThrow,
+        "async" => KwAsync,
+        "await" => KwAwait,
+        "yield" => KwYield,
+        "false" => KwFalse,
+        "class" => KwClass,
+        "super" => KwSuper,
+        "return" => KwReturn,
+        "static" => KwStatic,
+        "public" => KwPublic,
+        "typeof" => KwTypeof,
+        "delete" => KwDelete,
+        "import" => KwImport,
+        "export" => KwExport,
+        "switch" => KwSwitch,
+        "default" => KwDefault,
+        "extends" => KwExtends,
+        "private" => KwPrivate,
+        "declare" => KwDeclare,
+        "finally" => KwFinally,
+        "function" => KwFunction,
+        "readonly" => KwReadonly,
+        "abstract" => KwAbstract,
+        "continue" => KwContinue,
+        "interface" => KwInterface,
+        "protected" => KwProtected,
+        "namespace" => KwNamespace,
+        "satisfies" => KwSatisfies,
+        "implements" => KwImplements,
+        "instanceof" => KwInstanceof,
+        _ => Ident(clone(s)),
     }
-    Ident(clone(s))
 }
 
 fn allows_regex_after(k: TokKind) -> bool {

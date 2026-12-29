@@ -43,6 +43,7 @@ jobs:
         hirsel.ai/js@1/laws/law_long_values_across_polls
         hirsel.ai/js@1/laws/law_text_across_polls
         hirsel.ai/js@1/laws/law_oxc_parser_profile
+        hirsel.ai/js@1/laws/law_poll_size_changes_no_value_or_cost
         hirsel.ai/js@1/laws/law_own_key_reflection
         hirsel.ai/js@1/laws/law_quickjs_profile
         hirsel.ai/js@1/laws/law_regexp_across_polls
@@ -52,7 +53,7 @@ jobs:
         hirsel.ai/js@1/laws/law_test262_profile
         hirsel.ai/js@1/laws/law_tool_delivery_and_replay
         hirsel.ai/js@1/laws/law_weakmap
-      floors: '{". --grant Clock":26}'
+      floors: '{". --grant Clock":27}'
       package-store: vendor
   wasm32:
     runs-on: ubuntu-24.04

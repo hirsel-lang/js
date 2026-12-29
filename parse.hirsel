@@ -4322,10 +4322,7 @@ fn parse_assign_body(mut p: Parser, allow_in: bool) -> Result[u32, val.Diagnosti
 fn try_parse_arrow(mut p: Parser) -> Result[Option[u32], val.Diagnostic] {
     let save_pos = p.pos
     let first = cur_kind(p)
-    if first != LParen
-        && first != Lt
-        && first != KwAsync
-        && peek_at(p, 1u64).kind != Arrow {
+    if first != LParen && first != Lt && first != KwAsync && peek_at(p, 1u64).kind != Arrow {
         p.split_at = 0
         return Ok(None)
     }

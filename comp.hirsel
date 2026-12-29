@@ -3237,7 +3237,7 @@ fn parse_js_num_lit(s: String) -> Result[f64, String] {
 }
 
 /// The node leaves the tree while the nodes below it compile, none of which reads it, so its parts
-/// are not copied. It returns because a `finally` block compiles more than once.
+/// are not copied.
 fn compile_expr_into(mut c: Compiler, eid: u32, dst: u32) -> Result[(), val.Diagnostic] {
     refused_check(c)?
     let at: u64 = int.widen(eid)

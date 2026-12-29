@@ -2386,8 +2386,6 @@ fn redefine_in_place(
     Ok(())
 }
 
-// CreateDataProperty, unlike assignment, replaces all attributes and
-// never dispatches a setter. Some callers deliberately ignore false.
 /// Whether `create_data` adds the property `key` to object `id` without filling the heap or owing
 /// for a copy.
 pkg fn adds_quietly(h: JsHeap, id: u32, key: u32) -> bool {
@@ -2400,6 +2398,8 @@ pkg fn adds_quietly(h: JsHeap, id: u32, key: u32) -> bool {
         && option.is_none(shape_lookup(h, shape, key))
 }
 
+// CreateDataProperty, unlike assignment, replaces all attributes and
+// never dispatches a setter. Some callers deliberately ignore false.
 pkg fn create_data(mut h: JsHeap, id: u32, key: u32, value: u64) -> Result[bool, String] {
     let shape = h.objs[int.widen(id)].shape
     let Some(old) = shape_lookup(h, shape, key) else {

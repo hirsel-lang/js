@@ -3,8 +3,9 @@
 //! Each does what `exec_op` does for the ordinary case of its instruction, at the same cost in
 //! steps and bytes. The collector is idle and the driver has just found nothing else to do. An
 //! instruction is taken only if that still holds after it: it fits in the steps left of the
-//! slice, throws nothing, fills no heap and wakes no native continuation. Every other case is
-//! left untouched for the driver.
+//! slice, throws nothing and fills no heap. Of the native continuations it wakes only that of an
+//! array method, and only to call the callback again. Every other case is left untouched for the
+//! driver.
 
 /// Runs the instruction at `pc` of the top frame if it is an ordinary case that costs at most
 /// `left` steps, and returns its cost. Zero leaves it to the driver.
@@ -537,6 +538,7 @@ fn direct_reply(mut vm: Vm, fidx: u64, base: u64, at: u64, value: u64, left: u64
     if item == val.HOLE || (kept && !heap.has_quiet_room(vm.h, bytes[u64])) {
         return 0
     }
+    // A callback whose frame returned here is no class, generator or async function.
     let cid = val.unbox_handle(callback)
     let closure: u64 = int.widen(cid)
     let proto = vm.h.closures[closure].proto_idx
@@ -544,14 +546,7 @@ fn direct_reply(mut vm: Vm, fidx: u64, base: u64, at: u64, value: u64, left: u64
     let params: u64 = int.widen(vm.prog.protos[p].param_count)
     // The return, the step of the continuation and the call.
     let cost = 2 + params + list.len(vm.h.closures[closure].upvals)
-    if cost > left
-        || vm.prog.protos[p].is_async
-        || vm.prog.protos[p].is_generator
-        || (
-            vm.h.closures[closure].home != val.UNDEFINED
-                && vm.h.closures[closure].class_proto != heap.NO_HANDLE
-        )
-        || base + int.widen(vm.prog.protos[p].max_regs) + 16 > list.len(vm.regs) {
+    if cost > left || base + int.widen(vm.prog.protos[p].max_regs) + 16 > list.len(vm.regs) {
         return 0
     }
     close_upvals_from(mut vm, base)

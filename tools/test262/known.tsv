@@ -766,7 +766,6 @@ test/built-ins/RegExp/property-escapes/generated/Variation_Selector.js	limit
 test/built-ins/RegExp/property-escapes/generated/White_Space.js	limit
 test/built-ins/RegExp/property-escapes/generated/XID_Continue.js	limit
 test/built-ins/RegExp/property-escapes/generated/XID_Start.js	limit
-test/built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	fail
 test/built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T3.js	limit
 test/built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T4.js	limit
 test/built-ins/RegExp/prototype/source/value-empty.js	fail

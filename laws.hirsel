@@ -333,21 +333,247 @@ fn law_poll_size_changes_no_value_or_cost() -> Result[(), ()] {
         // The halves of a pair that meet at a join are one character.
         ("[...`${'a\\ud83d'}\\ude00`].length+[...`a\\ud83d${'\\ude00b'}`].length", "5"),
         ("[...['a','\\ude00'].join('\\ud83d')].length", "2"),
+        // Operands are read where they are, in the order the program has them; an assignment
+        // changes its local only when its value is whole; a property found once is found again
+        // only while it is the one a full search finds. The expected values are those of Node 25.
+        ("(()=>{let a=1;const f=()=>{a=10;return 1};return [a+f(),f()+a,a]})()", "[2,11,10]"),
+        (
+            "(()=>{let a=1;const o={get g(){a=5;return 1},valueOf(){a=7;return 2}};return [a+o.g,a,a+o,a,a-o]})()",
+            "[2,5,7,7,5]",
+        ),
+        ("(()=>{let i=3;return [i+i++,i,i+(i=10),i,i*--i,i-- - i,i]})()", "[6,4,14,10,90,1,8]"),
+        (
+            "(()=>{let i=1;const a=[0,0,0,0];a[i]=i++;a[i]=(i=0,9);a[i++]=i;return [a,i]})()",
+            "[[1,1,9,0],1]",
+        ),
+        ("(()=>{let x=1;const f=(...v)=>v;return f(x,x++,x,x=9,x)})()", "[1,1,2,9,9]"),
+        ("(()=>{let o={n:1,f(){return this.n}};return [o.f(o={n:2}),o.n]})()", "[1,2]"),
+        ("(()=>{let i=0;const a=[];[a[i++],a[i++],a[i]]=[i,7,8];return [a,i]})()", "[[0,7,8],2]"),
+        ("(()=>{let o={},p=o;({x:o.a,y:o}={x:1,y:2});return [p.a,o]})()", "[1,2]"),
+        ("(()=>{let i=0;const a=[5,6];[i,a[i]]=[1,9];return [i,a]})()", "[1,[5,9]]"),
+        (
+            "(()=>{const l=[],f=()=>l.push(1);try{f()+y;let y=1}catch(e){l.push(e.name)}try{z+f();let z=1}catch(e){l.push(e.name)}return l})()",
+            "[1,\"ReferenceError\",\"ReferenceError\"]",
+        ),
+        (
+            "(()=>{let a=1;const b={valueOf(){throw 0}};try{a+=b}catch{}try{a=b*2}catch{}try{a=b()}catch{}return a})()",
+            "1",
+        ),
+        ("(()=>{let x=1,s;const o={valueOf(){s=x;return 4}};x=x+o;return [x,s]})()", "[5,1]"),
+        (
+            "(()=>{let b=1n,s=\"4\",o={valueOf(){return 6}},u;b++;s++;o++;u++;const r=[typeof b,String(b),s,o,String(u)];try{let y=Symbol();y++}catch(e){r.push(e.name)}return r})()",
+            "[\"bigint\",\"2\",5,7,\"NaN\",\"TypeError\"]",
+        ),
+        ("(()=>{let x=5;x=x++;const y=x++ + ++x;return [x,y]})()", "[7,12]"),
+        (
+            "(()=>{let a=2147483647,b=-2147483648,m=-1,z=-0;a++;b--;m++;return [a,b,Object.is(m,0),Object.is(z-0,-0),Object.is(z+0,0),\"3\"-1,\"3\"+1,3- -4]})()",
+            "[2147483648,-2147483649,true,true,true,2,\"31\",7]",
+        ),
+        (
+            "(()=>{const f=[];for(let i=0;i<3;f.push(()=>i),i++){if(i===1)continue;f.push(()=>i)}return f.map(g=>g())})()",
+            "[0,1,2,2,3]",
+        ),
+        (
+            "(()=>{const f=()=>{let x=1;try{return x}finally{x=2}};const g=()=>{let x=1;for(const v of {[Symbol.iterator]:()=>({next:()=>({done:false}),return(){x=2;return{}}})})return x};return [f(),g()]})()",
+            "[1,1]",
+        ),
+        (
+            "((a,b,c,d)=>[a===b,c===d,c===undefined,NaN===NaN,0===-0,b+\"b\"===b+\"b\",1n===1n,1n===1,a!==b,c!==c])(1,\"1\",null,undefined)",
+            "[false,false,false,false,true,true,true,false,true,false]",
+        ),
+        ("(()=>{let a=1,b=2;const r=a<(a=0,b)?a:b;return [r,a&&b,a||b,a??b]})()", "[0,0,2,0]"),
+        (
+            "(()=>{class A{}class B extends A{constructor(){let r;try{r=[this]}catch(e){r=e.name}super();this.r=r}}return new B().r})()",
+            "\"ReferenceError\"",
+        ),
+        (
+            "(()=>{let i=0;return [`${i}${i++}${i}`,{a:i,b:i++,[i]:i++,c:i}]})()",
+            "[\"001\",{\"2\":2,\"a\":1,\"b\":1,\"c\":3}]",
+        ),
+        (
+            "(()=>{let a=1;const s=v=>{a=v;return a};return [a,s(2),a,[a,s(3)],a]})()",
+            "[1,2,2,[2,3],3]",
+        ),
+        (
+            "(()=>{const g=o=>o.v??\"-\",p={v:1},q=Object.create(p),r=Object.create(q),l=[g(r),g(r)],t=()=>l.push(g(r),g(q));p.v=2;t();Object.defineProperty(p,\"v\",{get(){return 7},configurable:true});t();delete p.v;t();p.v=4;t();q.v=5;t();r.v=6;t();delete r.v;t();delete q.v;t();Object.setPrototypeOf(q,{v:8});t();Object.setPrototypeOf(r,{v:9});t();return l})()",
+            "[1,1,2,2,7,7,\"-\",\"-\",4,4,5,5,6,5,5,5,4,4,8,8,9,8]",
+        ),
+        (
+            "(()=>{const g=o=>o.v,p={v:1},q=Object.create(p);q.a=1;q.b=2;delete q.a;const r=Object.create(q),l=[g(r),g(r),g(q),g(q)];q.v=2;l.push(g(r),g(q));return l})()",
+            "[1,1,1,1,2,2]",
+        ),
+        (
+            "(()=>{const g=o=>o.v,p={v:1},r=Object.create(p);r.a=1;r.b=2;delete r.a;const l=[g(r),g(r)];r.v=2;l.push(g(r));return l})()",
+            "[1,1,2]",
+        ),
+        (
+            "(()=>{const g=(a,x)=>a.at(x),a=[1,2],l=[g(a,0),g(a,1)],k=Array.prototype.at;Array.prototype.at=()=>9;l.push(g(a,0));Array.prototype.at=k;l.push(g(a,0));a.at=()=>8;l.push(g(a,0),g([1],0));class B extends Array{at(){return 5}}l.push(g(new B(),0),g([3],0));delete a.at;Object.setPrototypeOf(a,{at:()=>6});l.push(g(a,0));return l})()",
+            "[1,2,9,1,8,1,5,3,6]",
+        ),
+        (
+            "(()=>{const h=(o,x)=>o.has(x),i=(o,x)=>o.includes(x),m=new Map([[1,2]]),s=new Set([3]),l=[h(m,1),h(s,1),h(s,3),h({has:()=>4},1),h(m,3),i(\"abc\",\"b\"),i([\"b\"],\"b\"),i(\"abc\",\"d\")];m.has=()=>5;l.push(h(m,1),h(new Map(),1));Set.prototype.has=()=>6;l.push(h(s,3),h(m,1));return l})()",
+            "[true,false,true,4,false,true,true,false,5,false,6,5]",
+        ),
+        (
+            "((g,f)=>[g(\"abc\"),g([1,2]),g(f),g({length:9}),g(Object.create([1,2,3])),g(Object.create(f)),g(\"ab\")])(o=>o.length,(a,b,c)=>1)",
+            "[3,2,3,9,3,3,2]",
+        ),
+        (
+            "(()=>{const g=o=>o.v;let n=0;for(let i=0;i<4000;i++){const p={};p[\"k\"+i%50]=1;p.v=i%7;n+=g(Object.create(p))}return n})()",
+            "11994",
+        ),
+        (
+            "(()=>{const p={v:1},l=[];for(let i=0;i<3;i++){const o=Object.create(p);o.v+=1;o.v+=1;l.push(o.v)}return [l,p.v]})()",
+            "[[3,3,3],1]",
+        ),
+        (
+            "(()=>{const P=Object.getPrototypeOf(new Map().values()),n=P.next,m=new Map([[1,2],[3,4]]),l=[];for(const [k,v] of m.entries())l.push(k,v);l.push([...new Set(m.values())]);P.next=function(){const r=n.call(this);if(!r.done)r.value=[7,7];return r};const [a]=m.values();l.push(a);return l})()",
+            "[1,2,3,4,[2,4],[7,7]]",
+        ),
+        (
+            "(()=>{const s=new Set([1,2]).values(),[,a,b=5]=s,[c=6]=s;return [a,b,c,s.next().done]})()",
+            "[2,5,6,true]",
+        ),
+        (
+            "(()=>{const m=new Map([[1,1],[2,2],[3,3]]),l=[];for(const [k] of m){l.push(k);m.delete(k+1);if(k<3){m.delete(k);m.set(k+10,0)}if(l.length>6)break}return l})()",
+            "[1,3,11]",
+        ),
+        (
+            "(()=>{function*g(){const r=yield* new Set([1,2]).values();return r===undefined}return [...g(),[...new Map(new Map([[1,2]]).entries())],Object.fromEntries(new Map([[\"a\",1]]).entries())]})()",
+            "[1,2,[[1,2]],{\"a\":1}]",
+        ),
+        (
+            "(()=>{const a=[1,2],l=[];for(const [i,v] of a.entries()){l.push(i,v);if(a.length<4)a.push(9)}const [x,,z]=\"p\\ud83d\\ude00q\";return [l,x,z,[...\"a1b2\".matchAll(/\\d/g)].map(r=>r[0]),new Set(\"a1b2\".matchAll(/\\d/g)).size]})()",
+            "[[0,1,1,2,2,9,3,9],\"p\",\"q\",[\"1\",\"2\"],2]",
+        ),
+        (
+            "(()=>{const l=[];for(const n of [0,-1,10,-2147483648,2147483647])l.push(\"\"+n,n+\"\",\"k\"+n,n+\"k\");return l})()",
+            "[\"0\",\"0\",\"k0\",\"0k\",\"-1\",\"-1\",\"k-1\",\"-1k\",\"10\",\"10\",\"k10\",\"10k\",\"-2147483648\",\"-2147483648\",\"k-2147483648\",\"-2147483648k\",\"2147483647\",\"2147483647\",\"k2147483647\",\"2147483647k\"]",
+        ),
+        (
+            "(()=>{const o={};for(let i=0;i<12;i++)o[\"k\"+i%3]=i;return [o,\"1\"+1===11+\"\",\"k\"+1 in o,o[1+\"k\"]===undefined]})()",
+            "[{\"k0\":9,\"k1\":10,\"k2\":11},true,true,true]",
+        ),
+        (
+            "(()=>{const o={};for(const k of [\"b\",\"3\",\"a\",\"1\",\"c\",\"d\",\"e\",\"f\",\"g\",\"2\",\"h\"])o[k]=k+k;return [Object.keys(o).join(\"\"),o.b,o[2],o[3],o.h]})()",
+            "[\"123bacdefgh\",\"bb\",\"22\",\"33\",\"hh\"]",
+        ),
+        ("(()=>{const f=(x,y=x++)=>[x,y,x++];return [f(1),f(1,2)]})()", "[[2,1,2],[1,2,1]]"),
+        (
+            "(()=>{let s=0;for(let i=5;i--;)s+=i;let j=0;do{j+=2;if(j===4)continue}while(j<9);return [s,j]})()",
+            "[10,10]",
+        ),
+        (
+            "(()=>{let o={a:1,get b(){o=null;return 2}};const {b,a}=o;let k=\"a\";const p={a:3,c:4};const r=p[k]+p[k=\"c\"]+p[k];p[k]+=(k=\"a\",1);return [a,b,o,r,p]})()",
+            "[1,2,null,11,{\"a\":3,\"c\":5}]",
+        ),
+        (
+            "(()=>{const l=[];const o={get a(){l.push(\"a\");return {valueOf(){l.push(\"va\");return 1}}},get b(){l.push(\"b\");return {valueOf(){l.push(\"vb\");return 2}}}};const r=[o.a<o.b,o.a-o.b,o.b>=o.a];return [l,r]})()",
+            "[[\"a\",\"b\",\"va\",\"vb\",\"a\",\"b\",\"va\",\"vb\",\"b\",\"a\",\"vb\",\"va\"],[true,-1,true]]",
+        ),
+        (
+            "((f,g)=>{var x=1;try{var x=[3,4].map(f)}catch{}let y=2;try{y=[3,4].map(f)}catch{}try{y=g(y)+y}catch{}return [x,y]})(v=>{if(v>3)throw 0;return v},()=>{throw 0})",
+            "[1,2]",
+        ),
+        (
+            "((f,o)=>{let x=1;const r=[x+f(x=2),x+o[x=3],x+(x=4).toFixed(),x+-(x=5),x+(x?(x=6):0),x+f(...(x=[7])),x+typeof(x=8),x+!(x=9)];let y=1;r.push(o[y]+f(y=2)*o[y],y);return r})(v=>v,{1:10,2:20,3:30})",
+            "[3,32,\"34\",-1,11,13,\"7number\",8,50,2]",
+        ),
+        (
+            "(()=>{let k=\"a\";const o={a:null,b:null};o[k]??=(k=\"b\",3);o[k]||=(k=\"c\",4);const p=o;let q=o;q.d=(q=null,5);return [o,k,q,p===o]})()",
+            "[{\"a\":3,\"b\":4,\"d\":5},\"c\",null,true]",
+        ),
+        (
+            "(()=>{let n=0;const l=[];const bump=()=>++n;l.push(n+bump(),n,[n,bump(),n],n*bump()+n);const t=`${n}${bump()}${n}`;return [l,t]})()",
+            "[[1,1,[1,2,2],9],\"344\"]",
+        ),
+        (
+            "(()=>{const l=[];for(let i=0,f=()=>i;i<2;i++)l.push(f);for(let i=0;l.push(()=>i),i<2;i++);for(let i=0;i<2;i++){let j=i;l.push(()=>j+=10)}return l.map(f=>f()).concat(l.map(f=>f()))})()",
+            "[0,0,0,1,2,10,11,0,0,0,1,2,20,21]",
+        ),
+        ("(f=>{let a=1;class K{x=(a=9)}return [a+f(K),a]})(K=>new K().x)", "[10,9]"),
+        (
+            "(()=>{const l=[];let o={get a(){o={a:0};return 5},set a(v){l.push(v)}},k=\"a\";const p=o;o.a+=1;o=p;o[k]*=2;o=p;o[k]++;o=p;--o.a;return [l,o.a]})()",
+            "[[6,10,6,4],0]",
+        ),
+        (
+            "((f)=>{let x=1;return [x+(1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+(x=5)),x]})()",
+            "[33,5]",
+        ),
+        (
+            "(()=>{var x=5;var x=0||x;let r;try{let y=1&&y;r=y}catch(e){r=e.name}return [x,r]})()",
+            "[5,\"ReferenceError\"]",
+        ),
+        (
+            "(()=>{const l=[];let y=2;const f=v=>{l.push(y);return v};y=[3,4].map(f);y=2;y=[3,4].reduce((a,v)=>(f(0),a+v),0);y=2;y=\"ab\".replace(/./g,f);y=2;y=[5,4,3].sort((a,b)=>(f(0),a-b)).length;y=2;y=Array.from([7,8],f);y=2;y=JSON.stringify({a:1,b:2},(k,v)=>(f(0),v));y=2;y=[1,2].find(v=>(f(0),0));return l.every(v=>v===2)})()",
+            "true",
+        ),
+        (
+            "(f=>{let y=2;try{y=1?[y,f()]:0}catch{}const r=[y];y=y?[y,3]:0;r.push(y);return r})(()=>{throw 0})",
+            "[2,[2,3]]",
+        ),
+        ("(()=>{const l=[];for(let i=0;i<3;i++,l.push(()=>i));return l.map(f=>f())})()", "[1,2,3]"),
+        (
+            "(()=>{let i=0,o={},p=o;const a=[0,0,0];[a[i]=(i=2,7)]=[];({x:o.a=(o=null,5)}={});return [a,p,o]})()",
+            "[[7,0,0],{\"a\":5},null]",
+        ),
+        (
+            "(()=>{let q={b:1},p=q;q.a??=(q=null,3);q=p;q.b+=(q=null,1);q=p;q[(q={},\"b\")]+=1;q=p;q.c=(q=null,4);return [p,q]})()",
+            "[{\"b\":3,\"a\":3,\"c\":4},null]",
+        ),
+        (
+            "(f=>{let x=1;x+=(x=5);const r=[x];x-=f(x=2);r.push(x);let a=[1];r.push(a[(a=[9],0)],a);return r})(v=>v)",
+            "[6,4,1,[9]]",
+        ),
+        (
+            "(()=>{let x=1,s=[];const a={valueOf(){s.push(x);return 4}},b={valueOf(){s.push(x);return 5}};x=a+b;x+=b;x=a<b;return [x,s]})()",
+            "[true,[1,1,9,14,14]]",
+        ),
+        (
+            "(()=>{let x=1;const a={valueOf(){return 4}},b={valueOf(){throw 0}};try{x=a+b}catch{}try{x+=b}catch{}return x})()",
+            "1",
+        ),
+        (
+            "(()=>{const g=o=>o.v,h=o=>o.v,p={v:1},q=Object.create(p),r=Object.create(q),l=[g(r),g(r),h(q),h(q)];q.v=5;l.push(g(r),h(q));delete q.v;l.push(g(r),h(q));Object.setPrototypeOf(q,{a:1,v:8});l.push(g(r),h(q));return l})()",
+            "[1,1,1,1,5,5,1,1,8,8]",
+        ),
+        (
+            "(()=>{const [r]=\"a1b2\".matchAll(/\\d/g),[z,y]=Array.prototype.values.call({length:2,0:3,get 1(){return 5}}),a=[1,2];Object.defineProperty(a,1,{get(){return 6}});const [w,x]=a.values();return [r[0],z,y,w,x]})()",
+            "[\"1\",3,5,1,6]",
+        ),
+        (
+            "(()=>{const s=\"ab\".repeat(40);let t=\"\";for(let i=0;i<3;i++)t=s+i;return [t.length,(7+s).length,(-12+s).slice(0,5),(\"\"+7).length]})()",
+            "[81,81,\"-12ab\",1]",
+        ),
+        (
+            "(()=>{const l=[];let y=2;const o={get g(){l.push(y);return 3},get t(){throw 0},valueOf(){l.push(y);return 4}};y=o.g;y+=o.g;try{y=o.t}catch{}y=2;y=new (function(){l.push(y);this.a=1})().a;y=2;y=new (class{a=l.push(y)})().a;try{let z=(()=>z)()}catch(e){l.push(e.name)}return [l,y]})()",
+            "[[2,3,2,2,\"ReferenceError\"],4]",
+        ),
+        (
+            "(()=>{const l=[];class A{}class B extends A{q=(()=>{throw 0})();constructor(){let r=0;try{r=super()}catch{}l.push(r);throw 1}}try{new B()}catch(e){l.push(e)}return l})()",
+            "[0,1]",
+        ),
+        (
+            "(()=>{const p=RegExp.prototype,e=p.exec;let n=0;p.exec=function(s){n++;return e.call(this,s)};const i={[Symbol.iterator]:()=>\"a1b2c3\".matchAll(/\\d/g)},j={[Symbol.iterator]:()=>Array.prototype.values.call({length:2,0:3,get 1(){return 5}})},l=[];try{const [r]=i,[z,y]=j;l.push(r[0],z,y);for(const m of i)l.push(m[0]);for(const m of j)l.push(m)}finally{p.exec=e}return [l,n]})()",
+            "[[\"1\",3,5,\"1\",\"2\",\"3\",3,5],5]",
+        ),
     ] {
-        let mut whole: Option[u64] = None
+        let mut whole: Option[(u64, u64)] = None
         for quantum in [4294967295u32, 1u32] {
             let mut cell = start_cell("return \(source);", list.new(), cell_limits())
             let outcome = check_slices(mut cell, quantum)
             if outcome.value_json != Some(clone(string.as_bytes(expected))) {
                 fail("\(source) differs at quantum \(quantum)")
             }
-            let steps = js.codemode_usage(cell).steps
-            if let Some(n) = whole {
-                if n != steps {
-                    fail("\(source) costs \(n) steps in one poll and \(steps) in many")
+            let usage = js.codemode_usage(cell)
+            if let Some((steps, peak)) = whole {
+                if steps != usage.steps || peak != usage.peak_bytes {
+                    fail(
+                        "\(source) costs \(steps) steps and \(peak) bytes in one poll and \(usage.steps) and \(usage.peak_bytes) in many",
+                    )
                 }
             }
-            whole = Some(steps)
+            whole = Some((usage.steps, usage.peak_bytes))
         }
     }
     Ok(())
@@ -522,6 +748,11 @@ fn law_control_flow_exceptions_generators_async() -> Result[(), ()] {
 
 @test
 fn law_collections_json_regex_web_apis() -> Result[(), ()] {
+    // A growing index moves old entries along with the new one, and no two of them to one slot.
+    assert_js(
+        "return (()=>{const m=new Map(),l=[];for(let i=0;i<300;i++)m.set(i%2?i:\"s\"+i,i);for(let i=0;i<300;i+=3)m.delete(i%2?i:\"s\"+i);for(let i=0;i<300;i++)m.set(i,-i);for(let i=0;i<300;i++){const v=m.get(\"s\"+i);if(m.get(i)!==-i||(v!==undefined)!==(i%2===0&&i%3!==0)||(v!==undefined&&v!==i))l.push(i)}const s=new Set();for(let i=0;i<300;i++)s.add({}).add(i/2);return [m.size,l,s.size,[...m.keys()].length]})()",
+        "[400,[],600,400]",
+    )
     // A symbol key is no string key: Object.keys skips it (ECMA-262 §7.3.23).
     assert_js(
         string.from(
@@ -1665,6 +1896,18 @@ fn law_depth_and_gc() -> Result[(), ()] {
     let kept = finish_cell(mut kinds)
     if kept.value_json != Some(clone(b"32050890")) || kept.usage.peak_bytes > limits.charged_bytes {
         fail("closures, bound functions and strings were not freed")
+    }
+    // A property cache names shapes without keeping them. Once they are freed, a new shape that
+    // takes one of their ids has other slots, so a cache kept past the collection reads a wrong
+    // value. Each turn fills the cell with garbage and then asks every cached read for a new value.
+    let mut reused = start_cell(
+        "const ps = [o => o.v, o => o.v, o => o.v, o => o.v, o => o.v, o => o.v], qs = [o => o.v, o => o.v, o => o.v, o => o.v, o => o.v, o => o.v]; const root = { v: 'root' }; let bad = 0, junk; const parent = (n, k) => { const p = {}; for (let i = 0; i < n; i++) p[k + i] = i; p.v = k; return Object.create(p); }; const middle = (n, k, own) => { const m = Object.create(root); for (let i = 0; i < n; i++) m[k + i] = i; if (own) m.v = k; return Object.create(m); }; for (let t = 0; t < 40; t++) { ps.forEach((g, j) => { const k = 'a' + t + j; if (g(parent((t + j) % 5, k)) !== k) bad++; }); qs.forEach((g, j) => { const k = 'b' + t + j; if (g(middle((t * 7 + j * 5) % 11 % 6 + 1, k, t & 1)) !== (t & 1 ? k : 'root')) bad++; }); for (let i = 0; i < 1500; i++) junk = { a: [i] }; } return bad",
+        list.new(),
+        limits,
+    )
+    let served = finish_cell(mut reused)
+    if served.value_json != Some(clone(b"0")) {
+        fail("a property cache outlived a shape it names")
     }
     let recurse = js.evaluate(
         string.from("function f(n) { return 1 + f(n+1); } return f(0)"),

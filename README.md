@@ -205,7 +205,10 @@ insert into a large Map with its share of migration, costs 35.8 steps against
 
 The built-in prototypes, constructors and namespaces are ordinary objects with
 the standard property attributes, made for each cell when its VM starts
-(`intrinsics.hirsel`). A program can add, replace and delete their members, and
+(`intrinsics.hirsel`). Only a global's name leads to `Math`, `JSON`, `Map`,
+`Set`, `WeakMap`, `Date`, `URL`, the byte and text classes, `console` and
+`tools`, so a cell whose program never mentions one starts without it and is
+not charged for it. A program can add, replace and delete their members, and
 inherits what it adds to `Object.prototype`. Nothing it changes outlives the
 cell, and the encoder for results reads the value itself, never a built-in the
 program could have changed. Installing private fields on a frozen object is

@@ -4227,6 +4227,12 @@ fn law_oxc_parser_profile() -> Result[(), ()] {
     assert_js_fails("{ const x = 1; let [x] = [2]; }", "SyntaxError")
     assert_js_fails("function f(x) { let x; }", "SyntaxError")
     assert_js("var x = 1; var x = 2; { let x = 3; } return x", "2")
+    // Text the source spells as it is, and text it does not, in one script. A no-break space ends
+    // a keyword.
+    assert_js(
+        "let \\u{61}b = 1_0, c = .5 + 5. + 1E1; if\u{a0}(ab) c += 'x\\ty'.length; const r = s => [s[0] === undefined, s.raw[0], s[1]]; return [c, `a\r\nb${ab}\\n`, r`\\u${0}é\r`, /[/]\\x61/i.test('/A'), { 'k\\x41': 1, l: 2 }, 'plain', \"\"]",
+        "[18.5,\"a\\nb10\\n\",[true,\"\\\\u\",\"é\\n\"],true,{\"kA\":1,\"l\":2},\"plain\",\"\"]",
+    )
     Ok(())
 }
 

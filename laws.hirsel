@@ -186,6 +186,24 @@ fn law_strings_utf16_templates() -> Result[(), ()] {
         "const h = '\\ud83d', l = '\\ude00', w = '\\u{1f600}'; const long = 'a'.repeat(59); return [h + l === w, `${h}${l}` === w, [h, l].join('') === w, (l + h).repeat(40) === l + w.repeat(39) + h, 'ab'.replace('a', h).replace('b', l) === w, l.padStart(2, h) === w, [long, h, l, long].join('') === long + w + long, { [h + l]: 1 }[w], [...(h + l)].length, (l + h).length, encodeURI(h + l)]",
         "[true,true,true,true,true,true,true,1,1,2,\"%F0%9F%98%80\"]",
     )
+    // Each literal is its own text in a program with far more of them than the engine has places to
+    // remember, all of one length so that only the text tells them apart.
+    let mut source = string.from("const out = [];")
+    let mut wanted = string.from("[")
+    for f in 0u64 .. 12 {
+        string.push(mut source, "(() => out.push(")
+        for i in 0u64 .. 40 {
+            string.push(mut source, "'\(f + 10)-\(i + 10)',")
+            if f + i != 0 {
+                string.push(mut wanted, ",")
+            }
+            string.push(mut wanted, "\"\(f + 10)-\(i + 10)\"")
+        }
+        string.push(mut source, "))();")
+    }
+    string.push(mut source, "return out")
+    string.push(mut wanted, "]")
+    assert_js(source, wanted)
     // The Unicode Standard, table 3-17: a capital sigma that ends a word has its own lower case.
     assert_js(
         "return ['\\u03a3', 'A\\u03a3', 'A\\u03a3B', '\\u03a3\\u03a3 \\u03a3\\u03a3\\u03a3', 'A.:\\u00ad\\u03a3\\u2019', 'A\\u03a3\\u2019\\u{1d4a2}', '1\\u03a3', 'A1\\u03a3', '\\u0345\\u03a3', '\\u01c5\\u03a3'].map(s => s.toLowerCase().replaceAll('\\u03c2', '<f>').replaceAll('\\u03c3', '<m>').replace(/[^ -~]/gu, '?'))",
